@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashSet};
 use super::Error;
 use crate::flow::questions::{self, Branch, Kind, Question, Rule};
 use crate::flow::validate;
-use crate::mail::keycheck::{self, Inspected};
+use crate::mail::keycheck::Inspected;
 use crate::store::draft;
 
 /// One page of the applicant's path. A mail key is one page per mailbox, with
@@ -110,15 +110,10 @@ pub fn flow_problem(
         if value.trim().is_empty() {
             return Some("a public key is needed".to_string());
         }
-        // A caller that holds the draft lock inspects before taking it and
-        // passes the result, so no helper runs inside the lock.
-        let owned;
-        let blocks = match inspected {
-            Some(blocks) => blocks,
-            None => {
-                owned = keycheck::inspect(value);
-                &owned
-            }
+        // A key page must carry the inspection its caller took before the
+        // draft lock. Running the helper here would run it under that lock.
+        let Some(blocks) = inspected else {
+            return Some("the key was not inspected".to_string());
         };
         if blocks.len() != 1 {
             return Some("one key for one mailbox".to_string());
@@ -128,13 +123,8 @@ pub fn flow_problem(
     // The key rules run before the generic shape rule so a body's list is
     // bounded before any per-key helper starts.
     if q.rule == Rule::MailKey && !value.trim().is_empty() {
-        let owned;
-        let blocks = match inspected {
-            Some(blocks) => blocks,
-            None => {
-                owned = keycheck::inspect(value);
-                &owned
-            }
+        let Some(blocks) = inspected else {
+            return Some("the key was not inspected".to_string());
         };
         return mail_key_errors_from(q, blocks, answers).into_iter().next();
     }
@@ -278,6 +268,7 @@ pub fn mail_key_errors_from(
 mod tests {
     use super::*;
     use crate::flow::questions::{Branch, Kind, Question, Rule};
+    use crate::mail::keycheck;
     use crate::mail::keycheck::fixtures::{AEAD, CLEAN, EXPIRED_SUBKEY};
 
     fn mail_key_question() -> Question {

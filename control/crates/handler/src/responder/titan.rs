@@ -232,9 +232,12 @@ pub(super) async fn titan_answer<R: tokio::io::AsyncRead + Unpin>(
     // for ten seconds, and every other applicant's draft write waits on this
     // one. The locked read still decides which mailbox the upload fills.
     let inspected = match blocks.as_slice() {
-        [block] => Some(pgp::public_key(block)),
+        [block] => Some(keycheck::inspect_one(block)),
         _ => None,
     };
+    if let Some(block) = &inspected {
+        keycheck::report_helper_errors(std::slice::from_ref(block));
+    }
     let outcome = match app
         .store
         .update_draft(token, |record| {
@@ -244,9 +247,9 @@ pub(super) async fn titan_answer<R: tokio::io::AsyncRead + Unpin>(
             if blocks.len() != 1 {
                 return Ok((Upload::NotOneBlock, false));
             }
-            let checked = match inspected {
-                Some(Ok(checked)) => checked,
-                Some(Err(source)) => {
+            let checked = match &inspected {
+                Some(keycheck::Inspected::Checked(checked)) => checked,
+                Some(keycheck::Inspected::NotArmoured(source)) => {
                     return Ok((
                         Upload::Unusable {
                             reason: source.to_string(),
@@ -284,7 +287,7 @@ pub(super) async fn titan_answer<R: tokio::io::AsyncRead + Unpin>(
             record.mail_keys.push(keycheck::mail_key_from_checked(
                 mailbox.clone(),
                 &identity,
-                &checked,
+                checked,
             ));
             Ok::<_, Error>((Upload::Filled(mailbox), true))
         })

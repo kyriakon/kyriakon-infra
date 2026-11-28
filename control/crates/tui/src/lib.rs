@@ -2417,6 +2417,7 @@ mod tests {
                 _ => panic!("{id} did not read a value"),
             }
             assert!(script.spent(), "{id} left input unread");
+            let inspected = page.mailbox.is_some().then(|| keycheck::inspect(&expected));
             assert!(
                 flow_problem(
                     &page,
@@ -2424,7 +2425,7 @@ mod tests {
                     &reserved,
                     page.q.required,
                     &BTreeMap::new(),
-                    None
+                    inspected.as_deref(),
                 )
                 .is_none(),
                 "{id} was read but refused"

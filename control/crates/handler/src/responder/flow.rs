@@ -145,9 +145,16 @@ pub(super) fn application_problems(
             _ => q.required,
         };
         if q.rule == Rule::MailKey {
-            // One inspection serves both the refusal and, when the submission
-            // files, the record: the key is not read twice.
-            let blocks = keycheck::inspect(&value);
+            // The count decides whether any helper runs: one key for a person,
+            // one per mailbox for a body. A mismatch is refused by
+            // `mail_key_errors_from` without a helper spawn.
+            let expected = if q.id == "body_mail_key" {
+                questions::account_names(form).ok().map(|names| names.len())
+            } else {
+                Some(1)
+            };
+            let blocks = keycheck::inspect_expecting(&value, expected);
+            keycheck::report_helper_errors(&blocks);
             for why in mail_key_errors_from(q, &blocks, form) {
                 errors.push(format!("{}: {why}", q.prompt));
             }

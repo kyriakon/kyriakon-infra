@@ -188,9 +188,8 @@ pub(super) async fn capsule_apply(app: &App, incoming: &Incoming, rest: &str) ->
     // would lose one of them.
     // A key answer is inspected before the draft lock is taken: the helper runs
     // for up to ten seconds, and every other applicant's draft write waits on
-    // this one. The peeked page is used only while the locked read still lands
-    // on it; a concurrent writer that moved the page falls back to inspecting
-    // inside the lock, which is rare and still correct.
+    // this one. Only the requested page at the cursor is inspected; a concurrent
+    // writer that moved the page re-asks rather than inspecting under the lock.
     let peek = match store::draft::load(&app.store, token).await {
         Ok(Some(record)) => {
             let path = flow_path(&app.questions, &record.answers);
@@ -201,8 +200,12 @@ pub(super) async fn capsule_apply(app: &App, incoming: &Incoming, rest: &str) ->
         _ => None,
     };
     let inspected = peek
-        .filter(|&(_, key_page)| key_page && !incoming.query.is_empty())
-        .map(|_| keycheck::inspect(&capsule_value(&incoming.query)));
+        .filter(|&(index, key_page)| key_page && page == index + 1 && !incoming.query.is_empty())
+        .map(|_| {
+            let blocks = keycheck::inspect_expecting(&capsule_value(&incoming.query), Some(1));
+            keycheck::report_helper_errors(&blocks);
+            blocks
+        });
 
     let step = match app
         .store

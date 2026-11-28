@@ -100,18 +100,59 @@ impl Inspected {
             Inspected::NotArmoured(_) => None,
         }
     }
+
+    /// A block that is not an armoured public key, for the count check that
+    /// refuses a submitted answer without running a helper.
+    pub fn not_armoured() -> Inspected {
+        Inspected::NotArmoured(Error::NotArmoured)
+    }
 }
 
 /// Split a key answer into its blocks and inspect each once. One helper spawn
 /// per block, whatever the caller then does with the result.
 pub fn inspect(value: &str) -> Vec<Inspected> {
     pgp::blocks(value)
-        .into_iter()
-        .map(|block| match pgp::public_key(&block) {
-            Ok(checked) => Inspected::Checked(checked),
-            Err(source) => Inspected::NotArmoured(source),
-        })
+        .iter()
+        .map(|block| inspect_one(block))
         .collect()
+}
+
+/// Inspect one block: one helper spawn. A caller that has already split its
+/// answer uses this for each block it selected.
+pub fn inspect_one(block: &str) -> Inspected {
+    match pgp::public_key(block) {
+        Ok(checked) => Inspected::Checked(checked),
+        Err(source) => Inspected::NotArmoured(source),
+    }
+}
+
+/// Split and inspect only when the answer carries the number of blocks the
+/// form expects. A count that disagrees is refused before any helper runs, and
+/// every block is reported as unarmoured so the count sentence is the only
+/// diagnostic the applicant sees.
+pub fn inspect_expecting(value: &str, expected: Option<usize>) -> Vec<Inspected> {
+    let blocks = pgp::blocks(value);
+    if expected == Some(blocks.len()) {
+        blocks.iter().map(|block| inspect_one(block)).collect()
+    } else {
+        (0..blocks.len())
+            .map(|_| Inspected::not_armoured())
+            .collect()
+    }
+}
+
+/// Report a helper that could not answer, once per inspected block. The
+/// advisory still proceeds; this only lets the operator tell a missing helper
+/// apart from a parser gap. A front-end whose stderr is an applicant's terminal
+/// must not call this.
+pub fn report_helper_errors(blocks: &[Inspected]) {
+    for block in blocks {
+        if let Inspected::Checked(checked) = block {
+            if let Some(error) = checked.helper_error() {
+                crate::util::report(error, "keygen-check");
+            }
+        }
+    }
 }
 
 /// The record for one inspected mail key, with the fingerprint and verdict the

@@ -5,6 +5,7 @@ use crate::fastcgi::fixture;
 use crate::responder::test_support::*;
 use kyriakon_control_core::flow::applicant::{body_cross_checks, label};
 use kyriakon_control_core::flow::questions;
+use kyriakon_control_core::mail::keycheck;
 use std::collections::BTreeMap;
 
 #[tokio::test]
@@ -393,6 +394,63 @@ async fn a_persons_key_is_checked_against_the_username() {
         "{}",
         record.mail_keys[0].verdict
     );
+}
+
+/// A person's key page takes one block. Two clean blocks are refused by the
+/// count before any helper runs, and the records say so: a real inspection
+/// would have produced `Checked`, not `NotArmoured`.
+#[tokio::test]
+async fn a_person_key_with_two_blocks_is_refused_without_inspecting_either() {
+    let (app, _dir) = handler("person-two-keys").await;
+    let key = std::fs::read_to_string(format!(
+        "{}/../../../keygen/fixtures/generated-clean.asc",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap();
+    let mut form = BTreeMap::new();
+    form.insert("username".to_string(), "alice".to_string());
+    form.insert("whose".to_string(), "person".to_string());
+    form.insert("mail_key".to_string(), format!("{key}\n\n{key}"));
+
+    let (errors, inspected) = application_problems(&app, &form);
+    assert!(
+        errors.iter().any(|e| e.contains("one key for one address")),
+        "{errors:?}"
+    );
+    let blocks = &inspected["mail_key"];
+    assert_eq!(blocks.len(), 2);
+    assert!(blocks
+        .iter()
+        .all(|block| matches!(block, keycheck::Inspected::NotArmoured(_))));
+}
+
+/// A body's key page takes one block per account name. Two keys for one
+/// mailbox are refused by the count, so neither reaches the helper.
+#[tokio::test]
+async fn a_body_key_count_that_disagrees_with_its_mailboxes_starts_no_helper() {
+    let (app, _dir) = handler("body-two-keys").await;
+    let key = std::fs::read_to_string(format!(
+        "{}/../../../keygen/fixtures/generated-clean.asc",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap();
+    let mut form = BTreeMap::new();
+    form.insert("whose".to_string(), "body".to_string());
+    form.insert("body_account_names".to_string(), "secretary".to_string());
+    form.insert("body_mail_key".to_string(), format!("{key}\n\n{key}"));
+
+    let (errors, inspected) = application_problems(&app, &form);
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.contains("one key per mailbox: 1 mailboxes and 2 keys")),
+        "{errors:?}"
+    );
+    let blocks = &inspected["body_mail_key"];
+    assert_eq!(blocks.len(), 2);
+    assert!(blocks
+        .iter()
+        .all(|block| matches!(block, keycheck::Inspected::NotArmoured(_))));
 }
 
 #[test]
