@@ -127,7 +127,7 @@ pub(super) fn own_origin(request: &Request, reaches: Reaches) -> bool {
 /// posts it, and the terminal's completed application is checked with it before
 /// the handler files anything, so the two cannot disagree about what is
 /// acceptable.
-pub(super) fn application_problems(
+pub(super) async fn application_problems(
     app: &App,
     form: &BTreeMap<String, String>,
 ) -> (Vec<String>, BTreeMap<String, Vec<keycheck::Inspected>>) {
@@ -147,14 +147,14 @@ pub(super) fn application_problems(
         if q.rule == Rule::MailKey {
             // The count decides whether any helper runs: one key for a person,
             // one per mailbox for a body. A mismatch is refused by
-            // `mail_key_errors_from` without a helper spawn.
+            // `mail_key_errors_from` without a helper spawn, and the shared
+            // permit bounds the inspections that do run.
             let expected = if q.id == "body_mail_key" {
                 questions::account_names(form).ok().map(|names| names.len())
             } else {
                 Some(1)
             };
-            let blocks = keycheck::inspect_expecting(&value, expected);
-            keycheck::report_helper_errors(&blocks);
+            let blocks = app.inspect_key(&value, expected).await;
             for why in mail_key_errors_from(q, &blocks, form) {
                 errors.push(format!("{}: {why}", q.prompt));
             }

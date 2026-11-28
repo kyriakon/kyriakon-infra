@@ -101,8 +101,9 @@ impl Inspected {
         }
     }
 
-    /// A block that is not an armoured public key, for the count check that
-    /// refuses a submitted answer without running a helper.
+    /// A block a caller could not frame at all. The count rule that refuses an
+    /// answer uses one per block, so a front-end that sends one block to a peer
+    /// still refuses an answer with none.
     pub fn not_armoured() -> Inspected {
         Inspected::NotArmoured(Error::NotArmoured)
     }
@@ -121,6 +122,15 @@ pub fn inspect(value: &str) -> Vec<Inspected> {
 /// answer uses this for each block it selected.
 pub fn inspect_one(block: &str) -> Inspected {
     match pgp::public_key(block) {
+        Ok(checked) => Inspected::Checked(checked),
+        Err(source) => Inspected::NotArmoured(source),
+    }
+}
+
+/// Inspect one block, awaited: a daemon that has already split its answer and
+/// selected the blocks to read.
+pub async fn inspect_one_async(block: &str) -> Inspected {
+    match pgp::public_key_async(block).await {
         Ok(checked) => Inspected::Checked(checked),
         Err(source) => Inspected::NotArmoured(source),
     }
@@ -153,6 +163,19 @@ pub fn report_helper_errors(blocks: &[Inspected]) {
             }
         }
     }
+}
+
+/// Split a key answer into its blocks and inspect each once, awaited. One helper
+/// spawn per block, and no Tokio worker held across a helper's run.
+pub async fn inspect_async(value: &str) -> Vec<Inspected> {
+    let mut inspected = Vec::new();
+    for block in pgp::blocks(value) {
+        inspected.push(match pgp::public_key_async(&block).await {
+            Ok(checked) => Inspected::Checked(checked),
+            Err(source) => Inspected::NotArmoured(source),
+        });
+    }
+    inspected
 }
 
 /// The record for one inspected mail key, with the fingerprint and verdict the
