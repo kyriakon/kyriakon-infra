@@ -199,6 +199,30 @@ impl App {
         inspected
     }
 
+    /// Inspect one key page's material: the framing and fingerprint are local
+    /// and cheap, so a non-key is refused by name even when the permit is busy;
+    /// only the helper run takes the shared permit.
+    pub(super) async fn inspect_one_key(
+        &self,
+        material: &str,
+    ) -> Result<kyriakon_control_core::mail::pgp::Checked, kyriakon_control_core::mail::Error> {
+        use kyriakon_control_core::mail::pgp;
+        // A block that is not one public key is a refusal, not an advisory, and
+        // the error names which shape was wrong.
+        pgp::inspect_single_cert(material)?;
+        match self.inspections.clone().try_acquire_owned() {
+            Ok(_permit) => {
+                let checked = pgp::public_key_async(material).await?;
+                if let Some(err) = checked.helper_error() {
+                    kyriakon_control_core::util::report(err, "keygen-check");
+                }
+                Ok(checked)
+            }
+            // ADR 0008: a key this busy handler cannot inspect still files.
+            Err(_) => Ok(pgp::uninspected(material)),
+        }
+    }
+
     /// Read the configuration and the files it names. The question list is the
     /// crate's own, read at build time, so a wording change is a rebuild and the
     /// store holds no copy of it to drift from.

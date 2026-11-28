@@ -412,7 +412,7 @@ async fn a_person_key_with_two_blocks_is_refused_without_inspecting_either() {
     form.insert("whose".to_string(), "person".to_string());
     form.insert("mail_key".to_string(), format!("{key}\n\n{key}"));
 
-    let (errors, inspected) = application_problems(&app, &form);
+    let (errors, inspected) = application_problems(&app, &form).await;
     assert!(
         errors.iter().any(|e| e.contains("one key for one address")),
         "{errors:?}"
@@ -439,7 +439,7 @@ async fn a_body_key_count_that_disagrees_with_its_mailboxes_starts_no_helper() {
     form.insert("body_account_names".to_string(), "secretary".to_string());
     form.insert("body_mail_key".to_string(), format!("{key}\n\n{key}"));
 
-    let (errors, inspected) = application_problems(&app, &form);
+    let (errors, inspected) = application_problems(&app, &form).await;
     assert!(
         errors
             .iter()

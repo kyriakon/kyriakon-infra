@@ -1100,11 +1100,10 @@ fn application(
                     input.word()?;
                     continue;
                 }
-                // The only mail-key finding that reaches this screen is the
-                // parser-gap advisory: an inspected AEAD/expiry/revocation/no-
-                // subkey finding is refused by flow_problem above. The advisory
-                // is a warning and the flow carries on, because the platform has
-                // no way to prove that key bad.
+                // An advisory that reaches this screen is a warning: the parser
+                // gap, a check that could not answer, or one past the check
+                // allowance. An inspected finding is refused by flow_problem
+                // above, so only something the platform cannot prove bad warns.
                 let warnings: Vec<String> = blocks
                     .unwrap_or_default()
                     .iter()

@@ -165,19 +165,6 @@ pub fn report_helper_errors(blocks: &[Inspected]) {
     }
 }
 
-/// Split a key answer into its blocks and inspect each once, awaited. One helper
-/// spawn per block, and no Tokio worker held across a helper's run.
-pub async fn inspect_async(value: &str) -> Vec<Inspected> {
-    let mut inspected = Vec::new();
-    for block in pgp::blocks(value) {
-        inspected.push(match pgp::public_key_async(&block).await {
-            Ok(checked) => Inspected::Checked(checked),
-            Err(source) => Inspected::NotArmoured(source),
-        });
-    }
-    inspected
-}
-
 /// How long one request's inspections may take in total. A helper has its own
 /// ten-second deadline; a body of ten keys would otherwise hold the request for
 /// a hundred seconds. What the budget leaves becomes the advisory, which ADR
