@@ -47,7 +47,7 @@ use std::time::{Duration, Instant};
 use kyriakon_control_core::flow::applicant::{flow_answers, flow_path, flow_problem, Page};
 use kyriakon_control_core::flow::catalogue::{self, Action, Protocol, Row, Service};
 use kyriakon_control_core::flow::questions::{Kind, Question, Rule};
-use kyriakon_control_core::ipc::Answer as StatusAnswer;
+use kyriakon_control_core::ipc::{self, Answer as StatusAnswer};
 use kyriakon_control_core::store;
 use kyriakon_control_core::{
     mail::{keycheck, pgp},
@@ -74,6 +74,25 @@ pub trait Filing {
     fn check(&mut self, _material: &str) -> Option<pgp::Checked> {
         None
     }
+}
+
+/// The record of a key the handler inspected. The handler is the one process
+/// with the `exec` promise and the helper's veil, so the terminal maps its
+/// answer rather than running a check locally.
+pub fn checked_from_answer(answer: ipc::CheckAnswer, material: &str) -> pgp::Checked {
+    let (verdict, inspected) = match answer {
+        ipc::CheckAnswer::Clean => ("works".to_string(), true),
+        ipc::CheckAnswer::Refused(text) => (text, true),
+        ipc::CheckAnswer::Advisory(text) => (text, false),
+    };
+    // The one block the page asked for, so the record's fingerprint names
+    // exactly the material it stores.
+    let block = pgp::blocks(material)
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| material.trim().to_string());
+    let fingerprint = pgp::fingerprint(&block).unwrap_or_default();
+    pgp::Checked::reported(block, fingerprint, verdict, inspected)
 }
 
 /// The shared facts the applicant's flow reads: the crate's question list and
@@ -1358,16 +1377,20 @@ fn store_answer(
                 mailbox.address.clone()
             };
             draft.mail_keys.retain(|k| k.mailbox != mailbox.name);
-            let record = match inspected
+            // `flow_problem` refuses a key page that was not inspected, so this
+            // arm is unreachable; leave the page unanswered rather than start a
+            // child this process has no `exec` promise for.
+            let Some(checked) = inspected
                 .and_then(|blocks| blocks.first())
                 .and_then(keycheck::Inspected::checked)
-            {
-                Some(checked) => {
-                    keycheck::mail_key_from_checked(mailbox.name.clone(), &address, checked)
-                }
-                None => keycheck::mail_key(mailbox.name.clone(), &address, &value),
+            else {
+                return;
             };
-            draft.mail_keys.push(record);
+            draft.mail_keys.push(keycheck::mail_key_from_checked(
+                mailbox.name.clone(),
+                &address,
+                checked,
+            ));
         }
         None => {
             draft.answers.insert(page.q.id.clone(), value);
@@ -1691,6 +1714,8 @@ mod tests {
     #[derive(Default)]
     struct Files {
         forms: Vec<BTreeMap<String, String>>,
+        /// The verdict the scripted handler answers, for the refusal page.
+        refusal: Option<&'static str>,
     }
 
     impl Filing for Files {
@@ -1699,13 +1724,20 @@ mod tests {
             Ok("abcdefghjkmnpqrstvwxyz0123".to_string())
         }
 
-        /// These sessions exercise the page's refusal, so the scripted portal
-        /// runs the same inspection the handler would.
+        /// The scripted portal answers with a verdict; a real check runs in the
+        /// handler, and this crate starts no child.
         fn check(&mut self, material: &str) -> Option<pgp::Checked> {
-            match keycheck::inspect(material).into_iter().next() {
-                Some(keycheck::Inspected::Checked(checked)) => Some(checked),
-                _ => None,
-            }
+            let block = pgp::blocks(material)
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| material.trim().to_string());
+            let fingerprint = pgp::fingerprint(&block).unwrap_or_default();
+            Some(pgp::Checked::reported(
+                block,
+                fingerprint,
+                self.refusal.unwrap_or("works").to_string(),
+                true,
+            ))
         }
     }
 
@@ -2147,6 +2179,32 @@ mod tests {
         );
     }
 
+    /// The handler's three answer kinds become the terminal's record, and a
+    /// refusal is a refusal rather than the advisory.
+    #[test]
+    fn a_handler_answer_becomes_the_terminals_record() {
+        let clean = checked_from_answer(
+            ipc::CheckAnswer::Clean,
+            include_str!("../../../../keygen/fixtures/generated-clean.asc"),
+        );
+        assert!(clean.inspected);
+        assert_eq!(clean.verdict, "works");
+        assert!(!clean.fingerprint.is_empty());
+
+        let refused =
+            checked_from_answer(ipc::CheckAnswer::Refused("cannot deliver".into()), "hello");
+        assert_eq!(refused.refusal(), Some("cannot deliver"));
+        assert!(refused.advisory().is_none());
+
+        let advisory = checked_from_answer(
+            ipc::CheckAnswer::Advisory("a person will check".into()),
+            "hello",
+        );
+        assert!(!advisory.inspected);
+        assert_eq!(advisory.advisory(), Some("a person will check"));
+        assert!(advisory.refusal().is_none());
+    }
+
     /// A key that advertises AEAD is refused at its page; the form is not
     /// filed until a key that can deliver is pasted.
     #[test]
@@ -2155,7 +2213,13 @@ mod tests {
         let at = apply_row();
         let aead = include_str!("../../../../keygen/fixtures/gpg-aead.asc");
         let mut script = scripts(&person_lines_with(at, aead, &[""]));
-        let mut files = Files::default();
+        let mut files = Files {
+            refusal: Some(
+                "The key asks for AEAD ciphers, so mail encrypted to it may not open. \
+                 Remove AEAD from the key's preferences.",
+            ),
+            ..Files::default()
+        };
         let (_left, seen) =
             session_with(&rows, Mode::Plain, &mut script, &mut NoStatus, &mut files);
         assert!(seen.contains("The key asks for AEAD"), "{seen}");

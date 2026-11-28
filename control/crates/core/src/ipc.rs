@@ -138,6 +138,16 @@ pub const MAX_LINE: usize = 512;
 /// form's post has: ten mail keys and the free text beside them.
 pub const MAX_BODY: usize = 256 * 1024;
 
+/// The most text one check or filing reply carries. A refusal is the helper's
+/// joined findings, which are sentences; the helper's own output cap bounds the
+/// source, and this keeps the line one a reader can hold.
+const MAX_REPLY_TEXT: usize = 8 * 1024;
+
+/// A check or a filing may each run a helper to its deadline, so they take a
+/// longer timeout than the one a status read uses.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(20);
+const FILE_TIMEOUT: Duration = Duration::from_secs(20);
+
 /// A read or write that takes longer than this is a handler that has stopped
 /// answering, not a slow answer. A session should say so rather than hold a pty
 /// open forever.
@@ -185,6 +195,20 @@ fn single_line(text: &str) -> String {
         .collect()
 }
 
+/// One reply line's text, capped on a character boundary. The prefix and the
+/// newline are the caller's, so the cap here is the text's own.
+fn clipped(text: &str) -> String {
+    let flat = single_line(text);
+    if flat.len() <= MAX_REPLY_TEXT {
+        return flat;
+    }
+    let mut end = MAX_REPLY_TEXT - 3;
+    while !flat.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...", &flat[..end])
+}
+
 pub fn request_line(address: Option<&str>, token: &str) -> String {
     format!("STATUS {} {token}\n", address.unwrap_or("-"))
 }
@@ -214,7 +238,7 @@ pub fn parse_file_request(line: &str) -> Option<&str> {
 pub fn file_answer(token: Option<&str>, why: &str) -> String {
     match token {
         Some(token) => format!("OK {token}\n"),
-        None => format!("ERR {}\n", single_line(why)),
+        None => format!("ERR {}\n", clipped(why)),
     }
 }
 
@@ -260,8 +284,8 @@ impl CheckAnswer {
     pub fn line(&self) -> String {
         match self {
             CheckAnswer::Clean => "OK\n".to_string(),
-            CheckAnswer::Refused(text) => format!("REFUSED {}\n", single_line(text)),
-            CheckAnswer::Advisory(text) => format!("WARN {}\n", single_line(text)),
+            CheckAnswer::Refused(text) => format!("REFUSED {}\n", clipped(text)),
+            CheckAnswer::Advisory(text) => format!("WARN {}\n", clipped(text)),
         }
     }
 
@@ -282,13 +306,8 @@ impl CheckAnswer {
     }
 }
 
-/// Connect to the handler, with the timeouts every request here uses.
-fn connect(socket: &Path, what: &'static str) -> Result<UnixStream, Error> {
-    connect_with(socket, what, TIMEOUT)
-}
-
-/// Connect with an explicit timeout, for a test that cannot wait the service's
-/// five seconds.
+/// Connect with the timeout the request can afford. A status read is one line
+/// and takes the short one; a check or a filing may run an inspection first.
 fn connect_with(socket: &Path, what: &'static str, timeout: Duration) -> Result<UnixStream, Error> {
     let stream = connect_timeout(socket, timeout).map_err(|source| Error::Connect {
         what,
@@ -463,10 +482,16 @@ fn connect_timeout(socket: &Path, timeout: Duration) -> std::io::Result<UnixStre
 
 /// Read one bounded reply line, or say the handler closed first.
 fn reply(stream: UnixStream, what: &'static str) -> Result<String, Error> {
+    reply_with(stream, what, MAX_LINE)
+}
+
+/// The same read, for a reply whose bound is the caller's: a check verdict or
+/// a filing error is longer than a status line.
+fn reply_with(stream: UnixStream, what: &'static str, limit: usize) -> Result<String, Error> {
     let mut line = String::new();
     // The cap is on the wire, before the buffer grows: a reply past it is a
     // handler that is not speaking this protocol.
-    BufReader::new(stream.take(MAX_LINE as u64))
+    BufReader::new(stream.take(limit as u64))
         .read_line(&mut line)
         .map_err(|source| Error::ReadAnswer { what, source })?;
     if !line.ends_with('\n') {
@@ -509,7 +534,7 @@ pub fn file(
             max: MAX_BODY,
         });
     }
-    let stream = connect(socket, "file service")?;
+    let stream = connect_with(socket, "file service", FILE_TIMEOUT)?;
     let mut request = file_request(address);
     request.push_str(&body);
     request.push('\n');
@@ -517,7 +542,7 @@ pub fn file(
         .write_all(request.as_bytes())
         .and_then(|()| (&stream).flush())
         .map_err(|source| Error::FileApplication { source })?;
-    parse_file_answer(&reply(stream, "file service")?)
+    parse_file_answer(&reply_with(stream, "file service", MAX_REPLY_TEXT + 64)?)
 }
 
 /// Ask the handler to inspect one key answer. A socket failure is the caller's
@@ -532,7 +557,7 @@ pub fn check(socket: &Path, address: Option<&str>, material: &str) -> Result<Che
             max: MAX_BODY,
         });
     }
-    let stream = connect(socket, "key service")?;
+    let stream = connect_with(socket, "key service", CHECK_TIMEOUT)?;
     let mut request = check_request(address);
     request.push_str(&body);
     request.push('\n');
@@ -540,7 +565,7 @@ pub fn check(socket: &Path, address: Option<&str>, material: &str) -> Result<Che
         .write_all(request.as_bytes())
         .and_then(|()| (&stream).flush())
         .map_err(|source| Error::CheckKey { source })?;
-    CheckAnswer::parse(&reply(stream, "key service")?)
+    CheckAnswer::parse(&reply_with(stream, "key service", MAX_REPLY_TEXT + 64)?)
 }
 
 #[cfg(test)]
@@ -609,6 +634,52 @@ mod tests {
             CheckAnswer::Refused("one two?".to_string())
         );
         assert!(CheckAnswer::parse("WHAT\n").is_err());
+    }
+
+    /// A verdict is longer than a status line, and the reader must carry it: a
+    /// key with several findings would otherwise become the advisory.
+    #[test]
+    fn a_check_reads_a_refusal_longer_than_a_status_line() {
+        use std::os::unix::net::UnixListener;
+
+        let dir = std::env::temp_dir().join(format!("onboard-portal-check-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("portal.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let why = "y".repeat(600);
+        let expected = why.clone();
+        let handler = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(&stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert_eq!(line, "CHECK -\n");
+            let mut body = String::new();
+            reader.read_line(&mut body).unwrap();
+            assert_eq!(serde_json::from_str::<String>(&body).unwrap(), "key");
+            stream
+                .write_all(format!("REFUSED {why}\n").as_bytes())
+                .unwrap();
+        });
+        assert_eq!(
+            check(&path, None, "key").unwrap(),
+            CheckAnswer::Refused(expected)
+        );
+        handler.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A line past the reply bound is truncated on a character boundary, so the
+    /// writer and its reader agree on one line.
+    #[test]
+    fn a_reply_past_the_bound_is_clipped_not_refused() {
+        let long = "z".repeat(MAX_REPLY_TEXT + 100);
+        let line = CheckAnswer::Refused(long.clone()).line();
+        assert!(line.len() <= MAX_REPLY_TEXT + 16, "{}", line.len());
+        assert!(line.ends_with("...\n"), "{}", &line[line.len() - 8..]);
+        assert!(CheckAnswer::parse(&line).is_ok());
+        assert!(file_answer(None, &long).len() <= MAX_REPLY_TEXT + 16);
     }
 
     #[test]

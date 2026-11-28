@@ -122,14 +122,19 @@ const FRONTEND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60)
 /// `the_listener_budgets_fit_the_login_class` holds the arithmetic.
 const FRONTEND_CONNECTIONS: usize = 24;
 /// How long one portal connection may take, from the first byte to the reply.
-/// The protocol is one line in and one line out, so a client that connects and
-/// sends nothing is gone by this deadline.
-const PORTAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+/// An inspection inside it may run the helper to its own ten-second deadline,
+/// so this leaves the reply time after that deadline rather than racing it.
+const PORTAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 /// Portal connections served at once. It shares the 128-descriptor table with
 /// the two FastCGI listeners and Titan.
 const PORTAL_CONNECTIONS: usize = 16;
+/// Key inspections a handler runs at once. Each child holds two pipe ends in
+/// the parent, so this times two must fit the descriptor reserve the login
+/// class leaves; a handler at the limit answers the advisory (ADR 0008).
+const INSPECTION_PERMITS: usize = 8;
 /// How long one Titan connection may take, from the first byte to the reply.
-const TITAN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+/// The upload's key inspection may run the helper to its ten-second deadline.
+const TITAN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 /// Titan connections served at once. The rest wait for a permit, so a flood
 /// costs waiting tasks rather than open sockets.
 // 32, not 64: see the count arithmetic on `PORTAL_CONNECTIONS`.
@@ -157,6 +162,10 @@ pub(crate) struct App {
     pages: BTreeMap<String, String>,
     reserved: HashSet<String>,
     counter: rate::Counter,
+    /// Key inspections this handler runs at once. Each child holds two pipe
+    /// ends in the parent, so its permits times two must fit the descriptor
+    /// reserve; a handler at the limit answers the advisory instead.
+    inspections: std::sync::Arc<tokio::sync::Semaphore>,
     store: Store,
     /// The login check: `doas` and the fixed checker in production, and the
     /// checker directly in a test, where no root rule can exist.
@@ -164,6 +173,32 @@ pub(crate) struct App {
 }
 
 impl App {
+    /// Inspect a key answer under the shared helper permit. A handler already
+    /// at its inspection count answers the advisory rather than queueing: the
+    /// application can still file (ADR 0008), and the child pipes stay inside
+    /// the descriptor reserve.
+    pub(super) async fn inspect_key(
+        &self,
+        value: &str,
+        expected: Option<usize>,
+    ) -> Vec<kyriakon_control_core::mail::keycheck::Inspected> {
+        let inspected = match self.inspections.clone().try_acquire_owned() {
+            Ok(_permit) => {
+                kyriakon_control_core::mail::keycheck::inspect_async_expecting(value, expected)
+                    .await
+            }
+            Err(_) => kyriakon_control_core::mail::keycheck::uninspected_expecting(value, expected),
+        };
+        for block in &inspected {
+            if let kyriakon_control_core::mail::keycheck::Inspected::Checked(checked) = block {
+                if let Some(err) = checked.helper_error() {
+                    kyriakon_control_core::util::report(err, "keygen-check");
+                }
+            }
+        }
+        inspected
+    }
+
     /// Read the configuration and the files it names. The question list is the
     /// crate's own, read at build time, so a wording change is a rebuild and the
     /// store holds no copy of it to drift from.
@@ -206,6 +241,7 @@ impl App {
             pages,
             reserved,
             counter: rate::Counter::new(),
+            inspections: std::sync::Arc::new(tokio::sync::Semaphore::new(INSPECTION_PERMITS)),
             auth: session::Authenticator::default(),
         })
     }
@@ -441,6 +477,12 @@ mod tests {
         assert!(
             held <= OPEN_FILES - RESERVED_FILES,
             "{held} connection permits do not fit in {OPEN_FILES} descriptors"
+        );
+        // Every helper child keeps its stdin and stdout pipe in the parent.
+        let child_pipes = 2 * INSPECTION_PERMITS;
+        assert!(
+            child_pipes <= RESERVED_FILES,
+            "{child_pipes} helper pipes exceed the {RESERVED_FILES} reserved descriptors"
         );
     }
 }

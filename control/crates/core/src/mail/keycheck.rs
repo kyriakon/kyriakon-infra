@@ -178,6 +178,55 @@ pub async fn inspect_async(value: &str) -> Vec<Inspected> {
     inspected
 }
 
+/// How long one request's inspections may take in total. A helper has its own
+/// ten-second deadline; a body of ten keys would otherwise hold the request for
+/// a hundred seconds. What the budget leaves becomes the advisory, which ADR
+/// 0008 lets file.
+pub const INSPECTION_BUDGET: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// Inspect a key answer fully when it carries exactly `expected` blocks, and
+/// not at all otherwise: the count rules refuse every other answer before an
+/// entry is read, so a rejected answer starts no helper.
+pub async fn inspect_async_expecting(value: &str, expected: Option<usize>) -> Vec<Inspected> {
+    let blocks = pgp::blocks(value);
+    if expected != Some(blocks.len()) {
+        return blocks
+            .into_iter()
+            .map(|_| Inspected::not_armoured())
+            .collect();
+    }
+    let deadline = tokio::time::Instant::now() + INSPECTION_BUDGET;
+    let mut inspected = Vec::with_capacity(blocks.len());
+    for block in blocks {
+        inspected.push(
+            match tokio::time::timeout_at(deadline, pgp::public_key_async(&block)).await {
+                Ok(Ok(checked)) => Inspected::Checked(checked),
+                Ok(Err(source)) => Inspected::NotArmoured(source),
+                // The budget, not the key: the advisory, never a refusal.
+                Err(_) => Inspected::Checked(pgp::uninspected(&block)),
+            },
+        );
+    }
+    inspected
+}
+
+/// The same answer when no helper may run: every block is the advisory, or a
+/// placeholder when the count rule refuses it. A handler at its inspection
+/// count uses this rather than queueing.
+pub fn uninspected_expecting(value: &str, expected: Option<usize>) -> Vec<Inspected> {
+    let blocks = pgp::blocks(value);
+    if expected != Some(blocks.len()) {
+        return blocks
+            .into_iter()
+            .map(|_| Inspected::not_armoured())
+            .collect();
+    }
+    blocks
+        .iter()
+        .map(|block| Inspected::Checked(pgp::uninspected(block)))
+        .collect()
+}
+
 /// The record for one inspected mail key, with the fingerprint and verdict the
 /// inspection carried rather than a second run of the check. The User ID
 /// warnings are parsed from the same material in memory, so this spawns
@@ -271,6 +320,18 @@ pub(crate) mod fixtures {
 mod tests {
     use super::fixtures::{CLEAN, PLATFORM_UID};
     use super::*;
+
+    /// The awaited path counts exactly as the sync one does: a matching answer
+    /// is inspected, a mismatched one is placeholders with no spawn.
+    #[tokio::test]
+    async fn an_expecting_inspection_counts_before_it_spawns() {
+        let inspected = inspect_async_expecting(CLEAN, Some(1)).await;
+        assert_eq!(inspected.len(), 1);
+        assert!(inspected[0].checked().is_some());
+        let refused = inspect_async_expecting(CLEAN, Some(2)).await;
+        assert_eq!(refused.len(), 1);
+        assert!(matches!(&refused[0], Inspected::NotArmoured(_)));
+    }
 
     #[test]
     fn a_uid_that_is_not_the_platform_address_is_a_warning_not_a_refusal() {

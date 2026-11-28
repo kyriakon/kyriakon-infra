@@ -240,24 +240,7 @@ impl Filing for HandlerFile {
     /// advisory, so the application still files (ADR 0008).
     fn check(&mut self, material: &str) -> Option<pgp::Checked> {
         let answer = ipc::check(Path::new(&self.socket), self.address.as_deref(), material).ok()?;
-        let (verdict, inspected) = match answer {
-            ipc::CheckAnswer::Clean => ("works".to_string(), true),
-            ipc::CheckAnswer::Refused(text) => (text, true),
-            ipc::CheckAnswer::Advisory(text) => (text, false),
-        };
-        // The one block the page asked for, so the record's fingerprint names
-        // exactly the material it stores.
-        let block = pgp::blocks(material)
-            .into_iter()
-            .next()
-            .unwrap_or_else(|| material.trim().to_string());
-        let fingerprint = pgp::fingerprint(&block).unwrap_or_default();
-        Some(pgp::Checked::reported(
-            block,
-            fingerprint,
-            verdict,
-            inspected,
-        ))
+        Some(tui::checked_from_answer(answer, material))
     }
 }
 

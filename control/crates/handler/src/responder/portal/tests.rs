@@ -1,6 +1,6 @@
 //! Tests for the portal module.
 
-use super::{portal_answer, portal_file, portal_line, SLOW_STATUS};
+use super::{portal_answer, portal_file, portal_line, SLOW_CHECK, SLOW_STATUS};
 use crate::responder::test_support::*;
 use crate::responder::Error;
 use kyriakon_control_core::store::Record;
@@ -56,7 +56,7 @@ async fn a_portal_status_read_is_rate_limited_by_address() {
     assert_eq!(refused, ipc::Answer::Notice(SLOW_STATUS.to_string()));
     // A key check shares the counter, so it cannot be used to amplify forks.
     let checked = super::portal_check(&app, "203.0.113.10", "\"x\"").await;
-    assert_eq!(checked, ipc::CheckAnswer::Advisory(SLOW_STATUS.to_string()));
+    assert_eq!(checked, ipc::CheckAnswer::Advisory(SLOW_CHECK.to_string()));
     // Another address still reads.
     assert!(matches!(
         portal_answer(&app, "203.0.113.11", TOKEN).await,
@@ -100,6 +100,56 @@ async fn the_portal_inspects_a_key_and_says_refused_or_clean() {
         matches!(&answer, ipc::CheckAnswer::Refused(why) if why.contains("not")),
         "{answer:?}"
     );
+}
+
+/// A `CHECK` request goes through the connection's dispatch, not just the
+/// inspection function: the verb, the body line and the reply are one call.
+#[tokio::test]
+async fn a_check_request_answers_over_the_socket() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let (app, _dir) = handler("portal-check-request").await;
+    let clean = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../keygen/fixtures/generated-clean.asc"
+    ));
+    let (mut client, server) = tokio::net::UnixStream::pair().unwrap();
+    let mut request = b"CHECK -\n".to_vec();
+    request.extend_from_slice(serde_json::to_string(clean).unwrap().as_bytes());
+    request.push(b'\n');
+    let serve = super::portal_connection(server, &app);
+    let exchange = async {
+        client.write_all(&request).await.unwrap();
+        let mut reply = String::new();
+        BufReader::new(&mut client)
+            .read_line(&mut reply)
+            .await
+            .unwrap();
+        reply
+    };
+    let (served, reply) = tokio::join!(serve, exchange);
+    assert!(served.is_ok(), "{served:?}");
+    assert_eq!(reply, "OK\n");
+}
+
+/// A check spends its own allowance, and a minute of checks still leaves a
+/// filing: the last of the request allowance is not the check's to spend.
+#[tokio::test]
+async fn a_minute_of_checks_still_leaves_the_filing_allowance() {
+    use kyriakon_control_core::flow::rate;
+
+    let (app, _dir) = handler("portal-check-rate").await;
+    let address = "203.0.113.50";
+    let key = rate::key(None, Some(address));
+    for _ in 0..rate::CHECKS_PER_MINUTE {
+        assert!(app.counter.allow_check(key));
+    }
+    let body = serde_json::to_string("not a key").unwrap();
+    assert!(matches!(
+        super::portal_check(&app, address, &body).await,
+        ipc::CheckAnswer::Advisory(_)
+    ));
+    assert!(app.counter.allow_request(key), "the reserve still files");
 }
 
 /// The portal line is bounded on the wire: a request past the bound is refused

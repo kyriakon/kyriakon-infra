@@ -226,6 +226,7 @@ struct Ran {
 
 /// Why a bounded child produced no result. Each caller maps this to its own
 /// error, because gpg and the key checker name the same states differently.
+#[derive(Debug)]
 enum Unrun {
     Spawn(std::io::Error),
     NoStdout,
@@ -264,6 +265,8 @@ async fn run_bounded(
     if capture_stderr && stderr.is_none() {
         return Err(Unrun::NoStderr);
     }
+    let overflow = std::sync::Arc::new(tokio::sync::Notify::new());
+    let reader_overflow = overflow.clone();
     let io = async move {
         let write = async move {
             if let Some(bytes) = stdin {
@@ -281,6 +284,9 @@ async fn run_bounded(
             match cap {
                 Some(max) => {
                     stdout.take(max as u64 + 1).read_to_end(&mut out).await?;
+                    if out.len() > max {
+                        reader_overflow.notify_one();
+                    }
                 }
                 None => {
                     stdout.read_to_end(&mut out).await?;
@@ -295,17 +301,33 @@ async fn run_bounded(
             }
             Ok::<_, std::io::Error>(err)
         };
-        tokio::join!(write, read_out, read_err)
+        let joined = async move { tokio::join!(write, read_out, read_err) };
+        tokio::pin!(joined);
+        tokio::select! {
+            // A cap stopped the drain, so the child may be blocked writing to a
+            // full pipe and its stdin write can never finish. Prefer a join that
+            // already finished (the post-check below still sees the overrun) and
+            // otherwise stop the pipe set without waiting for the deadline.
+            biased;
+            result = &mut joined => Ok(result),
+            _ = overflow.notified() => Err(()),
+        }
     };
     let deadline = tokio::time::Instant::now() + timeout;
-    let (written, out, err) = match tokio::time::timeout_at(deadline, io).await {
-        Ok(result) => result,
+    let raced = match tokio::time::timeout_at(deadline, io).await {
+        Ok(Ok(joined)) => joined,
+        Ok(Err(())) => {
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            return Err(Unrun::TooMuchOutput);
+        }
         Err(_) => {
             let _ = child.start_kill();
             let _ = child.wait().await;
             return Err(Unrun::TimedOut);
         }
     };
+    let (written, out, err) = raced;
     let stdout = out.map_err(Unrun::ReadOutput)?;
     let stderr = err.map_err(Unrun::ReadStderr)?;
     if let Some(max) = cap {
@@ -1545,7 +1567,7 @@ mod tests {
         let flood = home.path().join("flood");
         std::fs::write(
             &flood,
-            "#!/bin/sh\ncat >/dev/null\necho ok\nhead -c 70000 /dev/zero | tr '\\0' x\necho\n",
+            "#!/bin/sh\ncat >/dev/null\necho ok\ndd if=/dev/zero bs=1024 count=70 2>/dev/null | tr '\\0' x\n",
         )
         .unwrap();
         std::fs::set_permissions(&flood, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -1570,7 +1592,7 @@ mod tests {
         let flood = home.path().join("flood");
         std::fs::write(
             &flood,
-            "#!/bin/sh\ncat >/dev/null\necho ok\nhead -c 70000 /dev/zero | tr '\\0' x\necho\n",
+            "#!/bin/sh\ncat >/dev/null\necho ok\ndd if=/dev/zero bs=1024 count=70 2>/dev/null | tr '\\0' x\n",
         )
         .unwrap();
         std::fs::set_permissions(&flood, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -1578,6 +1600,42 @@ mod tests {
             run_keygen_check_async(flood.display().to_string(), "", 0, KEYGEN_TIMEOUT).await,
             Err(Error::KeygenCheckProtocol { .. })
         ));
+    }
+
+    /// A helper that floods stdout before it has read stdin leaves the stdin
+    /// write blocked, so waiting for the deadline would report a timeout for a
+    /// child the cap already stopped.
+    #[tokio::test]
+    async fn an_overrunning_helper_is_stopped_before_its_stdin_drains() {
+        let home = ScratchHome::new().unwrap();
+        let flood = home.path().join("flood-first");
+        std::fs::write(
+            &flood,
+            "#!/bin/sh\ndd if=/dev/zero bs=1024 count=70 2>/dev/null | tr '\\0' x\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&flood, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut command = Command::new(&flood);
+        command.env_clear();
+        let input = vec![b'x'; MAX_KEYGEN_INPUT];
+        let ran = run_bounded(
+            command,
+            Some(&input),
+            // The path under test is the cap, not the clock; a loaded machine
+            // must not turn this into the timeout.
+            KEYGEN_TIMEOUT,
+            Some(MAX_KEYGEN_OUTPUT),
+            false,
+        )
+        .await;
+        match ran {
+            Err(Unrun::TooMuchOutput) => {}
+            Err(other) => panic!("the cap must stop the child, got {other:?}"),
+            Ok(ran) => panic!(
+                "the cap must stop the child, ran with {} bytes",
+                ran.stdout.len()
+            ),
+        }
     }
 
     #[test]
