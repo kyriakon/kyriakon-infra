@@ -245,8 +245,9 @@ read_scheduled_scripts() {
 # defaults to HUP, and httpd(8) and gmid(8) each document SIGHUP as a reread of
 # the configuration. So a batch of vhost changes costs one action per daemon
 # rather than one per member, and nothing already connected is dropped. Only the
-# daemon whose index changed is reloaded, and the configtest runs before the
-# signal, so a bad member file leaves the running configuration alone.
+# daemon whose index, or whose listed member files' contents, changed is
+# reloaded, and the configtest runs before the signal, so a bad member file
+# leaves the running configuration alone.
 #
 # The order is member file, then index, then reload. The index never lists a file
 # that is not there, because the drain writes each member file with
@@ -277,16 +278,35 @@ web_lock="$state_dir/cron-apply-web.lock"
 
 # regen_index <dir>: rebuild <dir>/index.conf from the member files present.
 # Returns 1 when the index already matches, so the caller skips the reload.
+#
+# The includes are paths, so a member file rewritten in place leaves the list
+# byte-identical while changing what the daemon parses. The certificate landing
+# rewrites the same member file from the challenge alone to port 80 plus the
+# loopback block, and the HTTP-off action rewrites it back. The generated header
+# therefore carries a digest of the listed files' contents, so that case changes
+# the index too and the compare, saved copy and restore below keep working
+# unchanged. Only a daemon that holds its configuration open needs the reload;
+# acme-client reads its index when it runs, so the rewrite is all it needs.
 regen_index() {
 	dir="$1"
 	index="$dir/index.conf"
 	work="$index.$$"
-	: >"$work"
-	for f in "$dir"/*.conf; do
-		[ -e "$f" ] || continue
-		[ "$f" = "$index" ] && continue
-		printf 'include "%s"\n' "$f" >>"$work"
-	done
+	digest=$(
+		for f in "$dir"/*.conf; do
+			[ -e "$f" ] || continue
+			[ "$f" = "$index" ] && continue
+			printf 'file %s\n' "$f"
+			cat "$f"
+		done | cksum
+	)
+	{
+		printf '# included contents: %s\n' "$digest"
+		for f in "$dir"/*.conf; do
+			[ -e "$f" ] || continue
+			[ "$f" = "$index" ] && continue
+			printf 'include "%s"\n' "$f"
+		done
+	} >"$work"
 	if [ -f "$index" ] && cmp -s "$work" "$index"; then
 		rm -f "$work"
 		return 1
@@ -425,9 +445,9 @@ apply_web() {
 	regen_index "$gmid_d" && changed="$changed gmid"
 	# acme-client.conf's index is rewritten the same way and keeps the same saved
 	# copy, but nothing is reloaded: acme-client is not a daemon, and it reads the
-	# file when it next runs. The parse is still checked on the box, by the daily
-	# renewal rather than here, since the check that names a bad member block is
-	# acme-client itself.
+	# file when it next runs, so a changed member block needs only the rewrite. The
+	# parse is still checked on the box, by the daily renewal rather than here,
+	# since the check that names a bad member block is acme-client itself.
 	regen_index "$acme_d" && acme_changed=yes
 	if [ -z "$changed" ] && [ -z "$acme_changed" ] && [ "$keypairs_changed" = no ]; then
 		printf 'generated indexes: nothing to change, nothing reloaded\n'
@@ -513,9 +533,12 @@ self_test() {
 	printf '#!/bin/sh\nexit 0\n' > "$stub/gmid"
 	printf '#!/bin/sh\nexit 0\n' > "$stub/relayd"
 	# The stub expands the variable at its own run time, which is the point, and it
-	# fails one daemon when named, or all of them when told yes.
+	# fails one daemon when named, or all of them when told yes. STUB_RCCTL_LOG
+	# records every call, so a pass can be checked for the reload it ran rather
+	# than only for the line it printed after one succeeded.
 	cat > "$stub/rcctl" <<'STUB'
 #!/bin/sh
+[ -n "${STUB_RCCTL_LOG:-}" ] && printf '%s %s\n' "$1" "$2" >> "$STUB_RCCTL_LOG"
 case "${STUB_RCCTL_FAIL:-no}" in
 no) exit 0 ;;
 yes) exit 1 ;;
@@ -650,6 +673,59 @@ EOF
 	check "and the pass rewrites the region" \
 		"$(grep -c 'member keypairs: .* rewritten' "$tree/relayd.out")" 1
 	check "with no index rewritten" "$(grep -c '^reloaded:' "$tree/relayd.out")" 0
+
+	# A certificate landing rewrites the member's existing vhost in place: the
+	# path already listed by the index does not change, only the bytes behind it.
+	# The writer runs the shape the member file has with the certificate absent,
+	# then rewrites it with the loopback block when the certificate lands.
+	STUB_RCCTL_LOG="$tree/reloads.log"
+	export STUB_RCCTL_LOG
+	: > "$STUB_RCCTL_LOG"
+	printf 'server "alice.kyriakon.net" {\n\tlisten on * port 80\n}\n' \
+		> "$httpd_d/alice.kyriakon.net.conf"
+	apply_web > "$tree/in-place-httpd.out" 2>&1
+	check "an in-place vhost change reloads httpd" \
+		"$(grep -c '^reload httpd' "$STUB_RCCTL_LOG")" 1
+	check "and records the reload once it ran" \
+		"$(grep -c '^reloaded: httpd' "$tree/in-place-httpd.out")" 1
+	index_before=$(cat "$httpd_d/index.conf")
+	: > "$STUB_RCCTL_LOG"
+	apply_web > "$tree/in-place-quiet.out" 2>&1
+	check "and an identical rerun signals nothing" \
+		"$(grep -c '^reload ' "$STUB_RCCTL_LOG")" 0
+	check "and says there was nothing to do" \
+		"$(grep -c 'nothing to change, nothing reloaded' "$tree/in-place-quiet.out")" 1
+	# The account page's HTTP-off action writes the challenge-only shape back
+	# into the same file, which is the reverse in-place change.
+	printf 'server "alice.kyriakon.net" {\n\tlisten on * port 80\n\tlocation "/.well-known/acme-challenge/*" {\n\t\troot "/acme"\n\t}\n}\n' \
+		> "$httpd_d/alice.kyriakon.net.conf"
+	: > "$STUB_RCCTL_LOG"
+	apply_web > "$tree/in-place-off.out" 2>&1
+	check "a challenge-only rewrite reloads httpd" \
+		"$(grep -c '^reload httpd' "$STUB_RCCTL_LOG")" 1
+	check "and the include list is unchanged" \
+		"$(grep -c 'alice.kyriakon.net.conf' "$httpd_d/index.conf")" 1
+
+	# A failed reload restores the index the running daemon was started from, so
+	# the next pass sees the member's bytes differ from it and retries. Left as
+	# it was, the digest would match and the member would never load.
+	printf 'server "alice.kyriakon.net" {\n\tlisten on * port 80\n\tlocation "/*" {\n\t\tblock return 301 "https://alice.kyriakon.net"\n\t}\n}\n' \
+		> "$httpd_d/alice.kyriakon.net.conf"
+	index_before=$(cat "$httpd_d/index.conf")
+	STUB_RCCTL_FAIL=httpd
+	export STUB_RCCTL_FAIL
+	code=0
+	( set -e; apply_web ) > "$tree/in-place-failed.out" 2>&1 || code=$?
+	check "an in-place change whose reload fails is a failure" \
+		"$([ "$code" -ne 0 ] && printf yes || printf no)" yes
+	check "and the index is back to what the daemon is serving" \
+		"$(cat "$httpd_d/index.conf")" "$index_before"
+	STUB_RCCTL_FAIL=no
+	export STUB_RCCTL_FAIL
+	: > "$STUB_RCCTL_LOG"
+	apply_web > "$tree/in-place-retried.out" 2>&1
+	check "and the next pass applies the changed bytes" \
+		"$(grep -c '^reload httpd' "$STUB_RCCTL_LOG")" 1
 
 	# A keypair render that fails must leave the indexes as they were. The render
 	# runs before any index is written, so a relayd.conf the helper cannot read
