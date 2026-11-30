@@ -983,8 +983,11 @@ async fn checkout_completed(store: &Store, object: &Value) -> Result<Settled, Tr
 /// `invoice.paid`: retrieve the subscription and confirm it is `active`, then
 /// extend the date one calendar year from the later of today and the date the
 /// account already holds. The invoice id is the key the extension is idempotent
-/// on, so a redelivery with a fresh event id settles nothing twice. A
-/// subscription that is not active is recorded and does not move the date.
+/// on: its ledger line is written before the date it authorises, and a line
+/// already present means the year is settled, so a redelivery with a fresh
+/// event id settles nothing twice even after another invoice replaced
+/// `last_invoice`. A subscription that is not active is recorded and does not
+/// move the date.
 async fn invoice_paid(
     cfg: &DrainConfig,
     store: &Store,
@@ -1076,10 +1079,38 @@ async fn invoice_paid(
         return Ok(Settled::Applied);
     }
     let applied_gbp = invoice_applied(cfg, &billing, &amount_gbp)?;
+    // The ledger line is this invoice's durable record and is written before
+    // the date it authorises. A line already present means the year is settled:
+    // the invoice must not extend again even when its processed-log append
+    // failed and a later invoice replaced `last_invoice` (#1089). The line's
+    // `paid_until_after` is the date the first pass meant to save, so a pass
+    // that died before the save is finished from it rather than extended
+    // afresh, and a date a later invoice already carried is not walked back.
+    if let Some(line) = Ledger::open(store).by_intent(invoice).await? {
+        if let Some(after) = line.paid_until_after.as_deref() {
+            if billing.paid_until().is_none_or(|current| current < after) {
+                billing
+                    .set_paid_until(cfg, store, after.to_string())
+                    .await?;
+                billing.stripe_mut().last_invoice = Some(invoice.to_string());
+                billing.stripe_mut().failed_attempts = 0;
+                billing.stripe_mut().next_payment_attempt = None;
+                billing.save(store, true).await?;
+                billing.sync_copy(store).await?;
+                return Ok(Settled::Applied);
+            }
+        }
+        // The date is already there; record what this event learned about the
+        // subscription, finish any status-page copy a dying pass missed, and
+        // change nothing else.
+        billing.save(store, false).await?;
+        billing.sync_copy(store).await?;
+        return Ok(Settled::Applied);
+    }
+    // A date saved by a pass from before the ledger-first order, whose append
+    // died: the line is the only thing missing, so open it at the date that
+    // pass recorded and never extend again.
     if billing.stripe().last_invoice.as_deref() == Some(invoice) {
-        // The date was saved on an earlier pass. The ledger line it opens may
-        // still be missing if that pass died between the save and the append,
-        // and the invoice id is the dedup key that finishes it once.
         append_invoice_ledger(
             store,
             billing.token(),
@@ -1094,27 +1125,28 @@ async fn invoice_paid(
         billing.sync_copy(store).await?;
         return Ok(Settled::Applied);
     }
-    let received = util::filed_at();
     let date = kyriakon_control_core::payments::billing::extend_paid_until(
-        &received,
+        &util::filed_at(),
         billing.paid_until(),
     )?;
-    billing.set_paid_until(cfg, store, date).await?;
-    billing.stripe_mut().last_invoice = Some(invoice.to_string());
-    billing.stripe_mut().failed_attempts = 0;
-    billing.stripe_mut().next_payment_attempt = None;
-    billing.save(store, true).await?;
-    billing.sync_copy(store).await?;
+    // The line first: a crash after it is finished from `paid_until_after`,
+    // never by extending a second time.
     append_invoice_ledger(
         store,
         billing.token(),
-        billing.paid_until(),
+        Some(&date),
         invoice,
         &amount_gbp,
         &applied_gbp,
         &received_on,
     )
     .await?;
+    billing.set_paid_until(cfg, store, date).await?;
+    billing.stripe_mut().last_invoice = Some(invoice.to_string());
+    billing.stripe_mut().failed_attempts = 0;
+    billing.stripe_mut().next_payment_attempt = None;
+    billing.save(store, true).await?;
+    billing.sync_copy(store).await?;
     Ok(Settled::Applied)
 }
 
@@ -1184,9 +1216,10 @@ fn invoice_money(object: &Value) -> Result<(String, String), Transitions> {
 /// `seq`, and the refund path has nothing to reverse. It is keyed by the token
 /// the payment is for: an account's own, or the one token a group holds, so a
 /// body's card payment is one line like its prepaid one. The invoice id is the
-/// dedup key, which is also what recovers a crash between the record write and
-/// this append. Nothing here talks to Stripe: the card rail stays read-only
-/// towards it.
+/// dedup key, and `paid_until_after` is the date the line authorises: the
+/// caller writes it before that date is saved, so a crash after the append is
+/// finished from the line rather than extended again (#1089). Nothing here
+/// talks to Stripe: the card rail stays read-only towards it.
 async fn append_invoice_ledger(
     store: &Store,
     token: Option<&str>,

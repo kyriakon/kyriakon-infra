@@ -345,6 +345,25 @@ impl<'a> Ledger<'a> {
             .map_err(Error::from)
     }
 
+    /// The first line carrying this intent, when the ledger holds one. The card
+    /// rail reads its `paid_until_after` to finish an invoice whose extension
+    /// was recorded and not saved (#1089).
+    pub async fn by_intent(&self, intent: &str) -> Result<Option<LedgerLine>, Error> {
+        let mut found = None;
+        self.log
+            .jsonl_any(|line: &LedgerLine| {
+                if line.intent.as_deref() == Some(intent) {
+                    found = Some(line.clone());
+                    true
+                } else {
+                    false
+                }
+            })
+            .await
+            .map_err(Error::from)?;
+        Ok(found)
+    }
+
     /// Whether the ledger already holds this intent's line.
     pub async fn has_intent(&self, intent: &str) -> Result<bool, Error> {
         self.log
