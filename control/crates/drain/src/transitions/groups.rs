@@ -118,6 +118,7 @@ pub(super) fn group_addresses(
         addresses.push(GroupAddress {
             address: row.local.to_string(),
             mailbox: (*mailbox).to_string(),
+            own: row.alias.is_none(),
         });
     }
     Ok((addresses, mailboxes))
@@ -713,6 +714,18 @@ fn ensure_table_line(path: &str, name: &str, value: Option<&str>) -> Result<(), 
 /// The value a virtual table maps `name` to, or `None` when the key is absent.
 fn table_value(path: &str, name: &str) -> Result<Option<String>, Transitions> {
     Table::at(path)?.lookup(name).map_err(Transitions::from)
+}
+
+/// The addresses the virtual table currently delivers into `mailbox` on
+/// `domain`. It is the route mail takes, not the login: a group may give a
+/// mailbox an address whose localpart is not the account name, and an alias
+/// repointed by an upgrade is no longer one of these.
+pub(super) fn delivering_addresses(
+    path: &str,
+    domain: &str,
+    mailbox: &str,
+) -> Result<Vec<String>, kyriakon_control_core::mail::Error> {
+    Table::at(path)?.delivering_to(domain, mailbox)
 }
 
 /// How many addresses the body's domain has: every `<localpart>@<domain>` line,

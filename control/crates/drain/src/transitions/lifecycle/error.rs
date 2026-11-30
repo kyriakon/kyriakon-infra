@@ -80,6 +80,9 @@ pub enum Error {
         domain: String,
         source: store::Error,
     },
+    /// No address in the group's table delivers to the mailbox the notice is
+    /// for, so sending one would invent an address that reaches nobody.
+    NoRoute { owner: String, domain: String },
 
     // ---- an intent of the wrong kind ----
     /// The file is not a close intent.
@@ -231,6 +234,10 @@ impl fmt::Display for Error {
             Error::NoAddressee { domain, source } => {
                 write!(f, "{source}, so {domain}'s group notice has no addressee")
             }
+            Error::NoRoute { owner, domain } => write!(
+                f,
+                "{domain} has no address delivering to {owner}, so the notice has no addressee"
+            ),
             Error::NotCloseIntent { kind } => {
                 write!(f, "kind {kind:?} is not a close intent")
             }

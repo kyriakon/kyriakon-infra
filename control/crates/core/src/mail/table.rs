@@ -534,6 +534,33 @@ impl Table {
         Ok(Lookup::Absent)
     }
 
+    /// Every key on `domain` whose line delivers into `account`, sorted by key.
+    /// A value's `+folder` detail is dropped before the comparison, the way
+    /// [`Self::regenerate_senders`] reads one. The answer is the current route,
+    /// not the route a record was made with: an alias repointed since its
+    /// mailbox was provisioned is not one of these. Read under the lock.
+    pub fn delivering_to(&self, domain: &str, account: &str) -> Result<Vec<String>, Error> {
+        let suffix = format!("@{}", lower(domain.trim()));
+        let account = account.trim();
+        let _lock = self.lock()?;
+        let text = self.read()?;
+        let doc = Document::parse(self, &text)?;
+        let mut found: Vec<String> = doc
+            .lines
+            .iter()
+            .filter_map(|line| line.entry())
+            .filter(|entry| {
+                lower(&entry.key).ends_with(&suffix)
+                    && entry.value.as_deref().is_some_and(|value| {
+                        value.trim().split('+').next().unwrap_or_default() == account
+                    })
+            })
+            .map(|entry| entry.key.clone())
+            .collect();
+        found.sort();
+        Ok(found)
+    }
+
     /// How many lines key a name on `suffix`: `@domain` counts every address on
     /// the domain, which is the ten-address cap's count. Read under the lock, so
     /// a concurrent append is either seen or not, never half.
@@ -1067,6 +1094,42 @@ mod tests {
         let text = fix.read("mail_from");
         assert!(!text.contains("alice: alice@kyriakon.net"), "{text}");
         assert!(text.contains("dave: alice@kyriakon.net"), "{text}");
+    }
+
+    /// The route read is the table's current one: sorted keys on the domain,
+    /// the `+folder` detail ignored, another mailbox's address and another
+    /// domain's left out, and a repointed alias no longer counted.
+    #[test]
+    fn a_mailboxs_delivering_addresses_are_read_from_the_current_table() {
+        let fix = Fixture::new("delivering-to");
+        let path = fix.write(
+            "virtuals",
+            "office@parish.example: parish-office\nclerk@parish.example: parish-office+Inbox\n\
+             hall@parish.example: parish-hall\noffice@other.example: parish-office\n\
+             warden@parish.example: parish-office\n",
+        );
+        let table = Table::at(&path).unwrap();
+        assert_eq!(
+            table
+                .delivering_to("parish.example", "parish-office")
+                .unwrap(),
+            vec![
+                "clerk@parish.example".to_string(),
+                "office@parish.example".to_string(),
+                "warden@parish.example".to_string(),
+            ]
+        );
+
+        fix.write(
+            "virtuals",
+            "office@parish.example: parish-office\nclerk@parish.example: parish-hall\n",
+        );
+        assert_eq!(
+            table
+                .delivering_to("parish.example", "parish-office")
+                .unwrap(),
+            vec!["office@parish.example".to_string()]
+        );
     }
 
     #[test]
