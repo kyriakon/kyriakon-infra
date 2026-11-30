@@ -139,6 +139,27 @@ install_rows() {
 	manifest_active_names "$rows_table" "$rows_destination"
 }
 
+# authorized_keys_restricted <src>: print a member key source as one
+# authorized_keys file. Every key line gets the `restrict` option, which
+# disables TCP, agent and X11 forwarding, PTY allocation and ~/.ssh/rc for that
+# key. Member sessions carry the same ban from the `Match Group members` block,
+# but lapse empties the group and the block stops matching while the key stays,
+# so the option is what keeps forwarding off across a lapse (#1092). A line
+# that already starts with `restrict` is left alone, so a second run is stable,
+# and a line that is neither a known key type nor `restrict` is a refusal: a
+# malformed file is never installed as if it were safe.
+authorized_keys_restricted() {
+	awk '
+		/^[[:space:]]*$/ || /^[[:space:]]*#/ { print; next }
+		$1 == "restrict" { print; next }
+		$1 ~ /^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp[0-9]+|sk-[a-z0-9-]+@openssh\.com)$/ {
+			print "restrict " $0
+			next
+		}
+		{ exit 1 }
+	' "$1"
+}
+
 
 # need_pkg <package>: install it unless it is already there. One copy, because
 # two deploys carried their own and one of them asked with `pkg_info -q` (name
@@ -886,6 +907,27 @@ STUB
 		"$(manifest_retired_routes "$tree/route-table.tsv" gone.sh)" mail
 	check "a retired row's name is reported" \
 		"$(manifest_retired_names "$tree/route-table.tsv" /root/bin)" gone.sh
+
+	# #1092: the key line a member gets is what keeps forwarding off when a
+	# lapse empties the members group and sshd's Match stops applying. The
+	# renderer is shared by the installer and the lapse, so its shape is tested
+	# here once.
+	printf 'ssh-ed25519 AAAAexample alice@example\n\n# comment\n' >"$tree/key-source"
+	check "a member key line is installed with restrict" \
+		"$(authorized_keys_restricted "$tree/key-source" | sed -n '1p')" \
+		"restrict ssh-ed25519 AAAAexample alice@example"
+	check "a blank line is left alone" \
+		"$(authorized_keys_restricted "$tree/key-source" | sed -n '2p')" ""
+	check "a comment is not prefixed" \
+		"$(authorized_keys_restricted "$tree/key-source" | sed -n '3p')" "# comment"
+	printf 'restrict ssh-ed25519 AAAAexample alice@example\n' >"$tree/key-restricted"
+	check "a second render does not add a second restrict" \
+		"$(authorized_keys_restricted "$tree/key-restricted")" \
+		"restrict ssh-ed25519 AAAAexample alice@example"
+	printf 'command="x" ssh-ed25519 AAAAexample alice@example\n' >"$tree/key-options"
+	code=0
+	authorized_keys_restricted "$tree/key-options" >/dev/null 2>&1 || code=$?
+	check "a line carrying an option the installer did not write is refused" "$code" 1
 
 	self_test_end
 }

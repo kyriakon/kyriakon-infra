@@ -76,6 +76,12 @@
 # not been changed yet, and it is root:<group> 0750/0640 while it is used. The
 # account still owns ~/repos and the Maildir.
 #
+# Both copies carry the `restrict` authorized_keys option on every key line. The
+# member Match block already bans forwarding and PTY allocation, but lapse
+# empties the members group and that block stops matching while the key stays;
+# the option is what keeps the ban on both member ports across the lapse
+# (#1092). The option is the installer's, so the key source stays bare.
+#
 # Every path is checked after it is made, and a run that finds anything else
 # stops: a half-built tree that reports success is worse than a refusal.
 #
@@ -221,8 +227,12 @@ ensure_bare_repo() {
 
 # put_key <src> <dst> <owner> <group> <mode>: install one key file when its
 # bytes, owner or mode differ, so a second run leaves its inode and mtime alone.
-# Returns 0 when it wrote and 1 when the file was already right, the same
-# contract ensure_dir has. Both key copies go through this one body.
+# The source holds bare key lines; the installed file is
+# authorized_keys_restricted's output, with `restrict` on every line, because a
+# lapse empties the members group and the Match block's forwarding ban then
+# stops applying to a key that stays (#1092). Returns 0 when it wrote and 1 when
+# the file was already right, the same contract ensure_dir has. Both key copies
+# go through this one body.
 put_key() {
 	typeset src dst owner group mode
 	src=$1
@@ -230,13 +240,24 @@ put_key() {
 	owner=$3
 	group=$4
 	mode=$5
+	member_key_source=$src
 	if [ -f "$dst" ] &&
 		[ "$(stat -f '%Su:%Sg %Lp' "$dst")" = "$owner:$group $(strip_mode "$mode")" ] &&
-		cmp -s "$src" "$dst"; then
+		authorized_keys_restricted "$src" | cmp -s - "$dst"; then
 		return 1
 	fi
-	install_staged "$src" "$dst" -m "$mode" -o "$owner" -g "$group"
+	if ! write_atomic "$dst" "$owner:$group" "$mode" member_key_body; then
+		printf 'could not install the member key at %s\n' "$dst" >&2
+		exit 1
+	fi
 	return 0
+}
+
+# The body write_atomic calls for put_key. Its body contract is no arguments,
+# so the source is handed through this variable rather than a temp file.
+member_key_source=
+member_key_body() {
+	authorized_keys_restricted "$member_key_source"
 }
 
 # --- the member's own address -----------------------------------------------
@@ -490,12 +511,21 @@ self_test() {
 	rc=0
 	( put_key "$tree/key.pub" "$key_fixture" "$(id -un)" "$(id -gn)" 0644 ) >/dev/null 2>&1 || rc=$?
 	check "the managed key file is written" "$rc" 0
-	check "with the source bytes" \
-		"$(cmp -s "$tree/key.pub" "$key_fixture" && printf same || printf differs)" same
+	check "with restrict on the key line" \
+		"$(cat "$key_fixture")" "restrict ssh-ed25519 AAAAexample alice@example"
 	check "at the wanted mode" "$(stat -f '%Lp' "$key_fixture")" 644
 	rc=0
 	( put_key "$tree/key.pub" "$key_fixture" "$(id -un)" "$(id -gn)" 0644 ) >/dev/null 2>&1 || rc=$?
 	check "a second write finds it unchanged" "$rc" 1
+	# The key's own options are the installer's, not the source's: a source that
+	# carried one would be refused rather than installed beside `restrict`.
+	printf 'from="198.51.100.0/24" ssh-ed25519 AAAAexample alice@example\n' >"$tree/key-options.pub"
+	rc=0
+	( put_key "$tree/key-options.pub" "$key_fixture" "$(id -un)" "$(id -gn)" 0644 ) >/dev/null 2>&1 || rc=$?
+	check "a source line carrying its own option is refused" \
+		"$([ "$rc" -ne 0 ] && printf yes || printf no)" yes
+	check "and the installed key is left as it was" \
+		"$(cat "$key_fixture")" "restrict ssh-ed25519 AAAAexample alice@example"
 
 	# ensure_dir's contract, which the changed flag is read from: 1 when the
 	# directory is already right and 0 when it corrected it. The owner and group
@@ -906,14 +936,16 @@ if [ "$have_key" = yes ]; then
 	fi
 
 	# Only bare key lines, checked before anything is built. An authorized_keys
-	# line may carry options before its key type, and the spec writes none of
-	# them: the port decides whether a session is the sftp upload or the git
-	# session, not a forced command, so a line that begins with anything but a
-	# key type is refused here rather than installed into an account root later
-	# authenticates against.
+	# line may carry options before its key type, and the source must not: the
+	# installer writes the one option a member key takes, `restrict`, in front
+	# of each line itself, and the port decides whether a session is the sftp
+	# upload or the git session, not a forced command. A line that begins with
+	# anything but a key type is refused here rather than installed into an
+	# account root later authenticates against.
 	if ! awk 'NF && $1 !~ /^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp[0-9]+|sk-[a-z0-9-]+@openssh\.com)$/ { exit 1 }' "$key_src"; then
 		printf '%s is not a bare SSH public key file: a line begins with something\n' "$key_src" >&2
-		printf 'other than a key type, and no authorized_keys options are written here\n' >&2
+		printf 'other than a key type. The restrict option is added by this script,\n' >&2
+		printf 'so the source carries none.\n' >&2
 		exit 1
 	fi
 fi
@@ -961,9 +993,12 @@ if [ "$have_key" = yes ]; then
 
 	# The key is installed whole rather than appended: the source file is the
 	# record of which keys the account holds, one line each, so a line removed
-	# there is gone from the account on the next run. The managed copy under
-	# /etc is the one sshd will read for members; the ~/.ssh copy keeps the
-	# session working until the sshd_config hand step lands.
+	# there is gone from the account on the next run. Each installed line carries
+	# `restrict`, so the ban on forwarding and PTY allocation survives a lapse
+	# that empties the members group and stops the Match block matching (#1092).
+	# The managed copy under /etc is the one sshd will read for members; the
+	# ~/.ssh copy keeps the session working until the sshd_config hand step
+	# lands.
 	if put_key "$key_src" "$authorized_keys" root "$group" 0640; then changed=yes; fi
 	if put_key "$key_src" "$managed_key" root wheel 0644; then changed=yes; fi
 fi
@@ -981,11 +1016,11 @@ if [ "$have_key" = yes ]; then
 	assert_shape "$managed_keys_dir" root:wheel 0755
 	assert_shape "$managed_key" root:wheel 0644
 
-	# cmp, not a size: install could copy a truncated file and the mode would
-	# still be right. The source is checked above, so this proves each copy is
-	# the file that was checked.
+	# The rendered bytes, not a size: install could copy a truncated file and the
+	# mode would still be right. The source is checked above, so this proves each
+	# copy is the restricted file that was checked.
 	for key_copy in "$authorized_keys" "$managed_key"; do
-		if ! cmp -s "$key_src" "$key_copy"; then
+		if ! authorized_keys_restricted "$key_src" | cmp -s - "$key_copy"; then
 			printf '%s and %s differ after the install\n' "$key_src" "$key_copy" >&2
 			exit 1
 		fi

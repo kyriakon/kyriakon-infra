@@ -18,10 +18,21 @@
 #                  the sshd `Match Group members` blocks, so emptying the
 #                  secondary groups removes both sessions without touching the
 #                  member's key or their published vhosts.
+#   forwarding     The key's own `restrict` option. The Match block is the only
+#                  place that bans forwarding, and it stops applying the moment
+#                  this script empties the group, while the key is kept for the
+#                  restore. Lapse therefore rewrites both authorized_keys copies
+#                  so each key line carries `restrict`, which keeps TCP, agent
+#                  and X11 forwarding, PTY allocation and ~/.ssh/rc off on both
+#                  member ports while the account is lapsed (#1092).
+#                  provision-member.sh writes new keys that way already, so a
+#                  replacement made while lapsed is restrictive too; a key added
+#                  through the control plane is refused for a lapsed account.
 #
-# Nothing here touches the Maildir, the public roots, the vhost files or the
-# member's authorized_keys: the site stays up and the mail stays readable. The
-# reverse run restores the member class and the members group.
+# Nothing here touches the Maildir, the public roots or the vhost files: the site
+# stays up and the mail stays readable. The reverse run restores the member class
+# and the members group, and leaves the restricted key in place because the
+# member Match block applies the same ban to an active account.
 #
 # Root runs it, from the drain's window sweep and its credit path. The login
 # class files are tracked beside the scripts and installed here, the same way
@@ -42,6 +53,8 @@ script_dir=$(cd "$(dirname "$0")" && pwd)
 . "$script_dir/lib.sh"
 class_src_dir=${CLASS_SRC_DIR:-$script_dir/../openbsd/etc/login.conf.d}
 login_conf_d=${LOGIN_CONF_D:-/etc/login.conf.d}
+home_root=${HOME_ROOT:-/home}
+keys_root=${AUTHORIZED_KEYS_DIR:-/etc/ssh/authorized_keys}
 usermod_cmd=${USERMOD:-usermod}
 cap_mkdb_cmd=${CAP_MKDB:-cap_mkdb}
 
@@ -72,11 +85,55 @@ set_groups() {
 	"$usermod_cmd" -S "$1" "$2"
 }
 
+# restrict_key_file <path>: put `restrict` on every key line of one
+# authorized_keys file, keeping its owner and mode. A keyless member has no
+# file, which is not a failure. A symlink or anything that is not a regular
+# file is refused rather than followed, and a line that is neither a bare key
+# nor already restricted stops the lapse before the account changes: silently
+# leaving a key that sshd will accept without the option is the failure this
+# exists to prevent.
+restrict_key_file() {
+	typeset key_path=$1 key_owner key_mode
+	[ -e "$key_path" ] || return 0
+	if [ -L "$key_path" ]; then
+		printf 'lapse-user: %s is a symlink; nothing was changed\n' "$key_path" >&2
+		return 1
+	fi
+	if [ ! -f "$key_path" ]; then
+		printf 'lapse-user: %s is not a regular file; nothing was changed\n' "$key_path" >&2
+		return 1
+	fi
+	if ! authorized_keys_restricted "$key_path" >/dev/null; then
+		printf 'lapse-user: %s has a line that is not a bare key; nothing was changed\n' "$key_path" >&2
+		return 1
+	fi
+	key_owner=$(stat -f '%Su:%Sg' "$key_path") || return 1
+	key_mode=$(stat -f '%Lp' "$key_path") || return 1
+	restrict_key_path=$key_path
+	write_atomic "$key_path" "$key_owner" "$key_mode" restrict_key_body || return 1
+	return 0
+}
+
+# write_atomic's body contract is no arguments, so the path is handed through
+# this variable.
+restrict_key_path=
+restrict_key_body() {
+	authorized_keys_restricted "$restrict_key_path"
+}
+
 lapse() {
 	user=$1
 	if ! require_member "$user"; then
 		# shellcheck disable=SC2154 # require_member sets member_phase
 		die "$user is not a member account (missing $member_phase)"
+	fi
+	# Before the class and group change: a key that cannot be made safe leaves
+	# the account a member, and the failure is what the sweep reports.
+	if ! restrict_key_file "$keys_root/$user"; then
+		die "could not restrict the managed key for $user; nothing was changed"
+	fi
+	if ! restrict_key_file "$home_root/$user/.ssh/authorized_keys"; then
+		die "could not restrict the home key for $user; nothing was changed"
 	fi
 	install_class lapsed
 	set_class lapsed "$user"
@@ -90,6 +147,8 @@ restore() {
 		# shellcheck disable=SC2154 # require_member sets member_phase
 		die "$user is not a member account (missing $member_phase)"
 	fi
+	# The key keeps its `restrict` option: the member Match applies the same
+	# forwarding ban to an active account, so there is nothing to undo.
 	install_class member
 	set_class member "$user"
 	set_groups members "$user"
@@ -131,9 +190,18 @@ SH
 	# .ssh; the fixture answers without a real account.
 	HOME_ROOT="$self_test_work/home"
 	ONBOARD_STORE="$self_test_work/store"
+	home_root="$HOME_ROOT"
+	keys_root="$self_test_work/etc/ssh/authorized_keys"
 	mkdir -p "$HOME_ROOT/alice/Maildir" "$HOME_ROOT/alice/.ssh" \
-		"$ONBOARD_STORE/accounts/alice"
+		"$ONBOARD_STORE/accounts/alice" "$keys_root"
 	: > "$ONBOARD_STORE/accounts/alice/account.json"
+	# A real key, so ssh-keygen can read the restricted line back afterwards.
+	ssh-keygen -q -t ed25519 -N '' -f "$self_test_work/id" >/dev/null
+	key_line=$(cat "$self_test_work/id.pub")
+	printf '%s\n' "$key_line" >"$HOME_ROOT/alice/.ssh/authorized_keys"
+	printf '%s\n' "$key_line" >"$keys_root/alice"
+	chmod 0640 "$HOME_ROOT/alice/.ssh/authorized_keys"
+	chmod 0644 "$keys_root/alice"
 	id() {
 		case "$1:$2" in
 		-u:alice) printf '1001\n' ;;
@@ -172,6 +240,42 @@ SH
 		"$(grep -c '^-S  alice$' "$usermod_log")" 1
 	check "and the account has lost the members group" \
 		"$(cat "$groups_log")" alice
+	# #1092: the key is kept so restore needs nothing reissued, and `restrict`
+	# is what keeps forwarding off once the group and its Match block are gone.
+	check "lapse restricts the managed key" \
+		"$(sed -n '1s/ .*//p' "$keys_root/alice")" restrict
+	check "lapse restricts the home key" \
+		"$(sed -n '1s/ .*//p' "$HOME_ROOT/alice/.ssh/authorized_keys")" restrict
+	check "and keeps the key itself" \
+		"$(sed -n '1s/^restrict //p' "$keys_root/alice")" "$key_line"
+	check "and the managed copy's mode" "$(stat -f '%Lp' "$keys_root/alice")" 644
+	check "and the home copy's mode" \
+		"$(stat -f '%Lp' "$HOME_ROOT/alice/.ssh/authorized_keys")" 640
+	check "ssh-keygen still reads a restricted key" \
+		"$(ssh-keygen -lf "$keys_root/alice" >/dev/null 2>&1 && printf yes || printf no)" yes
+
+	: >"$usermod_log"
+	lapse alice >/dev/null
+	check "a second lapse adds no second restrict" \
+		"$(grep -c '^restrict restrict ' "$keys_root/alice")" 0
+	check "and leaves the key file unchanged" \
+		"$(cat "$keys_root/alice")" "restrict $key_line"
+
+	# A key path that is a symlink is refused before the account changes, so a
+	# lapse never follows a member-linked file as root.
+	rm -f "$keys_root/alice"
+	printf '%s\n' "$key_line" >"$self_test_work/key-target"
+	ln -s "$self_test_work/key-target" "$keys_root/alice"
+	: >"$usermod_log"
+	code=0
+	( lapse alice ) >"$self_test_work/symlink.out" 2>&1 || code=$?
+	check "a symlinked managed key refuses the lapse" \
+		"$([ "$code" -ne 0 ] && printf yes || printf no)" yes
+	check "and the target is untouched" \
+		"$(cat "$self_test_work/key-target")" "$key_line"
+	check "and no class or group change ran" \
+		"$(wc -c <"$usermod_log" | tr -d ' ')" 0
+	rm -f "$keys_root/alice"
 
 	: >"$usermod_log"
 	# #1062: the account is now recorded but outside members, and restore must
@@ -185,6 +289,41 @@ SH
 		"$(grep -c '^-S members alice$' "$usermod_log")" 1
 	check "and the account is in the members group again" \
 		"$(cat "$groups_log")" "alice members"
+	check "restore leaves the key restricted" \
+		"$(sed -n '1s/ .*//p' "$HOME_ROOT/alice/.ssh/authorized_keys")" restrict
+
+	# #1092 OpenBSD check: sshd's effective policy for an account inside the
+	# Match group and one outside it, which is what lapse creates. The block
+	# carries the forwarding ban; without the group there is none, so the key's
+	# `restrict` is what holds. Runs wherever sshd(8) is installed; on the box
+	# the same command is in the runbook.
+	sshd_config="$script_dir/../openbsd/etc/sshd_config"
+	if command -v sshd >/dev/null 2>&1 && [ -f "$sshd_config" ]; then
+		policy_dir="$self_test_work/policy"
+		mkdir -p "$policy_dir"
+		ssh-keygen -q -t ed25519 -N '' -f "$policy_dir/host-key" >/dev/null
+		group_now=$(command id -gn)
+		sed "s/Match Group members/Match Group $group_now/g" "$sshd_config" >"$policy_dir/active"
+		sed '/^Match Group members/,$d' "$sshd_config" >"$policy_dir/lapsed"
+		policy() {
+			sshd -T -f "$1" -h "$policy_dir/host-key" -C "user=$(command id -un),lport=$2" 2>/dev/null |
+				awk -v k="$3" '$1 == k { print $2 }'
+		}
+		check "active member port 22 keeps forwarding disabled" \
+			"$(policy "$policy_dir/active" 22 disableforwarding)" yes
+		check "active member port 22 denies a TTY" \
+			"$(policy "$policy_dir/active" 22 permittty)" no
+		check "active member port 2222 keeps forwarding disabled" \
+			"$(policy "$policy_dir/active" 2222 disableforwarding)" yes
+		check "active member port 2222 denies a TTY" \
+			"$(policy "$policy_dir/active" 2222 permittty)" no
+		check "lapsed policy allows forwarding (the key restrict closes it)" \
+			"$(policy "$policy_dir/lapsed" 22 disableforwarding)" no
+		check "lapsed policy allocates a TTY (the key restrict closes it)" \
+			"$(policy "$policy_dir/lapsed" 2222 permittty)" yes
+	else
+		printf 'skip: sshd effective-policy check (sshd or %s missing)\n' "$sshd_config"
+	fi
 
 	self_test_end
 }
