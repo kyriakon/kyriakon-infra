@@ -301,6 +301,21 @@ fn an_escape_in_a_from_header_never_reaches_the_terminal() {
     assert!(printed.contains("attacker@evil.example"), "{printed:?}");
 }
 
+/// The settlement form names every flag the parser requires. `--settled`
+/// without `--seq` is refused as `SettlementSeqMissing`, so the usage and that
+/// refusal must both show the sequence.
+#[test]
+fn the_refund_settlement_usage_names_the_required_seq() {
+    let text = usage();
+    assert!(
+        text.contains("--settled <YYYY-MM-DD> --seq <ledger seq>"),
+        "the settlement form omits the seq the parser requires:\n{text}"
+    );
+    assert!(Error::SettlementSeqMissing
+        .to_string()
+        .contains("--seq <ledger seq>"));
+}
+
 /// `delete` accepts a journal line only when the id is `delete-<name>-` plus an
 /// RFC 3339 time, the shape the transition writes. A hyphenated account's line
 /// (`delete-bo-x-…`) must not make `delete bo` claim an erasure that never ran.
