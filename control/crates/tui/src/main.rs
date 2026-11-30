@@ -41,7 +41,9 @@ use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use kyriakon_control_core::{config, flow::catalogue, flow::questions, flow::validate, ipc};
+use kyriakon_control_core::{
+    config, flow::catalogue, flow::questions, flow::validate, ipc, mail::pgp,
+};
 use kyriakon_control_tui as tui;
 use kyriakon_control_tui::Error;
 use kyriakon_control_tui::{sandbox, Departure, Filing, Input, Key, Mode, Word};
@@ -231,6 +233,14 @@ impl Filing for HandlerFile {
         self.filed = true;
         authlog("application filed");
         Ok(token)
+    }
+
+    /// The check runs in the handler, which already holds the exec promise and
+    /// the helper's unveil. A socket the handler does not answer is the
+    /// advisory, so the application still files (ADR 0008).
+    fn check(&mut self, material: &str) -> Option<pgp::Checked> {
+        let answer = ipc::check(Path::new(&self.socket), self.address.as_deref(), material).ok()?;
+        Some(tui::checked_from_answer(answer, material))
     }
 }
 

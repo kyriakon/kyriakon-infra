@@ -232,12 +232,9 @@ pub(super) async fn titan_answer<R: tokio::io::AsyncRead + Unpin>(
     // for ten seconds, and every other applicant's draft write waits on this
     // one. The locked read still decides which mailbox the upload fills.
     let inspected = match blocks.as_slice() {
-        [block] => Some(keycheck::inspect_one(block)),
+        [block] => app.inspect_key(block, Some(1)).await.into_iter().next(),
         _ => None,
     };
-    if let Some(block) = &inspected {
-        keycheck::report_helper_errors(std::slice::from_ref(block));
-    }
     let outcome = match app
         .store
         .update_draft(token, |record| {

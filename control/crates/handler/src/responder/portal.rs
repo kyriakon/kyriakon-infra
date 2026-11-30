@@ -21,6 +21,13 @@ use kyriakon_control_core::store;
 pub(super) const SLOW_STATUS: &str =
     "Too many status reads from this address. Wait a minute and try again.";
 
+/// A key check that is rate-limited or cannot answer. Both are the advisory:
+/// the application still files (ADR 0008).
+pub(super) const SLOW_CHECK: &str =
+    "Too many key checks from this address. Wait a minute and try again.";
+pub(super) const CHECK_UNAVAILABLE: &str =
+    "The key could not be checked just now, so a person will check it. The application can still be filed.";
+
 /// One line from the portal, capped before the buffer grows. `None` is a
 /// connection that closed before the line was finished.
 pub(super) async fn portal_line<R>(reader: &mut R, limit: usize) -> Result<Option<String>, Error>
@@ -65,6 +72,25 @@ pub(super) async fn portal_connection(stream: UnixStream, app: &App) -> Result<(
     let Some(line) = portal_line(&mut reader, ipc::MAX_LINE).await? else {
         return Ok(());
     };
+    if let Some(address) = ipc::parse_check_request(&line) {
+        let address = address.to_string();
+        let body = match portal_line(&mut reader, ipc::MAX_BODY).await {
+            Ok(Some(body)) => body,
+            // Answer rather than just closing: a session that lost the handler
+            // mid-way still gets the advisory and can file.
+            Ok(None) => return Err(Error::Refused(Refusal::PortalClosedBeforeApplication)),
+            Err(e) => {
+                e.report("the portal key check");
+                let reply = ipc::CheckAnswer::Advisory(CHECK_UNAVAILABLE.to_string());
+                return say(&mut writer, reply.line().as_bytes()).await;
+            }
+        };
+        let reply = portal_check(app, &address, &body).await;
+        // The route and the address are the log line; the verdict text may
+        // quote a User ID, so it is not logged.
+        kyriakon_control_core::util::log(&format!("kyriakon-control: portal /check {address}"));
+        return say(&mut writer, reply.line().as_bytes()).await;
+    }
     if let Some(address) = ipc::parse_file_request(&line) {
         let address = address.to_string();
         let body = match portal_line(&mut reader, ipc::MAX_BODY).await {
@@ -112,7 +138,7 @@ pub(super) async fn portal_file(app: &App, address: &str, body: &str) -> String 
         Ok(form) => form,
         Err(e) => return ipc::file_answer(None, &format!("the application: {e}")),
     };
-    let (errors, inspected) = application_problems(app, &form);
+    let (errors, inspected) = application_problems(app, &form).await;
     if !errors.is_empty() {
         return ipc::file_answer(None, &errors.join(" "));
     }
@@ -149,6 +175,52 @@ pub(super) async fn portal_file(app: &App, address: &str, body: &str) -> String 
         return ipc::file_answer(None, "Temporary failure. Try again in a moment.");
     }
     ipc::file_answer(Some(&token), "")
+}
+
+/// Inspect one key answer for the terminal. The terminal runs no helper and
+/// holds no exec promise; this is the same inspection the form and the account
+/// page use, over the portal's own socket.
+pub(super) async fn portal_check(app: &App, address: &str, body: &str) -> ipc::CheckAnswer {
+    // The same per-address counter as a status read, at the check's lower cap:
+    // an unauthenticated SSH client must not use a check as a fork or CPU
+    // amplifier, and the last of the minute stays for filing. A client past the
+    // limit gets the advisory (ADR 0008).
+    if !app.counter.allow_check(rate::key(None, Some(address))) {
+        return ipc::CheckAnswer::Advisory(SLOW_CHECK.to_string());
+    }
+    let material: String = match serde_json::from_str(body) {
+        Ok(material) => material,
+        Err(e) => {
+            kyriakon_control_core::util::report(&e, "the portal key check");
+            return ipc::CheckAnswer::Advisory(CHECK_UNAVAILABLE.to_string());
+        }
+    };
+    let blocks = app.inspect_key(&material, Some(1)).await;
+    match blocks.as_slice() {
+        [] if material.trim().is_empty() => {
+            ipc::CheckAnswer::Refused("a public key is needed".to_string())
+        }
+        // No block, but text: the form's framing refusal, not an empty answer.
+        [] => ipc::CheckAnswer::Refused("this is not an armoured PGP public key block".to_string()),
+        [block] => match block.checked() {
+            Some(checked) => {
+                if let Some(why) = checked.refusal() {
+                    ipc::CheckAnswer::Refused(why.to_string())
+                } else if let Some(why) = checked.advisory() {
+                    ipc::CheckAnswer::Advisory(why.to_string())
+                } else {
+                    ipc::CheckAnswer::Clean
+                }
+            }
+            // Not a public key block at all is the form's refusal, not an advisory.
+            None => ipc::CheckAnswer::Refused(
+                block
+                    .refusal()
+                    .unwrap_or_else(|| "this is not an armoured PGP public key block".to_string()),
+            ),
+        },
+        _ => ipc::CheckAnswer::Refused("one key for one mailbox".to_string()),
+    }
 }
 
 /// The stage a token names, or the one notice an unknown, expired or

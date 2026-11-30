@@ -26,6 +26,10 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 pub const REQUESTS_PER_MINUTE: usize = 60;
+/// A key check runs a helper, so it is capped below the request allowance: the
+/// last few of an address's minute stay for filing or a status read, which
+/// ADR 0008 needs when checks are what run out.
+pub const CHECKS_PER_MINUTE: usize = REQUESTS_PER_MINUTE - 10;
 pub const DRAFTS_PER_DAY: usize = 5;
 
 const MINUTE: Duration = Duration::from_secs(60);
@@ -145,7 +149,13 @@ impl Counter {
     /// Count one request. `false` once the key has made sixty in the last
     /// minute, so the sixty-first is the one refused.
     pub fn allow_request(&self, key: Key) -> bool {
-        allow_request(&mut self.lock().requests, key)
+        allow_request_within(&mut self.lock().requests, key, REQUESTS_PER_MINUTE)
+    }
+
+    /// Count one key check. The cap is lower than [`allow_request`]'s, so a
+    /// page of checks cannot spend the minute a filing needs.
+    pub fn allow_check(&self, key: Key) -> bool {
+        allow_request_within(&mut self.lock().requests, key, CHECKS_PER_MINUTE)
     }
 
     /// Count one draft. The answer tells the front-end whether this source is
@@ -172,7 +182,7 @@ pub enum Admission {
     Unavailable,
 }
 
-fn allow_request(map: &mut HashMap<Key, Vec<Instant>>, key: Key) -> bool {
+fn allow_request_within(map: &mut HashMap<Key, Vec<Instant>>, key: Key, limit: usize) -> bool {
     let now = Instant::now();
     if map.len() >= MAX_KEYS && !map.contains_key(&key) {
         evict(map, now, MINUTE);
@@ -182,7 +192,7 @@ fn allow_request(map: &mut HashMap<Key, Vec<Instant>>, key: Key) -> bool {
     }
     let times = map.entry(key).or_default();
     times.retain(|t| now.duration_since(*t) < MINUTE);
-    if times.len() >= REQUESTS_PER_MINUTE {
+    if times.len() >= limit {
         return false;
     }
     times.push(now);
@@ -345,6 +355,18 @@ mod tests {
         }
         assert!(!c.allow_request(v4(1)));
         assert!(c.allow_request(v4(2)));
+    }
+
+    /// The terminal's key page cannot spend the minute a filing needs: the
+    /// checks stop at their own cap while a request still passes.
+    #[test]
+    fn a_minute_of_checks_leaves_room_to_file() {
+        let c = Counter::new();
+        for i in 0..CHECKS_PER_MINUTE {
+            assert!(c.allow_check(v4(1)), "check {i} was refused");
+        }
+        assert!(!c.allow_check(v4(1)));
+        assert!(c.allow_request(v4(1)), "the reserve still files");
     }
 
     #[test]

@@ -9,9 +9,11 @@
 //! The protocol is a request line and a reply line, both bounded. A status read
 //! carries no answer. A filed application adds one line of JSON between them,
 //! because a key does not fit a line the way a token and a stage do, and that
-//! line is the answers. Either request carries no address but the one the portal
-//! took from `SSH_CONNECTION`, which the handler uses as the counter key and logs
-//! as the front-ends' own log line already does.
+//! line is the answers. A key check adds one JSON line too: the terminal holds
+//! no exec promise, so the handler runs the helper and the reply is the verdict
+//! it reached. Either request carries no address but the one the portal took
+//! from `SSH_CONNECTION`, which the handler uses as the counter key and logs as
+//! the front-ends' own log line already does.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -29,6 +31,8 @@ pub enum Error {
     NoAnswer { line: String },
     /// A file reply line is neither `OK` nor `ERR`.
     NoFileAnswer { line: String },
+    /// A key-check reply is none of `OK`, `REFUSED` or `WARN`.
+    NoCheckAnswer { line: String },
     /// The handler refused the application in its own words.
     HandlerRefusal { message: String },
     /// The socket could not be reached.
@@ -57,6 +61,10 @@ pub enum Error {
     ApplicationTooLarge { length: usize, max: usize },
     /// The file request could not be written.
     FileApplication { source: io::Error },
+    /// The key check could not be sent.
+    CheckKey { source: io::Error },
+    /// The key answer is over the protocol's bound.
+    KeyTooLarge { length: usize, max: usize },
 }
 
 impl fmt::Display for Error {
@@ -67,6 +75,9 @@ impl fmt::Display for Error {
             }
             Error::NoFileAnswer { line } => {
                 write!(f, "the file service sent no answer: {line:?}")
+            }
+            Error::NoCheckAnswer { line } => {
+                write!(f, "the key service sent no answer: {line:?}")
             }
             Error::HandlerRefusal { message } => f.write_str(message),
             Error::Connect { what, path, source } => {
@@ -94,6 +105,11 @@ impl fmt::Display for Error {
             Error::FileApplication { source } => {
                 write!(f, "cannot file the application: {source}")
             }
+            Error::CheckKey { source } => write!(f, "cannot check the key: {source}"),
+            Error::KeyTooLarge { length, max } => write!(
+                f,
+                "the key answer is too large to check ({length} bytes, the limit is {max})"
+            ),
         }
     }
 }
@@ -106,6 +122,7 @@ impl std::error::Error for Error {
             | Error::ReadAnswer { source, .. }
             | Error::Ask { source }
             | Error::FileApplication { source } => Some(source),
+            Error::CheckKey { source } => Some(source),
             Error::EncodeApplication { source } => Some(source),
             _ => None,
         }
@@ -120,6 +137,16 @@ pub const MAX_LINE: usize = 512;
 /// The longest JSON body a filed application may carry, the same bound the web
 /// form's post has: ten mail keys and the free text beside them.
 pub const MAX_BODY: usize = 256 * 1024;
+
+/// The most text one check or filing reply carries. A refusal is the helper's
+/// joined findings, which are sentences; the helper's own output cap bounds the
+/// source, and this keeps the line one a reader can hold.
+const MAX_REPLY_TEXT: usize = 8 * 1024;
+
+/// A check or a filing may each run a helper to its deadline, so they take a
+/// longer timeout than the one a status read uses.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(20);
+const FILE_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// A read or write that takes longer than this is a handler that has stopped
 /// answering, not a slow answer. A session should say so rather than hold a pty
@@ -168,6 +195,20 @@ fn single_line(text: &str) -> String {
         .collect()
 }
 
+/// One reply line's text, capped on a character boundary. The prefix and the
+/// newline are the caller's, so the cap here is the text's own.
+fn clipped(text: &str) -> String {
+    let flat = single_line(text);
+    if flat.len() <= MAX_REPLY_TEXT {
+        return flat;
+    }
+    let mut end = MAX_REPLY_TEXT - 3;
+    while !flat.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...", &flat[..end])
+}
+
 pub fn request_line(address: Option<&str>, token: &str) -> String {
     format!("STATUS {} {token}\n", address.unwrap_or("-"))
 }
@@ -197,7 +238,7 @@ pub fn parse_file_request(line: &str) -> Option<&str> {
 pub fn file_answer(token: Option<&str>, why: &str) -> String {
     match token {
         Some(token) => format!("OK {token}\n"),
-        None => format!("ERR {}\n", single_line(why)),
+        None => format!("ERR {}\n", clipped(why)),
     }
 }
 
@@ -217,13 +258,56 @@ pub fn parse_file_answer(line: &str) -> Result<String, Error> {
     }
 }
 
-/// Connect to the handler, with the timeouts every request here uses.
-fn connect(socket: &Path, what: &'static str) -> Result<UnixStream, Error> {
-    connect_with(socket, what, TIMEOUT)
+/// The request line a key check opens with. The material follows as one JSON
+/// line, because a key does not fit a line the way an address does.
+pub fn check_request(address: Option<&str>) -> String {
+    format!("CHECK {}\n", address.unwrap_or("-"))
 }
 
-/// Connect with an explicit timeout, for a test that cannot wait the service's
-/// five seconds.
+/// The address of a key-check request, or `None` when the line is not one.
+pub fn parse_check_request(line: &str) -> Option<&str> {
+    line.trim_end_matches('\n').strip_prefix("CHECK ")
+}
+
+/// The handler's answer to a key check: a clean key, an inspected refusal, or
+/// the advisory that lets the application proceed. The terminal shows the text,
+/// so it is cleaned before it leaves this module.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CheckAnswer {
+    Clean,
+    Refused(String),
+    Advisory(String),
+}
+
+impl CheckAnswer {
+    /// The reply line. The text is flattened because the protocol is one line.
+    pub fn line(&self) -> String {
+        match self {
+            CheckAnswer::Clean => "OK\n".to_string(),
+            CheckAnswer::Refused(text) => format!("REFUSED {}\n", clipped(text)),
+            CheckAnswer::Advisory(text) => format!("WARN {}\n", clipped(text)),
+        }
+    }
+
+    pub fn parse(line: &str) -> Result<CheckAnswer, Error> {
+        let line = line.trim_end_matches(['\r', '\n']);
+        if line == "OK" {
+            return Ok(CheckAnswer::Clean);
+        }
+        if let Some(text) = line.strip_prefix("REFUSED ") {
+            return Ok(CheckAnswer::Refused(crate::util::clean(text)));
+        }
+        if let Some(text) = line.strip_prefix("WARN ") {
+            return Ok(CheckAnswer::Advisory(crate::util::clean(text)));
+        }
+        Err(Error::NoCheckAnswer {
+            line: line.to_string(),
+        })
+    }
+}
+
+/// Connect with the timeout the request can afford. A status read is one line
+/// and takes the short one; a check or a filing may run an inspection first.
 fn connect_with(socket: &Path, what: &'static str, timeout: Duration) -> Result<UnixStream, Error> {
     let stream = connect_timeout(socket, timeout).map_err(|source| Error::Connect {
         what,
@@ -398,10 +482,16 @@ fn connect_timeout(socket: &Path, timeout: Duration) -> std::io::Result<UnixStre
 
 /// Read one bounded reply line, or say the handler closed first.
 fn reply(stream: UnixStream, what: &'static str) -> Result<String, Error> {
+    reply_with(stream, what, MAX_LINE)
+}
+
+/// The same read, for a reply whose bound is the caller's: a check verdict or
+/// a filing error is longer than a status line.
+fn reply_with(stream: UnixStream, what: &'static str, limit: usize) -> Result<String, Error> {
     let mut line = String::new();
     // The cap is on the wire, before the buffer grows: a reply past it is a
     // handler that is not speaking this protocol.
-    BufReader::new(stream.take(MAX_LINE as u64))
+    BufReader::new(stream.take(limit as u64))
         .read_line(&mut line)
         .map_err(|source| Error::ReadAnswer { what, source })?;
     if !line.ends_with('\n') {
@@ -444,7 +534,7 @@ pub fn file(
             max: MAX_BODY,
         });
     }
-    let stream = connect(socket, "file service")?;
+    let stream = connect_with(socket, "file service", FILE_TIMEOUT)?;
     let mut request = file_request(address);
     request.push_str(&body);
     request.push('\n');
@@ -452,7 +542,30 @@ pub fn file(
         .write_all(request.as_bytes())
         .and_then(|()| (&stream).flush())
         .map_err(|source| Error::FileApplication { source })?;
-    parse_file_answer(&reply(stream, "file service")?)
+    parse_file_answer(&reply_with(stream, "file service", MAX_REPLY_TEXT + 64)?)
+}
+
+/// Ask the handler to inspect one key answer. A socket failure is the caller's
+/// to turn into the advisory: a portal that cannot reach the handler must not
+/// refuse a key it did not inspect (ADR 0008).
+pub fn check(socket: &Path, address: Option<&str>, material: &str) -> Result<CheckAnswer, Error> {
+    let body =
+        serde_json::to_string(material).map_err(|source| Error::EncodeApplication { source })?;
+    if body.len() >= MAX_BODY {
+        return Err(Error::KeyTooLarge {
+            length: body.len(),
+            max: MAX_BODY,
+        });
+    }
+    let stream = connect_with(socket, "key service", CHECK_TIMEOUT)?;
+    let mut request = check_request(address);
+    request.push_str(&body);
+    request.push('\n');
+    (&stream)
+        .write_all(request.as_bytes())
+        .and_then(|()| (&stream).flush())
+        .map_err(|source| Error::CheckKey { source })?;
+    CheckAnswer::parse(&reply_with(stream, "key service", MAX_REPLY_TEXT + 64)?)
 }
 
 #[cfg(test)]
@@ -494,6 +607,79 @@ mod tests {
             "ERR one two\n",
             "a reply is one line"
         );
+    }
+
+    #[test]
+    fn a_check_request_and_answer_are_one_line() {
+        assert_eq!(
+            parse_check_request(&check_request(Some("203.0.113.9"))),
+            Some("203.0.113.9")
+        );
+        assert_eq!(parse_check_request("FILE -\n"), None);
+        assert_eq!(CheckAnswer::Clean.line(), "OK\n");
+        assert_eq!(CheckAnswer::parse("OK\n").unwrap(), CheckAnswer::Clean);
+
+        let refused = CheckAnswer::Refused("mail cannot be encrypted".to_string());
+        assert_eq!(refused.line(), "REFUSED mail cannot be encrypted\n");
+        assert_eq!(
+            CheckAnswer::parse("REFUSED mail cannot be encrypted\n").unwrap(),
+            refused
+        );
+
+        // A reply is one line and its text is cleaned: the terminal prints it.
+        let dirty = CheckAnswer::Refused("one\ntwo\u{7}".to_string());
+        assert_eq!(dirty.line(), "REFUSED one two\u{7}\n");
+        assert_eq!(
+            CheckAnswer::parse(&dirty.line()).unwrap(),
+            CheckAnswer::Refused("one two?".to_string())
+        );
+        assert!(CheckAnswer::parse("WHAT\n").is_err());
+    }
+
+    /// A verdict is longer than a status line, and the reader must carry it: a
+    /// key with several findings would otherwise become the advisory.
+    #[test]
+    fn a_check_reads_a_refusal_longer_than_a_status_line() {
+        use std::os::unix::net::UnixListener;
+
+        let dir = std::env::temp_dir().join(format!("onboard-portal-check-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("portal.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let why = "y".repeat(600);
+        let expected = why.clone();
+        let handler = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(&stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert_eq!(line, "CHECK -\n");
+            let mut body = String::new();
+            reader.read_line(&mut body).unwrap();
+            assert_eq!(serde_json::from_str::<String>(&body).unwrap(), "key");
+            stream
+                .write_all(format!("REFUSED {why}\n").as_bytes())
+                .unwrap();
+        });
+        assert_eq!(
+            check(&path, None, "key").unwrap(),
+            CheckAnswer::Refused(expected)
+        );
+        handler.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A line past the reply bound is truncated on a character boundary, so the
+    /// writer and its reader agree on one line.
+    #[test]
+    fn a_reply_past_the_bound_is_clipped_not_refused() {
+        let long = "z".repeat(MAX_REPLY_TEXT + 100);
+        let line = CheckAnswer::Refused(long.clone()).line();
+        assert!(line.len() <= MAX_REPLY_TEXT + 16, "{}", line.len());
+        assert!(line.ends_with("...\n"), "{}", &line[line.len() - 8..]);
+        assert!(CheckAnswer::parse(&line).is_ok());
+        assert!(file_answer(None, &long).len() <= MAX_REPLY_TEXT + 16);
     }
 
     #[test]

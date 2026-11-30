@@ -199,13 +199,15 @@ pub(super) async fn capsule_apply(app: &App, incoming: &Incoming, rest: &str) ->
         }
         _ => None,
     };
-    let inspected = peek
-        .filter(|&(index, key_page)| key_page && page == index + 1 && !incoming.query.is_empty())
-        .map(|_| {
-            let blocks = keycheck::inspect_expecting(&capsule_value(&incoming.query), Some(1));
-            keycheck::report_helper_errors(&blocks);
-            blocks
-        });
+    let inspected = match peek {
+        // Only the cursor's page is inspected: a replayed or stale page
+        // redirects, and a page the draft moved past is re-asked.
+        Some((index, true)) if page == index + 1 && !incoming.query.is_empty() => Some(
+            app.inspect_key(&capsule_value(&incoming.query), Some(1))
+                .await,
+        ),
+        _ => None,
+    };
 
     let step = match app
         .store

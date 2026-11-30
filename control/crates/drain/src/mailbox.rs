@@ -198,10 +198,10 @@ async fn one(cfg: &DrainConfig, store: &Store, raw: &str) -> Result<(), Transiti
     if peek.answers.contains_key("address_outside") {
         if let Ok(keys) = assign(&blocks, &peek) {
             let selected: Vec<usize> = keys.iter().map(|(_, index)| *index).collect();
-            let mut inspected_blocks: Vec<keycheck::Inspected> = selected
-                .iter()
-                .map(|index| keycheck::inspect_one(&blocks[*index].1))
-                .collect();
+            let mut inspected_blocks: Vec<keycheck::Inspected> = Vec::with_capacity(selected.len());
+            for index in &selected {
+                inspected_blocks.push(keycheck::inspect_one_async(&blocks[*index].1).await);
+            }
             keycheck::report_helper_errors(&inspected_blocks);
             for (index, block) in selected.into_iter().zip(inspected_blocks.drain(..)) {
                 if let Some(slot) = inspected.get_mut(index) {
