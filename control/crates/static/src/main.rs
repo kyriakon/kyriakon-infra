@@ -369,18 +369,16 @@ async fn run() -> Result<(), Error> {
 /// one without its query: the query is the member's, and one that carries an
 /// answer should not be written down.
 fn answer(cfg: &Config, front_end: FrontEnd, request: &Request) -> (Answer, String) {
-    let path = match front_end {
-        // httpd passes the client's spelling of the request line, query and all.
-        FrontEnd::Httpd => percent_decode(
-            request
-                .value("REQUEST_URI")
-                .split('?')
-                .next()
-                .unwrap_or_default(),
-            false,
-        ),
+    // httpd passes the client's spelling of the request line, query and all. The
+    // query names no file and is not logged, but a slash redirect has to hand it
+    // back or the destination page loses the parameters the client sent.
+    let (path, query) = match front_end {
+        FrontEnd::Httpd => {
+            let (raw_path, query) = split_uri(request.value("REQUEST_URI"));
+            (percent_decode(raw_path, false), query)
+        }
         // gmid decodes and strips the leading slash before it sends it.
-        FrontEnd::Gemini => request.value("GEMINI_URL_PATH").to_string(),
+        FrontEnd::Gemini => (request.value("GEMINI_URL_PATH").to_string(), None),
     };
     let host = normalise_host(request.value("SERVER_NAME"));
     let route = log_route(&host, &path);
@@ -449,8 +447,20 @@ fn answer(cfg: &Config, front_end: FrontEnd, request: &Request) -> (Answer, Stri
                 route,
             )
         }
-        Ok(Served::Redirect) => (Answer::Reply(redirect(front_end, &host, &path)), route),
+        Ok(Served::Redirect) => (
+            Answer::Reply(redirect(front_end, &host, &path, query)),
+            route,
+        ),
         Err(refusal) => (Answer::Reply(refusal_reply(front_end, refusal)), route),
+    }
+}
+
+/// The path and query of a request URI, split before the path is decoded: a
+/// `%3F` in a filename is a path byte, not the start of a query.
+fn split_uri(uri: &str) -> (&str, Option<&str>) {
+    match uri.split_once('?') {
+        Some((path, query)) => (path, Some(query)),
+        None => (uri, None),
     }
 }
 
@@ -652,10 +662,20 @@ fn too_large(front_end: FrontEnd) -> Reply {
 /// raw CR or LF in a header splits it: httpd reads the reply as a header block
 /// line by line, so an unencoded newline in `Location` would become a header the
 /// member chose.
-fn redirect(front_end: FrontEnd, host: &str, path: &str) -> Reply {
+///
+/// A query the client sent travels with the redirect. Its escapes are the
+/// client's and stay as written; only a byte that would leave the query or split
+/// the header is encoded.
+fn redirect(front_end: FrontEnd, host: &str, path: &str, query: Option<&str>) -> Reply {
     let path = encode_path(path.trim_end_matches('/'));
     match front_end {
-        FrontEnd::Httpd => Reply::Http(fastcgi::Http::moved(&format!("{path}/"))),
+        FrontEnd::Httpd => {
+            let location = match query {
+                Some(query) => format!("{path}/?{}", encode_query(query)),
+                None => format!("{path}/"),
+            };
+            Reply::Http(fastcgi::Http::moved(&location))
+        }
         FrontEnd::Gemini => {
             let meta = format!("gemini://{host}/{}/", path.trim_start_matches('/'));
             // gmid's reply header is 1029 bytes and a longer META is answered
@@ -678,6 +698,42 @@ fn encode_path(path: &str) -> String {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => {
                 out.push(byte as char)
             }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+/// A raw query as a URL carries it: the unreserved characters, the sub-delimiters
+/// and the separators a query uses, and `%` so an escape the client wrote is not
+/// encoded twice. A space, a control character or a non-ASCII byte is encoded.
+fn encode_query(query: &str) -> String {
+    let mut out = String::with_capacity(query.len());
+    for byte in query.bytes() {
+        match byte {
+            b'A'..=b'Z'
+            | b'a'..=b'z'
+            | b'0'..=b'9'
+            | b'-'
+            | b'.'
+            | b'_'
+            | b'~'
+            | b'!'
+            | b'$'
+            | b'&'
+            | b'\''
+            | b'('
+            | b')'
+            | b'*'
+            | b'+'
+            | b','
+            | b';'
+            | b'='
+            | b':'
+            | b'@'
+            | b'/'
+            | b'?'
+            | b'%' => out.push(byte as char),
             _ => out.push_str(&format!("%{byte:02X}")),
         }
     }
@@ -1154,21 +1210,55 @@ mod tests {
             FrontEnd::Gemini,
             "alice.kyriakon.net",
             &format!("/{}", "z".repeat(1200)),
+            None,
         );
         assert_eq!(reply.code(), 51);
         assert_eq!(
-            redirect(FrontEnd::Gemini, "alice.kyriakon.net", "/a").code(),
+            redirect(FrontEnd::Gemini, "alice.kyriakon.net", "/a", None).code(),
             31
         );
     }
 
+    /// The `Location` carries the query the client sent, because the page it
+    /// leads to may read it. An escape stays as the client wrote it, and a raw
+    /// control character cannot split the header.
+    #[tokio::test]
+    async fn a_slash_redirect_keeps_the_query() {
+        let cfg = config(fixture_root());
+
+        let (code, body) = httpd(&cfg, "/sub?q=calendar").await;
+        assert_eq!(code, 301);
+        assert!(body.contains("Location: /sub/?q=calendar\r\n"), "{body}");
+
+        let (code, body) = httpd(&cfg, "/sub?q=a%20b%26c").await;
+        assert_eq!(code, 301);
+        assert!(body.contains("Location: /sub/?q=a%20b%26c\r\n"), "{body}");
+
+        // A raw CR and LF in the query are encoded like they are in the path, so
+        // the reply stays one header block.
+        let (code, body) = httpd(&cfg, "/sub?q=x\r\nX-Injected: yes").await;
+        assert_eq!(code, 301);
+        assert!(
+            body.contains("Location: /sub/?q=x%0D%0AX-Injected:%20yes\r\n"),
+            "{body}"
+        );
+        assert_eq!(body.matches("\r\n").count(), 4, "{body}");
+
+        // A directory without a query is redirected as before.
+        let (code, body) = httpd(&cfg, "/sub").await;
+        assert_eq!(code, 301);
+        assert!(body.contains("Location: /sub/\r\n"), "{body}");
+    }
+
     #[test]
     fn a_query_is_cut_before_the_path_is_decoded() {
-        let uri = |raw: &str| percent_decode(raw.split('?').next().unwrap_or_default(), false);
+        let uri = |raw: &str| percent_decode(split_uri(raw).0, false);
         assert_eq!(uri("/my%20page.html?x=1"), "/my page.html");
         assert_eq!(uri("/%2e%2e/x"), "/../x");
         assert_eq!(uri("/100%"), "/100%");
         assert_eq!(uri("/a%zz"), "/a%zz");
+        assert_eq!(split_uri("/sub?q=a?b"), ("/sub", Some("q=a?b")));
+        assert_eq!(split_uri("/sub"), ("/sub", None));
     }
 
     /// A full descriptor table is the server's failure, so it must not be
