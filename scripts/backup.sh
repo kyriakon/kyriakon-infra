@@ -47,6 +47,15 @@
 #   /etc/gmid.d           index each hand-written config includes, which the
 #   /etc/acme-client.d    drain rewrites as members and domains change. git holds
 #                         the empty index only, so the generated files are data.
+#   /etc/onboard/static-hosts
+#                         one root-owned map per own-domain site, naming the site
+#                         owner's member tree the responder serves under the
+#                         body's domain. The directory is created by the control
+#                         deploy; the rows are written by the group lanes on the
+#                         box and exist nowhere in git. A rebuild without them
+#                         answers 404 for every own-domain site, and a removed
+#                         site's row is gone from the snapshot because removal
+#                         deletes it.
 #   /var/db/kyriakon-acme-queue
 #                         the certificate request queue: which names were waiting,
 #                         whose site each is for, and when it was filed. Losing

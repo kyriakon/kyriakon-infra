@@ -157,6 +157,45 @@ check_capsule_pairs() {
 	done
 }
 
+# check_static_hosts <target-root> [owner]: the responder's own-domain maps under
+# /etc/onboard/static-hosts. The directory and every row must restore root-owned
+# and not group- or other-writable, so no member can add or rewrite the
+# name-to-tree map the responder trusts. A row is one valid hostname naming a
+# member tree that also restored under /home/www: a map whose tree is missing
+# answers 404 for a site the snapshot claimed to carry. The rows are copied as
+# they stood at backup time, so a domain removed before the snapshot has no row
+# here; this check never reconstructs one. The owner is a parameter because the
+# self-test runs as whoever invokes it, and only the live drill can prove root.
+check_static_hosts() {
+	typeset target="$1" owner="${2:-root}" dir row body mode
+	dir="$target/etc/onboard/static-hosts"
+	if [ ! -d "$dir" ] || [ -L "$dir" ]; then
+		die "no restored /etc/onboard/static-hosts directory: own-domain sites would answer 404"
+	fi
+	[ "$(stat -f '%Su' "$dir")" = "$owner" ] ||
+		die "/etc/onboard/static-hosts is owned by $(stat -f '%Su' "$dir"), not $owner"
+	mode=$(stat -f '%Lp' "$dir")
+	[ $(( 0$mode & 022 )) -eq 0 ] ||
+		die "/etc/onboard/static-hosts is group- or other-writable (mode $mode)"
+	for row in "$dir"/*; do
+		[ -e "$row" ] || continue
+		if [ ! -f "$row" ] || [ -L "$row" ]; then
+			die "restored host map is not a regular file: ${row#"$target"}"
+		fi
+		[ "$(stat -f '%Su' "$row")" = "$owner" ] ||
+			die "restored host map is owned by $(stat -f '%Su' "$row"), not $owner: ${row#"$target"}"
+		mode=$(stat -f '%Lp' "$row")
+		[ $(( 0$mode & 022 )) -eq 0 ] ||
+			die "restored host map is group- or other-writable (mode $mode): ${row#"$target"}"
+		body=$(cat "$row")
+		{ valid_domain "$body" && case "$body" in *.kyriakon.net) true ;; *) false ;; esac; } ||
+			die "restored host map does not name a member tree: ${row#"$target"}"
+		if [ ! -d "$target/home/www/$body/www" ] || [ ! -d "$target/home/www/$body/gemini" ]; then
+			die "restored host map names a tree that did not restore: ${row#"$target"} -> $body"
+		fi
+	done
+}
+
 # The guard's own fixtures, no box needed: a real envelope passes, a plaintext
 # message quoting the armor line fails, and a plaintext message in a hidden
 # folder is not invisible.
@@ -306,6 +345,53 @@ self_test() {
 	}
 	check "the node count comes from the pinned snapshot's statistics" \
 		"$(count_snapshot_nodes "$selected")" 2
+
+	# The responder's host maps: the group domain differs from the site owner,
+	# an unrelated site sits beside it, and a removed site has no row. The copy
+	# must accept the live rows, refuse a member-writable or corrupt one, and
+	# invent no row for a domain that was removed.
+	mapdir=$tree/etc/onboard/static-hosts
+	mkdir -p "$mapdir" \
+		"$tree/home/www/alice.kyriakon.net/www" "$tree/home/www/alice.kyriakon.net/gemini" \
+		"$tree/home/www/bob.kyriakon.net/www" "$tree/home/www/bob.kyriakon.net/gemini"
+	chmod 0755 "$mapdir"
+	printf 'alice.kyriakon.net\n' > "$mapdir/parish.example"
+	printf 'bob.kyriakon.net\n' > "$mapdir/other.example"
+	chmod 0644 "$mapdir/parish.example" "$mapdir/other.example"
+	me=$(id -un)
+	code=0
+	( check_static_hosts "$tree" "$me" ) >/dev/null 2>&1 || code=$?
+	check "active host maps pass with their trees restored" "$code" 0
+	: > "$mapdir/removed.example"
+	rm "$mapdir/removed.example"
+	code=0
+	( check_static_hosts "$tree" "$me" ) >/dev/null 2>&1 || code=$?
+	check "a removed site's map stays absent" "$code" 0
+	check "and verification does not create it" \
+		"$([ -e "$mapdir/removed.example" ] && printf present || printf gone)" gone
+	chmod 0666 "$mapdir/parish.example"
+	code=0
+	( check_static_hosts "$tree" "$me" ) >/dev/null 2>&1 || code=$?
+	check "a member-writable map fails" "$code" 1
+	chmod 0644 "$mapdir/parish.example"
+	printf '../../etc/passwd\n' > "$mapdir/parish.example"
+	code=0
+	( check_static_hosts "$tree" "$me" ) >/dev/null 2>&1 || code=$?
+	check "a map naming a path outside the root fails" "$code" 1
+	printf 'carol.kyriakon.net\n' > "$mapdir/parish.example"
+	code=0
+	( check_static_hosts "$tree" "$me" ) >/dev/null 2>&1 || code=$?
+	check "a map whose tree did not restore fails" "$code" 1
+	printf 'alice.kyriakon.net\n' > "$mapdir/parish.example"
+	# The live drill runs as root, and there the owner half matters: a row
+	# handed to another account would let that member choose the served tree.
+	if [ "$(id -u)" -eq 0 ]; then
+		chown nobody "$mapdir/parish.example"
+		code=0
+		( check_static_hosts "$tree" root ) >/dev/null 2>&1 || code=$?
+		check "a map owned by another account fails" "$code" 1
+		chown root "$mapdir/parish.example"
+	fi
 	self_test_end
 }
 
@@ -395,17 +481,18 @@ printf 'canary byte-identical at %s\n' "$CANARY_PATH"
 # --- 5. secrets, account database and control state ---------------------
 # The backup takes /home, /etc/mail, any capsule certificate pair, and the state
 # a rebuild cannot recreate: the control store, the box keyring and drain
-# secrets, the OS account database, the three generated daemon directories and
-# the certificate queue. /etc/mail carries the DKIM signing key and smtpd's queue
-# key, which exist nowhere else, so a rebuild without them comes back unable to
-# sign mail or read an existing queue. A capsule key is the only copy of its
-# long-lived certificate, so a pair that arrives without its key half is a
-# broken backup. /root carries the box's env file and the restic password; the
-# TSIG key in the former is DNS control for the domain, and the repository this
-# test reads with read-only credentials is no place for it. The presence checks
-# below and the absence of /root are both asserted. backup.sh and this test read
-# the same list from lib.sh, so the two cannot drift; what fails here is a
-# snapshot taken by an older list, or a secret that entered the set.
+# secrets, the OS account database, the three generated daemon directories, the
+# responder's own-domain host maps and the certificate queue. /etc/mail carries
+# the DKIM signing key and smtpd's queue key, which exist nowhere else, so a
+# rebuild without them comes back unable to sign mail or read an existing queue.
+# A capsule key is the only copy of its long-lived certificate, so a pair that
+# arrives without its key half is a broken backup. /root carries the box's env
+# file and the restic password; the TSIG key in the former is DNS control for
+# the domain, and the repository this test reads with read-only credentials is
+# no place for it. The presence checks below and the absence of /root are both
+# asserted. backup.sh and this test read the same list from lib.sh, so the two
+# cannot drift; what fails here is a snapshot taken by an older list, or a
+# secret that entered the set.
 for need in /etc/mail/dkim/private.rsa.key /etc/mail/smtpd.conf; do
 	if [ ! -e "$target$need" ]; then
 		die "missing from the snapshot: $need — the backup no longer covers /etc/mail"
@@ -424,6 +511,12 @@ while read -r need; do
 done <<EOF
 $BACKUP_PATHS
 EOF
+# The maps are only useful if they still name a tree that restored: a root-owned
+# row pointing at a missing tree turns an own-domain site into a 404, and a
+# member-writable row would let that member choose another tree. Rows are copied
+# as they stood, so a removed domain has none and must not gain one here.
+check_static_hosts "$target"
+printf 'verified the responder host maps are root-owned and name restored trees\n'
 for secret in /root/.kyriakon-env /root/.restic-pass; do
 	if [ -e "$target$secret" ]; then
 		die "present in the snapshot: $secret — the backup covers a path it should not"
