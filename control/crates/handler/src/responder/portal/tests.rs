@@ -84,7 +84,7 @@ async fn the_portal_inspects_a_key_and_says_refused_or_clean() {
 
     let answer = super::portal_check(&app, "203.0.113.10", &body(refused)).await;
     assert!(
-        matches!(&answer, ipc::CheckAnswer::Refused(why) if why.contains("no encryption-capable subkey")),
+        matches!(&answer, ipc::CheckAnswer::Refused(why) if why.contains("no encryption-capable key or subkey")),
         "{answer:?}"
     );
     // The wire form is one line and parses back to the same answer.

@@ -1231,7 +1231,7 @@ async fn the_mail_key_form_refuses_a_key_delivery_cannot_use() {
         ("gpg-aead.asc", "AEAD"),
         (
             "gpg-no-encryption-subkey.asc",
-            "no encryption-capable subkey",
+            "no encryption-capable key or subkey",
         ),
     ] {
         let key = std::fs::read_to_string(format!(

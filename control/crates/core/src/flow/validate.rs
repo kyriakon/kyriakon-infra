@@ -68,8 +68,8 @@ pub fn reason(
         Rule::Address => address(v),
         Rule::Domain => domain(v),
         // A key that cannot deliver is refused at the form, not carried to the
-        // review email: AEAD, an expiry, a revoked key or no encryption subkey
-        // all stop delivery, and the applicant is the one who can still change
+        // review email: AEAD, an expiry, a revoked key or no encryption-capable
+        // key or subkey all stop delivery, and the applicant is the one who can still change
         // the key. The one advisory that proceeds is the parser-gap warning,
         // where `inspected` is false and a person checks the key instead.
         Rule::MailKey => match pgp::public_key(v) {

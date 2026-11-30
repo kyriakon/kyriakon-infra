@@ -33,7 +33,7 @@ An interactive shell for a standard-tier user. Check: `scripts/add-user.sh` crea
 `-s /sbin/nologin`.
 
 A signup refused for a key it cannot inspect. The form refuses an inspected key that advertises
-AEAD, expires, is revoked, or has no encryption-capable subkey, because delivery would fail after
+AEAD, expires, is revoked, or has no encryption-capable key or subkey, because delivery would fail after
 provisioning; a well-framed block the parser cannot inspect proceeds with its warning, because a
 parser gap is not proof the key is bad. Check: `flow::validate` and `flow::applicant::key_error`.
 

@@ -9,7 +9,8 @@
 // has to supply the time itself.
 //
 // The three conditions the check reports, each with the mechanism behind it:
-//  - no encryption-capable subkey, so there is nothing to encrypt to and mail is refused
+//  - no usable encryption-capable primary key or subkey, so there is nothing to encrypt
+//    to and mail is refused
 //  - an advertised AEAD preference, because gpg then emits an AEAD packet that some mail
 //    clients cannot open, and no flag on the encrypt side overrides it
 //  - any expiry at all, on the primary key or on its encryption subkey, because
@@ -67,7 +68,7 @@ pub enum Finding {
     SubkeyExpired { at: u64 },
     /// An encryption subkey expires in the future.
     SubkeyExpires { at: u64 },
-    /// No usable encryption subkey at all.
+    /// No usable encryption-capable primary key or subkey at all.
     NoEncryptionSubkey,
     /// An encryption subkey is revoked, and no replacement was found.
     SubkeyRevoked { fingerprint: Fingerprint },
@@ -127,9 +128,9 @@ impl fmt::Display for Finding {
                  subkey's expiry to never in your mail client."
             ),
             Finding::NoEncryptionSubkey => f.write_str(
-                "There is no encryption-capable subkey, so mail to this member would be \
-                 refused rather than delivered. Make a new key in Thunderbird or with gpg, which makes \
-                 an encryption subkey beside the signing one.",
+                "There is no encryption-capable key or subkey, so mail to this member would be \
+                 refused rather than delivered. Make a new key in Thunderbird or with gpg, which marks \
+                 the key or one of its subkeys for encryption.",
             ),
             Finding::SubkeyRevoked { fingerprint } => write!(
                 f,
@@ -256,8 +257,8 @@ pub fn generate_key(
     })
 }
 
-fn binding_allows_encryption(sig: &Signature) -> bool {
-    // GnuPG falls back to the algorithm only when the binding omits Key Flags.
+fn signature_allows_encryption(sig: &Signature) -> bool {
+    // GnuPG falls back to the algorithm only when the signature omits Key Flags.
     sig.config().is_some_and(|config| {
         config
             .hashed_subpackets()
@@ -269,7 +270,7 @@ fn binding_allows_encryption(sig: &Signature) -> bool {
     })
 }
 
-fn encryption_algorithm_usable(key: &pgp::packet::PublicSubkey) -> bool {
+fn encryption_algorithm_usable<K: KeyDetails>(key: &K) -> bool {
     if key.version() == pgp::types::KeyVersion::V4 {
         // GnuPG refuses the v6-only algorithms in a v4 certificate.
         matches!(
@@ -348,7 +349,7 @@ fn current_signature(
                     (
                         s.typ() == Some(SignatureType::CertRevocation),
                         s.typ() == Some(SignatureType::SubkeyBinding)
-                            && !binding_allows_encryption(s),
+                            && !signature_allows_encryption(s),
                         !signature_aead_findings(s).is_empty(),
                         expiry != 0,
                         std::cmp::Reverse(expiry),
@@ -385,6 +386,9 @@ pub fn check_public_key(armor: &str, now_secs: u64) -> Result<Vec<Finding>, Stri
 
     let mut uid_expiry = None;
     let mut has_self_signature = false;
+    // The primary can be the encryption target itself: GnuPG's pub capability
+    // column and the encryptor accept any usable `pub` or `sub`.
+    let mut primary_allows_encryption = false;
     let mut aead: Vec<Aead> = Vec::new();
     for sig in users
         .chain(attributes)
@@ -392,6 +396,7 @@ pub fn check_public_key(armor: &str, now_secs: u64) -> Result<Vec<Finding>, Stri
         .chain(direct)
     {
         has_self_signature = true;
+        primary_allows_encryption |= signature_allows_encryption(sig);
         if sig.typ() != Some(SignatureType::Key)
             && let Some(expiry) = sig
                 .key_expiration_time()
@@ -457,7 +462,7 @@ pub fn check_public_key(armor: &str, now_secs: u64) -> Result<Vec<Finding>, Stri
         }) else {
             continue;
         };
-        if !binding_allows_encryption(binding) {
+        if !signature_allows_encryption(binding) {
             continue;
         }
         let revoked = sub.signatures.iter().any(|sig| {
@@ -481,7 +486,11 @@ pub fn check_public_key(armor: &str, now_secs: u64) -> Result<Vec<Finding>, Stri
         }
     }
 
-    if !has_live_encryption_subkey {
+    // A usable encryption-capable primary is enough; only when neither it nor a
+    // subkey can encrypt is there nothing for the encryptor to deliver to.
+    if !has_live_encryption_subkey
+        && !(primary_allows_encryption && encryption_algorithm_usable(primary))
+    {
         if revoked_subkeys.is_empty() {
             findings.push(Finding::NoEncryptionSubkey);
         } else {

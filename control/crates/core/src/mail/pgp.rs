@@ -1654,7 +1654,7 @@ mod tests {
         assert!(
             no_encryption
                 .verdict
-                .contains("no encryption-capable subkey"),
+                .contains("no encryption-capable key or subkey"),
             "{}",
             no_encryption.verdict
         );

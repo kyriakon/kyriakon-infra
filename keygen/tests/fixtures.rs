@@ -19,6 +19,12 @@
 //                                the only finding. The primary expires 2040-01-01, after every clock these tests pass.
 //   gpg-future-expiry-subkey.asc the same, with cert never and --quick-add-key <fpr> cv25519 encr 20y, so the
 //                                primary never expires and only the encryption subkey does (2040-01-01).
+//   gpg-rsa-encryption-primary.asc gpg --quick-gen-key 'RSA Encryption Primary Fixture
+//                                <rsaenc@example.invalid>' rsa2048 encr never, no subkey.
+//   gpg-rsa-signing-primary.asc  gpg --quick-gen-key 'RSA Signing Primary Fixture
+//                                <rsasign@example.invalid>' rsa2048 sign never, no subkey.
+//                                Both with --default-preference-list without AEAD, so capability is the
+//                                only difference between them.
 // The long-paste fixture is gpg rsa4096 with an encryption subkey, 3216 bytes.
 
 use keygen::{Aead, Finding, check_public_key};
@@ -31,6 +37,8 @@ const NO_ENCRYPTION: &str = include_str!("../fixtures/gpg-no-encryption-subkey.a
 const EXPIRED_SUBKEY: &str = include_str!("../fixtures/gpg-expired-subkey.asc");
 const FUTURE_EXPIRY: &str = include_str!("../fixtures/gpg-future-expiry.asc");
 const FUTURE_EXPIRY_SUBKEY: &str = include_str!("../fixtures/gpg-future-expiry-subkey.asc");
+const RSA_ENCRYPTION_PRIMARY: &str = include_str!("../fixtures/gpg-rsa-encryption-primary.asc");
+const RSA_SIGNING_PRIMARY: &str = include_str!("../fixtures/gpg-rsa-signing-primary.asc");
 
 #[test]
 fn the_generators_own_key_is_clean() {
@@ -95,6 +103,26 @@ fn a_future_expiry_on_the_encryption_subkey_alone_is_a_finding() {
     assert!(
         matches!(&past[0], Finding::SubkeyExpired { .. }),
         "{past:?}"
+    );
+}
+
+/// The primary can carry encryption itself. GnuPG's pub capability column and
+/// `kyriakon-encrypt` accept that shape, so the checker must not insist on a subkey.
+#[test]
+fn an_encryption_capable_rsa_primary_can_receive_mail() {
+    let findings = check_public_key(RSA_ENCRYPTION_PRIMARY, NOW).expect("RSA encryption primary");
+    assert!(findings.is_empty(), "{findings:?}");
+}
+
+/// RSA is one algorithm for sign and encrypt, so the primary's Key Flags decide.
+/// Absent flags keep the legacy algorithm fallback; explicit sign-only flags must refuse.
+#[test]
+fn a_signing_only_rsa_primary_cannot_receive_mail() {
+    let findings = check_public_key(RSA_SIGNING_PRIMARY, NOW).expect("RSA signing primary");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert!(
+        matches!(&findings[0], Finding::NoEncryptionSubkey),
+        "{findings:?}"
     );
 }
 

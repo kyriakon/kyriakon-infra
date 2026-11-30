@@ -8,9 +8,9 @@ The member key tools. One library serves three callers:
 - the browser page under `web/`, which builds the same library to WebAssembly.
 
 The check reports the three conditions that break mail delivery: no
-encryption-capable subkey, an advertised AEAD preference, and any expiry or
-revocation on the primary key or its encryption subkey. The generator makes a
-key that passes it.
+encryption-capable key or subkey, an advertised AEAD preference, and any expiry
+or revocation on the primary key or its encryption subkey. The generator makes
+a key that passes it.
 
 ## Layout
 

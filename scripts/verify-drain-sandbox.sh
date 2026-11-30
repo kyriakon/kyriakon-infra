@@ -352,7 +352,7 @@ full_run() {
 		fail "the drain failed under unveil and pledge"
 	fi
 
-	grep -q 'no encryption-capable subkey' "$tree/store/journal.jsonl" ||
+	grep -q 'no encryption-capable key or subkey' "$tree/store/journal.jsonl" ||
 		fail "the drain did not inspect the signing-only key"
 	[ ! -e "$tree/store/accounts/basil/account.json" ] ||
 		fail "the drain provisioned the refused application"

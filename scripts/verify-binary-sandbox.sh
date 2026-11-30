@@ -349,7 +349,7 @@ EOF
 		fail "keygen-check wrote to stderr on the clean fixture"
 	cat > "$tree/logs/keygen-refused.expected" <<'EXPECTED'
 ok
-There is no encryption-capable subkey, so mail to this member would be refused rather than delivered. Make a new key in Thunderbird or with gpg, which makes an encryption subkey beside the signing one.
+There is no encryption-capable key or subkey, so mail to this member would be refused rather than delivered. Make a new key in Thunderbird or with gpg, which marks the key or one of its subkeys for encryption.
 EXPECTED
 	if ! "$keygen_check" --now-secs 1800000000 < "$refused_key" \
 		> "$tree/logs/keygen-refused.out" 2> "$tree/logs/keygen-refused.err"; then
@@ -537,7 +537,7 @@ PERL
 		> "$tree/logs/key-reply" || fail "the key replacement request failed"
 	alive "$hpid" ||
 		fail "the handler died on the mail-key replacement request"
-	grep -aq 'no encryption-capable subkey' "$tree/logs/key-reply" ||
+	grep -aq 'no encryption-capable key or subkey' "$tree/logs/key-reply" ||
 		fail "the handler did not inspect the signing-only key"
 
 	# 4. tui: a plain session reads its catalogue, takes its session lock, asks
@@ -563,7 +563,7 @@ PERL
 		printf '\nquit\n'
 	} | "$tui_bin" --plain --config "$tree/handler.toml" --state "$tree/state" \
 		> "$tree/logs/tui-key" 2>&1 || fail "the terminal key session failed"
-	grep -q 'no encryption-capable subkey' "$tree/logs/tui-key" ||
+	grep -q 'no encryption-capable key or subkey' "$tree/logs/tui-key" ||
 		fail "the terminal did not receive the handler's verdict over the portal"
 
 	kill "$hpid" 2>/dev/null || true
