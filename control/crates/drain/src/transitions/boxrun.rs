@@ -11,7 +11,9 @@ use kyriakon_control_core::flow::validate;
 use kyriakon_control_core::flow::Reason;
 use kyriakon_control_core::store::{self, KeyRecord, Record, Store};
 use std::fmt;
-use std::os::unix::fs::PermissionsExt;
+use std::fs::{File, OpenOptions};
+use std::io::Write;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::PathBuf;
 use std::process::Stdio;
 use tokio::io::AsyncWriteExt;
@@ -340,11 +342,67 @@ pub(super) async fn publish_mail_keys(
             .map(|have| have == bytes)
             .unwrap_or(false);
         if !same {
-            std::fs::write(&path, &bytes).map_err(|source| Error::Io {
-                context: "write",
-                path: path.clone(),
-                source,
-            })?;
+            // A sibling candidate and a rename, never a write over the live
+            // file: the encrypting daemon reads the entry on every save and
+            // takes no lock, so it must see the complete old key or the
+            // complete new one, and a failed staging write must leave the old
+            // one live.
+            let dir = path.parent().unwrap_or_else(|| std::path::Path::new("."));
+            let candidate = dir.join(format!(
+                ".{}.drain.{}.{}",
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("key"),
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or_default()
+            ));
+            let result: Result<(), Error> = (|| {
+                let mut file = OpenOptions::new()
+                    .create_new(true)
+                    .write(true)
+                    .mode(0o644)
+                    .open(&candidate)
+                    .map_err(|source| Error::Io {
+                        context: "create the candidate for",
+                        path: candidate.clone(),
+                        source,
+                    })?;
+                file.write_all(&bytes).map_err(|source| Error::Io {
+                    context: "write the candidate for",
+                    path: candidate.clone(),
+                    source,
+                })?;
+                // `.mode` at creation is masked by the process umask; the
+                // encrypting daemon reads the entry as it finds it.
+                std::fs::set_permissions(&candidate, std::fs::Permissions::from_mode(0o644))
+                    .map_err(|source| Error::Io {
+                        context: "set the mode on the candidate for",
+                        path: candidate.clone(),
+                        source,
+                    })?;
+                file.sync_all().map_err(|source| Error::Io {
+                    context: "sync the candidate for",
+                    path: candidate.clone(),
+                    source,
+                })?;
+                std::fs::rename(&candidate, &path).map_err(|source| Error::Io {
+                    context: "replace",
+                    path: path.clone(),
+                    source,
+                })?;
+                // The rename is durable only after the directory is synced.
+                if let Ok(dir) = File::open(dir) {
+                    let _ = dir.sync_all();
+                }
+                Ok(())
+            })();
+            if result.is_err() {
+                let _ = std::fs::remove_file(&candidate);
+            }
+            result?;
         }
         // deploy-mail installs the tracked keys 0644, and the drift check and the
         // encrypting daemon both read them as they find them.
