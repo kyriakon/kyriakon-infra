@@ -9,8 +9,9 @@
 #    `-p /etc` makes every spec path report as missing and every real file as
 #    extra, which is a very long list that means nothing. Even run correctly,
 #    mtree calls every file it does not already know about `extra`, and on a box
-#    with a mail stack that is most of /etc. The differences worth reading are
-#    mode, uid, gid, type, size and link, so those are the only ones printed.
+#    with a mail stack that is most of /etc, so -e keeps the report to the paths
+#    the spec names. Every difference it then reports, and every named path that
+#    is gone, is printed with the path it belongs to.
 #
 #    The daily security(8) mail runs the same comparison, which is the automatic
 #    version of this. This is the one to run when you want the answer now.
@@ -303,29 +304,94 @@ rooted_vhosts() {
 	return 0
 }
 
-# permission_drift <mtree-spec>
+# permission_drift <mtree-spec> [<root>]
 #
-# The mode, uid, gid, type, size and link differences mtree reports, one per line.
-# mtree writes its differences and its errors to the same stream, so the two are
-# kept apart here: an mtree that failed prints the reason and returns non-zero.
-# Filtering both through grep and swallowing the status would report a missing
-# /etc/mtree/special as "no drift" and exit 0, which is the one answer a
-# permission check must never give.
+# Every difference mtree reports, one attribute per line, each prefixed with the
+# path it belongs to; and a line for every path the specification names that the
+# hierarchy under <root> does not have. <root> is / unless the self-test passes a
+# fixture tree.
+#
+# OpenBSD mtree exits 2 when the comparison found differences and 0 when it found
+# none, so both mean the comparison ran. Any other status is the failure, and
+# the output says why. It prints a short path's first difference on the label
+# line and a long path's on tab-indented lines after it, so the label is carried
+# forward rather than matched as if each difference named its own path.
+#
+# -e leaves out the files the specification does not name: mtree calls every one
+# of them `extra`, and a mail stack has most of /etc. A missing named path does
+# not change the exit status, so it is read from `missing:` rather than trusted
+# to the code, and a path mtree could not read is reported as `mtree:` while the
+# comparison carries on, so that too is a finding.
 permission_drift() {
-	typeset spec="$1" tmp
+	typeset spec="$1" root="${2:-/}" tmp line path detail status tab
 	tmp=$(mktemp "${TMPDIR:-/tmp}/check-hygiene-mtree.XXXXXX") || {
 		printf 'permissions: cannot create a temporary file; mtree did not run\n'
 		return 1
 	}
-	if ! mtree -q -f "$spec" -p / >"$tmp" 2>&1; then
+	if mtree -q -e -f "$spec" -p "$root" >"$tmp" 2>&1; then
+		status=0
+	else
+		status=$?
+	fi
+	case "$status" in
+	0|2) ;;
+	*)
 		printf 'permissions: mtree failed on %s; the drift comparison did not run:\n' "$spec"
 		sed 's/^/  /' "$tmp"
 		rm -f "$tmp"
 		return 1
+		;;
+	esac
+	# An unreadable path is printed like a difference and does not change the
+	# status either, so a run that could not read part of the tree is a finding
+	# even when it compared the rest.
+	if grep -q '^mtree:' "$tmp"; then
+		printf 'permissions: mtree could not read all of %s; the drift report is incomplete:\n' "$spec"
+		sed 's/^/  /' "$tmp"
+		rm -f "$tmp"
+		return 1
 	fi
-	grep -E '^(mode|uid|gid|type|size|link)' "$tmp" || true
+	tab=$(printf '\t')
+	path=
+	status=0
+	while IFS= read -r line; do
+		case "$line" in
+		'')
+			;;
+		'extra: '*)
+			# -e suppresses these; one that appears anyway is a path the spec
+			# does not name, which is not drift.
+			path=
+			;;
+		'missing: '*)
+			# mtree builds these from the spec's own names, so a top-level
+			# entry arrives as ./gone where a difference says gone.
+			detail=${line#missing: }
+			printf '%s/%s: missing\n' "${root%/}" "${detail#./}"
+			path=
+			;;
+		"$tab"*)
+			[ -n "$path" ] && printf '%s/%s: %s\n' "${root%/}" "$path" "${line#"$tab"}"
+			;;
+		*': '*)
+			path=${line%: *}
+			detail=${line##*: }
+			# A short path's first difference shares its line, padded with
+			# spaces up to the label width; a long path's label is the whole
+			# line and its differences follow on tab-indented lines.
+			detail=${detail#"${detail%%[! ]*}"}
+			[ -n "$detail" ] && printf '%s/%s: %s\n' "${root%/}" "$path" "$detail"
+			;;
+		*)
+			printf 'permissions: mtree printed a line this check does not understand: %s\n' \
+				"$line" >&2
+			status=1
+			break
+			;;
+		esac
+	done <"$tmp"
 	rm -f "$tmp"
-	return 0
+	return "$status"
 }
 
 # log_file_problems <logdir> [<owner:group>]: one line per httpd log under the
@@ -609,22 +675,35 @@ self_test() {
 		;;
 	esac
 
-	# Section 1: mtree's own failure is a finding, not "no drift". A stub on PATH
-	# is the only way to make mtree fail on a machine that runs this suite.
+	# Section 1: a comparison that found differences exits 2 on OpenBSD and is
+	# still a comparison, so it must not read as a failure. A stub on PATH is
+	# the only way to hand this suite mtree's exact output and status on a
+	# machine that runs it, and the real binary is exercised below where it is
+	# the one the box has.
 	mkdir -p "$dir/bin"
-	cat > "$dir/bin/mtree" <<'EOF'
+	# mtree_stub <arguments...>: install the stub from stdin, run
+	# permission_drift with it first on PATH, and leave the status in got and
+	# the output in out.
+	mtree_stub() {
+		typeset old_path
+		cat >"$dir/bin/mtree"
+		chmod 0755 "$dir/bin/mtree"
+		old_path=$PATH
+		PATH="$dir/bin:$PATH"
+		got=0
+		permission_drift "$@" >"$dir/mtree-out" 2>&1 || got=$?
+		PATH=$old_path
+		out=$(cat "$dir/mtree-out")
+	}
+	printf 'placeholder\n' >"$dir/special"
+
+	# An unreadable specification is the failure the exit code has to keep
+	# apart from drift: mtree exits 1 and the comparison did not run.
+	mtree_stub "$dir/special" <<'EOF'
 #!/bin/sh
-printf 'mtree: /etc/mtree/special: No such file or directory\n' >&2
+printf 'mtree: /etc/mtree/special: Permission denied\n' >&2
 exit 1
 EOF
-	chmod 0755 "$dir/bin/mtree"
-	printf 'placeholder\n' > "$dir/special"
-	got=0
-	old_path=$PATH
-	PATH="$dir/bin:$PATH"
-	permission_drift "$dir/special" >"$dir/mtree-out" 2>&1 || got=$?
-	PATH=$old_path
-	out=$(cat "$dir/mtree-out")
 	[ "$got" -ne 0 ] || {
 		printf 'FAIL: an mtree failure must not read as no drift\n' >&2
 		exit 1
@@ -638,24 +717,120 @@ EOF
 		;;
 	esac
 
-	# The successful path still filters the lines that mean nothing and keeps the
-	# ones that name drift, which is the path a real box takes.
-	cat > "$dir/bin/mtree" <<'EOF'
+	# Exit 2 with real output: a long path's differences follow on indented
+	# lines, a short path's share its label line, and an unlisted path is not
+	# drift. All of them carry the path they belong to.
+	mtree_stub "$dir/special" <<'EOF'
 #!/bin/sh
-printf 'mode 0644\n./etc/thing extra\nsize 12\n'
-exit 0
+printf 'etc/foo: \n\tpermissions (0600, 0644)\n\tuser (0, 1000)\netc:    permissions (0755, 0700)\nmissing: ./etc/gone\nextra: etc/not-in-spec\n'
+exit 2
 EOF
-	want=$(printf 'mode 0644\nsize 12')
-	old_path=$PATH
-	PATH="$dir/bin:$PATH"
-	permission_drift "$dir/special" >"$dir/mtree-out"
-	PATH=$old_path
-	out=$(cat "$dir/mtree-out")
+	want=$(printf '%s\n' \
+		'/etc/foo: permissions (0600, 0644)' \
+		'/etc/foo: user (0, 1000)' \
+		'/etc: permissions (0755, 0700)' \
+		'/etc/gone: missing')
+	[ "$got" -eq 0 ] || {
+		printf 'FAIL: an exit 2 comparison must not read as a failure\n' >&2
+		exit 1
+	}
 	[ "$out" = "$want" ] || {
-		printf 'FAIL: only the lines naming drift are reported; expected [%s], got [%s]\n' \
+		printf 'FAIL: each difference must carry its path; expected [%s], got [%s]\n' \
 			"$want" "$out" >&2
 		exit 1
 	}
+
+	# OpenBSD mtree prints a missing named path but exits 0, so the exit code
+	# cannot be what reports it.
+	mtree_stub "$dir/special" <<'EOF'
+#!/bin/sh
+printf 'missing: ./etc/gone\n'
+exit 0
+EOF
+	[ "$got" -eq 0 ] || {
+		printf 'FAIL: a missing path must not turn the run into a failure\n' >&2
+		exit 1
+	}
+	[ "$out" = '/etc/gone: missing' ] || {
+		printf 'FAIL: a missing path must be reported without a difference status; got [%s]\n' \
+			"$out" >&2
+		exit 1
+	}
+
+	# A path mtree could not read is printed like a difference and, like a
+	# missing one, does not change the exit status, so what it could not see is
+	# a finding rather than part of a clean report.
+	mtree_stub "$dir/special" <<'EOF'
+#!/bin/sh
+printf 'etc/a: \n\tpermissions (0600, 0644)\nmtree: etc/b: Permission denied\n'
+exit 2
+EOF
+	[ "$got" -ne 0 ] || {
+		printf 'FAIL: an unreadable path must make the report incomplete\n' >&2
+		exit 1
+	}
+	case "$out" in
+	*'could not read all'*) ;;
+	*)
+		printf 'FAIL: an unreadable path must say the report is incomplete; got [%s]\n' "$out" >&2
+		exit 1
+		;;
+	esac
+
+	# The real binary on the fixture tree: an unlisted file is not drift.
+	if command -v mtree >/dev/null 2>&1; then
+		mkdir -p "$dir/mtroot"
+		printf 'x\n' >"$dir/mtroot/tracked"
+		printf 'y\n' >"$dir/mtroot/unlisted"
+		printf '#mtree\n. type=dir\ntracked type=file\n' >"$dir/mtspec"
+		got=0
+		out=$(permission_drift "$dir/mtspec" "$dir/mtroot" 2>&1) || got=$?
+		[ "$got" -eq 0 ] || {
+			printf 'FAIL: real mtree on a matching tree must pass; got [%s]\n' "$out" >&2
+			exit 1
+		}
+		[ -z "$out" ] || {
+			printf 'FAIL: an unlisted file is not drift; got [%s]\n' "$out" >&2
+			exit 1
+		}
+
+		# Only OpenBSD's mtree reports attribute differences this way and
+		# exits 2 for them; macOS carries an older one that compares neither.
+		if [ "$(uname -s)" = OpenBSD ]; then
+			chmod 0600 "$dir/mtroot/tracked"
+			printf '#mtree\n. type=dir\ntracked type=file mode=0644\ngone type=file mode=0644\n' >"$dir/mtspec"
+			got=0
+			out=$(permission_drift "$dir/mtspec" "$dir/mtroot" 2>&1) || got=$?
+			[ "$got" -eq 0 ] || {
+				printf 'FAIL: real mtree drift must not read as a failure; got [%s]\n' \
+					"$out" >&2
+				exit 1
+			}
+			case "$out" in
+			*"$dir/mtroot/tracked: permissions (0644, 0600)"*) ;;
+			*)
+				printf 'FAIL: real mtree drift must name its path and modes; got [%s]\n' \
+					"$out" >&2
+				exit 1
+				;;
+			esac
+			case "$out" in
+			*"$dir/mtroot/gone: missing"*) ;;
+			*)
+				printf 'FAIL: real mtree must report a missing named path; got [%s]\n' \
+					"$out" >&2
+				exit 1
+				;;
+			esac
+			case "$out" in
+			*unlisted*)
+				printf 'FAIL: real mtree must ignore an unlisted file; got [%s]\n' \
+					"$out" >&2
+				exit 1
+				;;
+			esac
+		fi
+	fi
 
 	# Sections 9 and 10, against fixtures rather than the box.
 	mkdir -p "$dir/checkout" "$dir/deployed" "$dir/store"
