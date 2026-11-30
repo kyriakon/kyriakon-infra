@@ -493,14 +493,16 @@ pub fn payment(
     // terms describe: the cancellation period has not run, so the window has
     // not started and is neither running nor lapsed.
     let held = window.is_some_and(|w| w.held(now));
-    // A window whose state is still `open` after its close date has not been
+    // A window whose state is still `open` after its close instant has not been
     // swept yet, and the member reads the same `Lapsed` the sweep will write:
-    // the date, not the sweep's own progress, is what the page is about.
+    // the date, not the sweep's own progress, is what the page is about. The
+    // comparison is the instant the drain uses, not calendar days, so the
+    // instructions stay up through the whole of the closing day.
     let running = window.is_some_and(|w| {
         w.state == kyriakon_control_core::account::state::WindowState::Open
             && !held
-            && kyriakon_control_core::util::days_left(&w.closes_at, now)
-                .is_some_and(|days| days > 0)
+            && OffsetDateTime::parse(&w.closes_at, &time::format_description::well_known::Rfc3339)
+                .is_ok_and(|closes| now < closes)
     });
     let window_line = if running {
         closes_on.as_ref().map(|date| {
@@ -1169,6 +1171,65 @@ mod tests {
         .unwrap();
         assert!(html.contains("Paid until 2027-10-04"), "{html}");
         assert!(!html.contains("KYR-4F2M-9QH7-XT3B"), "{html}");
+    }
+
+    /// The closing day is still a payment day: the instructions stay up until
+    /// the stored close instant, the same comparison the drain makes, rather
+    /// than dropping at midnight because no whole days remain.
+    #[test]
+    fn the_instructions_stay_up_until_the_close_instant() {
+        use kyriakon_control_core::store::{Payment, Window};
+        let block = Payment {
+            token_ref: Some("KYR-4F2M-9QH7-XT3B".into()),
+            window: Some(Window {
+                opened_at: "2026-10-20T09:00:00Z".into(),
+                closes_at: "2026-11-03T09:00:00Z".into(),
+                state: kyriakon_control_core::account::state::WindowState::Open,
+                extensions: 0,
+            }),
+            ..Payment::default()
+        };
+        let at = |stamp: &str| {
+            OffsetDateTime::parse(stamp, &time::format_description::well_known::Rfc3339).unwrap()
+        };
+
+        // Same calendar day, before the instant: the window is still running.
+        let before = payment(
+            "active",
+            "cash",
+            &block,
+            "20.00",
+            "1 Example Street",
+            None,
+            at("2026-11-03T08:00:00Z"),
+        );
+        assert!(before.lapsed.is_none());
+        assert!(!before.instructions.is_empty());
+        let html = member_page(
+            &catalogue(),
+            &member("alice", false),
+            &[],
+            None,
+            None,
+            Some(before),
+        )
+        .render()
+        .unwrap();
+        assert!(html.contains("1 Example Street"), "{html}");
+
+        // Same day, after the instant: the lapse, and no instructions.
+        let after = payment(
+            "active",
+            "cash",
+            &block,
+            "20.00",
+            "1 Example Street",
+            None,
+            at("2026-11-03T10:00:00Z"),
+        );
+        assert_eq!(after.lapsed.as_deref(), Some("2026-11-03"));
+        assert!(after.instructions.is_empty());
+        assert!(after.deadline.is_none());
     }
 
     /// A window whose open date is ahead is the fourteen-day hold the terms
