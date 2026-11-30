@@ -1283,6 +1283,157 @@ fn a_mailbox_added_to_a_group_gets_an_account_key_and_entry() {
     assert!(log.contains("publish-mail-key.sh parish-office"), "{log}");
 }
 
+/// A second address into a mailbox the group already made is a route change,
+/// not a rotation: the key on the box and the fingerprint in the record stay as
+/// the first pass wrote them, the address still routes, and the key is not
+/// published again.
+#[test]
+fn a_second_address_keeps_an_existing_mailbox_key() {
+    let fix = Fix::new("group-second-address");
+    fix.file_group(
+        "parish.example",
+        "parish-secretary",
+        &[("secretary", "parish-secretary")],
+        &["parish-secretary"],
+        None,
+    );
+    assert!(fix.drain().status.success());
+
+    fix.file_address(
+        "parish.example",
+        "add-mailbox",
+        "office",
+        "parish-office",
+        Some(GOOD_KEY),
+        None,
+    );
+    let out = fix.drain();
+    assert!(out.status.success(), "{}", body(&out));
+    let key_path = fix.dir.join("keyring/parish-office.asc");
+    let installed = std::fs::read(&key_path).expect("the first address installed a key");
+    let fingerprint = kyriakon_control_core::mail::pgp::fingerprint(GOOD_KEY).unwrap();
+    assert_eq!(fix.account("parish-office")["mail_key"], json!(fingerprint));
+    let published = fix
+        .scripts_log()
+        .matches("publish-mail-key.sh parish-office")
+        .count();
+    assert_eq!(published, 1, "the first address published its key");
+
+    // A distinct key, from the shared fixtures, offered as if adding an address
+    // were also permission to replace the mailbox's key.
+    let other = fixture("generated-clean.asc");
+    assert_ne!(
+        kyriakon_control_core::mail::pgp::fingerprint(&other).unwrap(),
+        fingerprint
+    );
+    fix.file_address(
+        "parish.example",
+        "add-mailbox",
+        "info",
+        "parish-office",
+        Some(&other),
+        None,
+    );
+    let out = fix.drain();
+    assert!(out.status.success(), "{}", body(&out));
+    assert!(fix.intents().is_empty(), "{:?}", fix.intents());
+    assert!(!fix.journal().contains("\"failed\""), "{}", fix.journal());
+
+    assert_eq!(
+        std::fs::read(&key_path).expect("the mailbox's key is still on the box"),
+        installed,
+        "adding an address replaced the mailbox's key"
+    );
+    assert_eq!(
+        fix.account("parish-office")["mail_key"],
+        json!(fingerprint),
+        "adding an address changed the recorded fingerprint: {}",
+        fix.journal()
+    );
+    assert!(
+        fix.table("virtuals")
+            .contains("info@parish.example: parish-office"),
+        "the second address was not routed: {}",
+        fix.table("virtuals")
+    );
+    let senders = fix.table("mail_from");
+    assert!(
+        senders.lines().any(|l| l.starts_with("parish-office:")
+            && l.contains("office@parish.example")
+            && l.contains("info@parish.example")),
+        "the second address cannot be submitted as: {senders}"
+    );
+    assert_eq!(
+        fix.scripts_log()
+            .matches("publish-mail-key.sh parish-office")
+            .count(),
+        published,
+        "adding an address republished the mailbox's key: {}",
+        fix.scripts_log()
+    );
+}
+
+/// The group list is written before the account, so a pass that stopped there
+/// left a listed mailbox with no account, key, passwd entry or route. The retry
+/// finishes that creation rather than treating the list as proof it is done.
+#[test]
+fn an_interrupted_mailbox_creation_is_finished_on_retry() {
+    let fix = Fix::new("group-add-mailbox-interrupted");
+    fix.file_group(
+        "parish.example",
+        "parish-secretary",
+        &[("secretary", "parish-secretary")],
+        &["parish-secretary"],
+        None,
+    );
+    assert!(fix.drain().status.success());
+
+    let path = fix.dir.join("store/groups/parish.example/group.json");
+    let mut group: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    group["accounts"] = json!(["parish-secretary", "parish-office"]);
+    std::fs::write(&path, serde_json::to_vec_pretty(&group).unwrap()).unwrap();
+
+    fix.file_address(
+        "parish.example",
+        "add-mailbox",
+        "office",
+        "parish-office",
+        Some(GOOD_KEY),
+        None,
+    );
+    let out = fix.drain();
+    assert!(out.status.success(), "{}", body(&out));
+    assert!(fix.intents().is_empty(), "{:?}", fix.intents());
+    assert!(!fix.journal().contains("\"failed\""), "{}", fix.journal());
+
+    assert!(
+        fix.dir.join("keyring/parish-office.asc").exists(),
+        "the interrupted mailbox got no key"
+    );
+    assert_eq!(fix.account("parish-office")["group"], "parish.example");
+    assert_eq!(
+        fix.account("parish-office")["mail_key"],
+        json!(kyriakon_control_core::mail::pgp::fingerprint(GOOD_KEY).unwrap())
+    );
+    assert!(
+        fix.passwd_file().contains("parish-office:"),
+        "{}",
+        fix.passwd_file()
+    );
+    assert!(
+        fix.table("virtuals")
+            .contains("office@parish.example: parish-office"),
+        "{}",
+        fix.table("virtuals")
+    );
+    assert!(
+        fix.scripts_log()
+            .contains("publish-mail-key.sh parish-office"),
+        "{}",
+        fix.scripts_log()
+    );
+}
+
 /// A key the shared check refuses (here an AEAD advert) never reaches the
 /// keyring or the account record, exactly as the web form and the rotation
 /// path refuse it. The intent stays for the backoff and nothing is written.
