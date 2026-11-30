@@ -3530,30 +3530,26 @@ pub async fn mail_key_rotations(
         let Some(mut account) = sweep_account(cfg, store, journal, &username).await else {
             continue;
         };
-        if let Some(rotation) = account.rotation.clone() {
+        // One account's failure is reported and skipped, so an unreadable
+        // window or an unwritable keyring cannot stop another account's
+        // rotation or the sweeps after this one. The journal keeps "applying",
+        // so the next pass retries the same rotation.
+        let outcome: Result<(), Transitions> = async {
+            let Some(rotation) = account.rotation.clone() else {
+                return Ok(());
+            };
             let applies = OffsetDateTime::parse(&rotation.applies_at, &Rfc3339).map_err(|e| {
                 Transitions::Lifecycle(Error::RotationWindowUnparseable {
                     username: username.to_string(),
                     source: e,
                 })
             })?;
-            if OffsetDateTime::now_utc() >= applies {
-                let id = format!("rotation-{}", rotation.fingerprint);
-                let application = ApplicationRef::account(username.clone());
-                if !journal.has(&id, "applying") {
-                    write_journal(
-                        store,
-                        journal,
-                        &cfg.release,
-                        &id,
-                        "rotation",
-                        &application,
-                        "applying",
-                        Some("the pending mail key's window has ended"),
-                    )
-                    .await?;
-                }
-                apply_rotation(cfg, store, &mut account, &rotation).await?;
+            if OffsetDateTime::now_utc() < applies {
+                return Ok(());
+            }
+            let id = format!("rotation-{}", rotation.fingerprint);
+            let application = ApplicationRef::account(username.clone());
+            if !journal.has(&id, "applying") {
                 write_journal(
                     store,
                     journal,
@@ -3561,11 +3557,28 @@ pub async fn mail_key_rotations(
                     &id,
                     "rotation",
                     &application,
-                    "applied",
-                    Some("the new mail key is in the keyring"),
+                    "applying",
+                    Some("the pending mail key's window has ended"),
                 )
                 .await?;
             }
+            apply_rotation(cfg, store, &mut account, &rotation).await?;
+            write_journal(
+                store,
+                journal,
+                &cfg.release,
+                &id,
+                "rotation",
+                &application,
+                "applied",
+                Some("the new mail key is in the keyring"),
+            )
+            .await?;
+            Ok(())
+        }
+        .await;
+        if let Err(e) = outcome {
+            report_record(cfg, store, journal, "account", &username, &e).await;
         }
         // A notice this change or an earlier completion owes is sent here,
         // whether or not this pass changed a key. A sendmail failure is printed

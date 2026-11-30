@@ -895,6 +895,91 @@ fn a_mail_key_replacement_waits_out_its_window_and_can_be_cancelled() {
     );
 }
 
+/// One account's rotation that cannot be written is reported and left for the
+/// retry; it does not stop another account's due rotation or the work queued
+/// behind the sweep, and the retry does not mail the same failure every minute.
+#[test]
+fn a_failed_rotation_does_not_stop_the_sweep() {
+    let fix = Fix::new("account-rotation-isolation");
+    let failed = fixture("gpg-rsa-long.asc");
+    let other = replacement_key();
+    let failed_fingerprint = kyriakon_control_core::mail::pgp::fingerprint(&failed).unwrap();
+    let other_fingerprint = kyriakon_control_core::mail::pgp::fingerprint(&other).unwrap();
+    for (name, material) in [("alice", &failed), ("bob", &other)] {
+        fix.page_account(name, json!({"mail_key": "AAAA"}));
+        fix.file_page_action(
+            "mail-key",
+            name,
+            json!({"action": "replace", "material": material, "signature": ""}),
+        );
+    }
+    assert!(fix.drain().status.success());
+    for name in ["alice", "bob"] {
+        fix.amend_account(name, |account| {
+            account["rotation"]["applies_at"] = json!("2020-01-01T00:00:00Z");
+        });
+    }
+    // Only alice's keyring destination is unusable: the path the file goes to
+    // is a directory. Bob's rotation and the spooled message behind the sweep
+    // must still be done.
+    std::fs::create_dir_all(fix.dir.join("keyring/alice.asc")).unwrap();
+    fix.mail("unrelated", "victim@example.org", "no token here", "hello");
+
+    let out = fix.drain();
+    assert!(out.status.success(), "{}", body(&out));
+    assert_eq!(
+        fix.account("bob")["mail_key"],
+        json!(other_fingerprint),
+        "{}",
+        fix.journal()
+    );
+    assert!(fix.account("bob")["rotation"].is_null());
+    assert!(
+        fix.names("mail/new").is_empty(),
+        "the work behind the sweep did not run"
+    );
+    // The failed rotation is still pending and was not journalled as applied.
+    assert_eq!(fix.account("alice")["mail_key"], json!("AAAA"));
+    assert_eq!(
+        fix.account("alice")["rotation"]["fingerprint"],
+        json!(failed_fingerprint)
+    );
+    assert!(fix.journal().contains("account:alice"), "{}", fix.journal());
+    assert_eq!(
+        fix.sent().matches("the drain failed on").count(),
+        1,
+        "one alert for one failure: {}",
+        fix.sent()
+    );
+
+    // A second pass, inside the backoff, retries the rotation and does not
+    // repeat the alert.
+    assert!(fix.drain().status.success());
+    assert_eq!(
+        fix.sent().matches("the drain failed on").count(),
+        1,
+        "the backoff repeated the alert: {}",
+        fix.sent()
+    );
+    assert_eq!(
+        fix.account("alice")["rotation"]["fingerprint"],
+        json!(failed_fingerprint)
+    );
+
+    // Repair the destination: the next pass applies the pending rotation.
+    std::fs::remove_dir_all(fix.dir.join("keyring/alice.asc")).unwrap();
+    fix.age_failures();
+    assert!(fix.drain().status.success());
+    assert_eq!(fix.account("alice")["mail_key"], json!(failed_fingerprint));
+    assert!(fix.account("alice")["rotation"].is_null());
+    assert_eq!(
+        std::fs::read_to_string(fix.dir.join("keyring/alice.asc"))
+            .unwrap()
+            .trim(),
+        failed.trim()
+    );
+}
+
 /// A replacement signed by the current key applies at once; one signed by a key
 /// that is not the current one is refused and starts no window.
 #[test]
