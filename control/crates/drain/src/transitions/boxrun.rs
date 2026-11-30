@@ -521,4 +521,65 @@ mod tests {
         assert!(sent.starts_with("cancel sub_example"), "{sent}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    /// A rotation whose staging write fails leaves the live certificate exactly
+    /// as it was: a save reads the complete old key, never a truncated one.
+    #[tokio::test]
+    async fn a_failed_key_staging_leaves_the_live_key_untouched() {
+        use std::os::unix::fs::MetadataExt;
+
+        // Root ignores the read-only directory this test uses to make the
+        // candidate's creation fail, so there is no failure to observe.
+        if unsafe { libc::geteuid() } == 0 {
+            eprintln!("skipped: root can write in a read-only keyring directory");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "control-keyring-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let keyring = dir.join("keyring");
+        std::fs::create_dir_all(&keyring).unwrap();
+        let cfg = quota_config(&dir);
+        let key = |material: &str| KeyRecord {
+            mailbox: "alice".to_string(),
+            fingerprint: "fingerprint".to_string(),
+            material: material.to_string(),
+            verdict: "works".to_string(),
+        };
+        let live = keyring.join("alice.asc");
+
+        publish_mail_keys(&cfg, "alice", &[key("old")])
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(&live).unwrap(), b"old\n");
+        let first = std::fs::metadata(&live).unwrap();
+
+        // Publishing the same bytes again is a no-op: the drift check's age for
+        // an unpublished key is this file's, so a retry must not replace it.
+        publish_mail_keys(&cfg, "alice", &[key("old")])
+            .await
+            .unwrap();
+        assert_eq!(std::fs::metadata(&live).unwrap().ino(), first.ino());
+
+        // A staging write that cannot be made fails before the live file is
+        // touched, leaving the old certificate whole and readable.
+        std::fs::set_permissions(&keyring, std::fs::Permissions::from_mode(0o500)).unwrap();
+        assert!(publish_mail_keys(&cfg, "alice", &[key("new")])
+            .await
+            .is_err());
+        std::fs::set_permissions(&keyring, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(std::fs::read(&live).unwrap(), b"old\n");
+        assert_eq!(
+            std::fs::metadata(&live).unwrap().permissions().mode() & 0o777,
+            0o644
+        );
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
