@@ -32,7 +32,6 @@ unset ALERT_EMAIL
 # deliberate edit. lib.sh and provision-member.sh are absent because their
 # table-writing helpers have tests of their own.
 self_test_optional="
-backup.sh
 deploy-nsd.sh
 gen-finger-page.sh
 rehearsal.sh

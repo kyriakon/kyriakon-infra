@@ -13,6 +13,13 @@
 #                           keep an offline copy (proposal §5.5), never the only
 #                           copy on the box.
 #
+# Usage:
+#   backup.sh                        take tonight's snapshot, then prune
+#   backup.sh --retention-inventory  print existing groups and planned removals;
+#                                    changes nothing (read-only, run as root)
+#   backup.sh --self-test            exercise the retention scope on a throwaway
+#                                    local repository
+#
 # Payload is /home plus every piece of state a rebuild from git cannot recreate.
 # /home carries Maildir (/home/<u>/Maildir), git repos (/home/<u>/repos) and web
 # roots (/home/<u>/www, /home/<u>/gemini) under each user's home (proposal
@@ -100,6 +107,119 @@ fail() {
 	exit 1
 }
 
+# The logical backup's retention identity. restic groups forget by host and paths
+# by default, and a capsule's certificate and key are separate top-level paths,
+# so creating or removing an own-domain capsule changed the path list and
+# started a new retention group. The old group then had no later snapshot to age
+# it out, and keep-daily kept its newest snapshot forever. One constant host
+# keeps every night in a single history; the box's hostname joins the selection
+# because snapshots taken before this line existed carry restic's default host.
+# Snapshots of any other host in the repository are outside the selection.
+BACKUP_HOST=kyriakon
+
+# restic_forget_scope [flags] — run restic forget against this logical backup
+# alone. The --host list is the explicit selection scope; --group-by '' applies
+# one policy to that selection, and is not a repository-wide grouping override.
+restic_forget_scope() {
+	restic forget --group-by '' \
+		--host "$BACKUP_HOST" --host "$(hostname)" \
+		--keep-daily 30 --keep-weekly 8 --keep-monthly 6 "$@"
+}
+
+# retention_inventory — show the groups that exist in the repository and the
+# removals the policy plans, without removing anything. Run it once before the
+# first deploy prunes: the old path groups it lists are the ones the scope above
+# folds into one history.
+retention_inventory() {
+	printf 'Snapshots by host and path — the groups restic applies a policy to without the scoped forget:\n\n'
+	restic snapshots --group-by host,paths
+	printf '\nSnapshots selected as this logical backup (%s, plus the legacy host %s):\n\n' \
+		"$BACKUP_HOST" "$(hostname)"
+	restic snapshots --host "$BACKUP_HOST" --host "$(hostname)" --group-by ''
+	printf '\nPlanned removals under --keep-daily 30 --keep-weekly 8 --keep-monthly 6 (dry run):\n\n'
+	restic_forget_scope --dry-run
+}
+
+# The fixtures enforce the retention scope in a disposable repository: a
+# 30-day-old path group (capsule-a) that the default grouping keeps in full,
+# a newer path set (capsule-b) after the capsule list changed, and a second
+# host whose history must not be selected.
+self_test() {
+	self_test_begin
+	# shellcheck disable=SC2154 # set by self_test_begin
+	tree=$self_test_work
+	if ! command -v restic >/dev/null 2>&1; then
+		check "restic is installed, so the retention scope can be exercised" missing present
+		self_test_end
+	fi
+	export RESTIC_REPOSITORY="$tree/repo" RESTIC_PASSWORD_FILE="$tree/pass"
+	export RESTIC_CACHE_DIR="$tree/cache"
+	mkdir -p "$RESTIC_REPOSITORY" "$RESTIC_CACHE_DIR"
+	printf 'self-test\n' > "$RESTIC_PASSWORD_FILE"
+	chmod 600 "$RESTIC_PASSWORD_FILE"
+	restic init >/dev/null
+	legacy_host=$(hostname)
+	src="$tree/src"
+	mkdir -p "$src/home/alice" "$src/etc/ssl/private" "$src/srv/other"
+	# Six months of five snapshot days each is exactly the default keep-daily
+	# window, so the old path group is kept whole and nothing in it expires.
+	n=0
+	for month in 01 02 03 04 05 06; do
+		for day in 01 07 13 19 25; do
+			n=$((n + 1))
+			printf 'legacy %s\n' "$n" > "$src/home/alice/file"
+			printf 'capsule-a %s\n' "$n" > "$src/etc/ssl/private/capsule-a.key"
+			restic backup --host "$legacy_host" --time "2026-$month-$day 02:30:00" \
+				"$src/home" "$src/etc/ssl/private/capsule-a.key" >/dev/null
+		done
+	done
+	for month in 07 08 09 10 11; do
+		for day in 01 07 13 19 25; do
+			n=$((n + 1))
+			printf 'new %s\n' "$n" > "$src/home/alice/file"
+			printf 'capsule-b %s\n' "$n" > "$src/etc/ssl/private/capsule-b.key"
+			restic backup --host "$BACKUP_HOST" --time "2026-$month-$day 02:30:00" \
+				"$src/home" "$src/etc/ssl/private/capsule-b.key" >/dev/null
+		done
+	done
+	for stamp in 2026-03-01 2026-03-15 2026-10-01 2026-10-15; do
+		printf 'other %s\n' "$stamp" > "$src/srv/other/file"
+		restic backup --host otherhost --time "$stamp 03:00:00" "$src/srv/other" >/dev/null
+	done
+
+	scoped=$(restic_forget_scope --dry-run --json)
+	check "the whole logical backup is one retention group" \
+		"$(printf '%s\n' "$scoped" | jq 'length')" 1
+	check "the recent 30 days are kept" \
+		"$(printf '%s\n' "$scoped" | jq '[.[].keep[]?] | length')" 30
+	check "the aged old-capsule group is no longer pinned" \
+		"$(printf '%s\n' "$scoped" | jq --arg h "$legacy_host" '[.[].remove[]? | select(.hostname == $h)] | length')" 25
+	check "no snapshot in the current path set is removed" \
+		"$(printf '%s\n' "$scoped" | jq --arg h "$BACKUP_HOST" '[.[].remove[]? | select(.hostname == $h)] | length')" 0
+	check "the other host's history is untouched" \
+		"$(printf '%s\n' "$scoped" | jq '[.[].remove[]? | select(.hostname == "otherhost")] | length')" 0
+	# The hole the scope closes: under restic's default grouping the same policy
+	# removes nothing from the abandoned path group.
+	defaulted=$(restic forget --dry-run --json --keep-daily 30 --keep-weekly 8 --keep-monthly 6)
+	check "default grouping is what left the old group pinned" \
+		"$(printf '%s\n' "$defaulted" | jq --arg h "$legacy_host" '[.[].remove[]? | select(.hostname == $h)] | length')" 0
+	self_test_end
+}
+
+# --self-test and --retention-inventory run before the live checks, so the test
+# needs no repository or password file and the inventory is the operator's
+# read-only view.
+mode=backup
+case "${1:-}" in
+--self-test) self_test ;;
+--retention-inventory) mode=inventory ;;
+'') ;;
+*)
+	printf 'usage: %s [--retention-inventory]\n' "$0" >&2
+	exit 2
+	;;
+esac
+
 if [ -z "${RESTIC_REPOSITORY:-}" ]; then
 	fail "RESTIC_REPOSITORY is not set, so there is no repository to back up to." \
 		"set it in /root/.kyriakon-env, which the crontab line sources: the storage box's sftp url, port 23 included."
@@ -125,6 +245,11 @@ perm=$(stat -f '%Lp' "$pw_file")
 if [ "$perm" != "600" ] && [ "$perm" != "400" ]; then
 	fail "the password file $pw_file is mode $perm, so it is not owner-only." \
 		"run: chmod 600 $pw_file. The password is the only thing between a copy of the repository and every member's mail."
+fi
+
+if [ "$mode" = inventory ]; then
+	retention_inventory
+	exit 0
 fi
 
 # Canary path + content are single-sourced in lib.sh (cross-machine contract with
@@ -155,7 +280,7 @@ done
 # mailed under a subject naming the component and the event rather than printed for
 # cron to wrap in a subject of its own. restic's own words are the body either way,
 # so a failure needs no paraphrase.
-if ! snapshot=$(restic backup "$@" 2>&1); then
+if ! snapshot=$(restic backup --host "$BACKUP_HOST" "$@" 2>&1); then
 	notify_operator backup "snapshot failed" "$snapshot" \
 		"nothing was backed up tonight. restic's own words are above: the repository and its password come from /root/.kyriakon-env, and whether last night's snapshot is there is what the monitor's stale-snapshot alert reads."
 	exit 1
@@ -164,7 +289,8 @@ fi
 # Retention is the purge mechanism: a content-addressed repo cannot target-delete
 # a file, so the keep-* window bounds how long a deleted account's data survives
 # (proposal §5.5). Window from docs/planning/research/encrypted-backup-restore.md.
-if ! forget=$(restic forget --keep-daily 30 --keep-weekly 8 --keep-monthly 6 --prune 2>&1); then
+# The scope is what keeps a changed capsule path list from starting a new group.
+if ! forget=$(restic_forget_scope --prune 2>&1); then
 	notify_operator backup "retention failed" "$forget" \
 		"the snapshot above is taken and safe, so nothing is lost yet. Retention is what bounds how long a deleted account's data survives, so run this again before the next backup: tonight's window is still in place, and tomorrow's would leave it a night too long."
 	exit 1

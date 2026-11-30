@@ -11,8 +11,9 @@
 # out because the self-tests do not start the mail daemons, and the DKIM filter
 # stays out until a CI step checks the config that needs it. gmid is in because
 # scripts/verify-hosting.sh starts it against a fixture chroot, alongside httpd
-# from base, and rust is in because that check builds the member content
-# responder it hands requests to.
+# from base, rust is in because that check builds the member content responder
+# it hands requests to, and restic is in because backup.sh's self-test exercises
+# its retention scope against a throwaway local repository.
 #
 # curl and jq are the clients the onboarding and keyring scripts use. jq is also
 # the only base64 encoder on the box: OpenBSD ships no base64(1).
@@ -27,5 +28,5 @@ hcloud	deploy-mail.sh	no
 helix	deploy-mail.sh	no
 jq	deploy-mail.sh,deploy-control.sh	yes
 opensmtpd-filter-dkimsign	deploy-mail.sh	no
-restic	deploy-mail.sh	no
+restic	deploy-mail.sh	yes
 rust	deploy-mail.sh,deploy-control.sh	yes
