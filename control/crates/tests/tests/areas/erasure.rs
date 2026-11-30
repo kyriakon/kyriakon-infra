@@ -325,6 +325,56 @@ fn closing_a_card_account_stops_its_subscription_once() {
     );
 }
 
+/// A cancellation delivered after the resumption that superseded it leaves
+/// the account renewing, so closing it still stops the processor.
+#[test]
+fn closing_a_resumed_account_still_stops_its_subscription() {
+    let fix = Fix::new("erasure-out-of-order-cancel");
+    fix.card_account("secretary", Some("2027-10-02"));
+    let now = OffsetDateTime::now_utc().unix_timestamp();
+    fix.webhook_at(
+        "evt_00_resumed",
+        "customer.subscription.updated",
+        json!({
+            "id": SUBSCRIPTION,
+            "status": "active",
+            "customer": "cus_example",
+            "current_period_end": 1_790_000_000,
+            "cancel_at_period_end": false,
+        }),
+        now - 10,
+    );
+    fix.webhook_at(
+        "evt_01_cancelled",
+        "customer.subscription.updated",
+        json!({
+            "id": SUBSCRIPTION,
+            "status": "active",
+            "customer": "cus_example",
+            "current_period_end": 1_790_000_000,
+            "cancel_at_period_end": true,
+        }),
+        now - 100,
+    );
+    assert!(fix.drain().status.success());
+
+    let account = fix.account("secretary");
+    assert_eq!(
+        account["payment"]["stripe"]["cancel_at_period_end"],
+        json!(false),
+        "the account still renews after the out-of-order delivery: {account}"
+    );
+
+    fix.file_close("secretary");
+    assert!(fix.drain().status.success());
+    let log = fix.scripts_log();
+    assert_eq!(
+        log.matches("stripe-api.sh cancel sub_example").count(),
+        1,
+        "closing a renewing account skipped the processor: {log}"
+    );
+}
+
 /// The console's deletion of a card-paying account stops the subscription
 /// before the record goes, and an already-canceled one calls no processor.
 #[test]

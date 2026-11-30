@@ -2549,6 +2549,12 @@ pub struct StripeBilling {
     /// The invoice whose payment already extended `paid_until`, so a redelivery
     /// of that invoice settles nothing twice even if its event id is new.
     pub last_invoice: Option<String>,
+    /// The `created` of the newest subscription snapshot this record applied,
+    /// unix seconds. Stripe does not promise delivery order, so an older
+    /// snapshot changes nothing. Absent from records written before the field
+    /// existed, and their first new snapshot is applied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_event_at: Option<i64>,
 }
 
 impl StripeBilling {
@@ -3002,6 +3008,20 @@ mod tests {
             assert_eq!(stripe.renews(), renews, "{stripe:?}");
             assert_eq!(stripe.renewal_stopped(), stopped, "{stripe:?}");
         }
+    }
+
+    /// A payment block written before the event stamp existed still reads, and
+    /// one with no stamp does not write an invented one.
+    #[test]
+    fn a_stripe_block_written_before_the_event_stamp_still_reads() {
+        let old: StripeBilling = serde_json::from_str(
+            r#"{"subscription":"sub_example","customer":"cus_example","status":"active","cancel_at_period_end":false}"#,
+        )
+        .unwrap();
+        assert_eq!(old.last_event_at, None);
+        assert_eq!(old.subscription.as_deref(), Some("sub_example"));
+        let written = serde_json::to_string(&old).unwrap();
+        assert!(!written.contains("last_event_at"), "{written}");
     }
 
     /// A subject writes only the fields it has, and an old line's plain string

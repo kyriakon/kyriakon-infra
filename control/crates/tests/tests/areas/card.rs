@@ -342,6 +342,103 @@ fn cancel_at_period_end_keeps_the_period_and_deletion_revokes_nothing() {
     );
 }
 
+/// Stripe does not promise event delivery order. The resumption is delivered
+/// first and the cancellation that happened before it arrives second; the
+/// older snapshot is history and must not stop the renewal.
+#[test]
+fn a_late_older_cancellation_does_not_overwrite_the_resumption() {
+    let fix = Fix::new("webhook-out-of-order-cancel");
+    fix.card_account("secretary", Some("2027-10-04T00:00:00Z"));
+    let now = OffsetDateTime::now_utc().unix_timestamp();
+    fix.webhook_at(
+        "evt_00_resumed",
+        "customer.subscription.updated",
+        json!({
+            "id": SUBSCRIPTION,
+            "status": "active",
+            "customer": "cus_example",
+            "current_period_end": 1_790_000_000,
+            "cancel_at_period_end": false,
+        }),
+        now - 10,
+    );
+    fix.webhook_at(
+        "evt_01_cancelled",
+        "customer.subscription.updated",
+        json!({
+            "id": SUBSCRIPTION,
+            "status": "active",
+            "customer": "cus_example",
+            "current_period_end": 1_790_000_000,
+            "cancel_at_period_end": true,
+        }),
+        now - 100,
+    );
+    let out = fix.drain();
+    assert!(out.status.success(), "{}", body(&out));
+
+    let account = fix.account("secretary");
+    assert_eq!(
+        account["payment"]["stripe"]["cancel_at_period_end"],
+        json!(false),
+        "an older cancellation overwrote the resumption: {account}"
+    );
+    assert_eq!(account["payment"]["stripe"]["status"], "active");
+    assert_eq!(
+        account["payment"]["paid_until"], "2027-10-04T00:00:00Z",
+        "the paid period is preserved: {account}"
+    );
+}
+
+/// A deleted subscription is terminal. A late update cannot reopen it, and
+/// the deletion itself keeps the period it was paid to.
+#[test]
+fn a_late_update_does_not_resurrect_a_deleted_subscription() {
+    let fix = Fix::new("webhook-deleted-stays-terminal");
+    fix.card_account("secretary", Some("2027-10-04T00:00:00Z"));
+    let now = OffsetDateTime::now_utc().unix_timestamp();
+    fix.webhook_at(
+        "evt_00_deleted",
+        "customer.subscription.deleted",
+        json!({
+            "id": SUBSCRIPTION,
+            "status": "canceled",
+            "customer": "cus_example",
+            "current_period_end": 1_790_000_000,
+        }),
+        now - 10,
+    );
+    fix.webhook_at(
+        "evt_01_resumed",
+        "customer.subscription.updated",
+        json!({
+            "id": SUBSCRIPTION,
+            "status": "active",
+            "customer": "cus_example",
+            "current_period_end": 1_790_000_000,
+            "cancel_at_period_end": false,
+        }),
+        now - 100,
+    );
+    let out = fix.drain();
+    assert!(out.status.success(), "{}", body(&out));
+
+    let account = fix.account("secretary");
+    assert_eq!(
+        account["payment"]["stripe"]["status"], "canceled",
+        "a late update resurrected the subscription: {account}"
+    );
+    assert_eq!(
+        account["payment"]["stripe"]["cancel_at_period_end"],
+        json!(true),
+        "a deleted subscription renews nothing: {account}"
+    );
+    assert_eq!(
+        account["payment"]["paid_until"], "2027-10-04T00:00:00Z",
+        "deletion never revokes a paid date: {account}"
+    );
+}
+
 /// A disputed charge and a refund are the operator's to answer: each one is
 /// settled rather than ignored, the alert names the charge, and the settled
 /// line keeps the object's own reference. Nothing about access moves either
