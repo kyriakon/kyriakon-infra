@@ -306,8 +306,21 @@ SH
 		sed "s/Match Group members/Match Group $group_now/g" "$sshd_config" >"$policy_dir/active"
 		sed '/^Match Group members/,$d' "$sshd_config" >"$policy_dir/lapsed"
 		policy() {
-			sshd -T -f "$1" -h "$policy_dir/host-key" -C "user=$(command id -un),lport=$2" 2>/dev/null |
-				awk -v k="$3" '$1 == k { print $2 }'
+			typeset err out
+			err="$policy_dir/policy.err"
+			# Prefer the system host keys (root on the box). A non-root run and
+			# a workstation without /etc/ssh host keys fall back to the key
+			# this test generated.
+			if out=$(sshd -T -f "$1" -C "user=$(command id -un),lport=$2" 2>"$err"); then
+				:
+			elif out=$(sshd -T -f "$1" -h "$policy_dir/host-key" \
+				-C "user=$(command id -un),lport=$2" 2>"$err"); then
+				:
+			else
+				printf 'sshd -T could not read %s: %s\n' "$1" "$(cat "$err")" >&2
+				return 1
+			fi
+			printf '%s\n' "$out" | awk -v k="$3" '$1 == k { print $2 }'
 		}
 		check "active member port 22 keeps forwarding disabled" \
 			"$(policy "$policy_dir/active" 22 disableforwarding)" yes
