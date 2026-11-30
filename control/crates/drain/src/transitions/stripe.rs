@@ -1755,7 +1755,11 @@ mod tests {
                 "stripe-api.sh",
                 "#!/bin/sh\nprintf '%s' '{\"id\":\"sub_1088\",\"status\":\"active\",\"customer\":\"cus_1088\",\"current_period_end\":1790000000}'\n",
             ),
-            ("enqueuer.sh", "#!/bin/sh\nexit 0\n"),
+            // Drain stdin before exiting. A stub that exits without reading can
+            // close the pipe while the parent is still writing the message, and
+            // the write then fails with EPIPE on a host where the child wins
+            // that race (seen on OpenBSD).
+            ("enqueuer.sh", "#!/bin/sh\ncat >/dev/null\nexit 0\n"),
         ] {
             let path = std::path::Path::new(&cfg.scripts).join(script);
             std::fs::write(&path, body).unwrap();
