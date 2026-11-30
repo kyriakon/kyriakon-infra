@@ -1266,9 +1266,34 @@ async fn invoice_payment_failed(
     Ok(Settled::Applied)
 }
 
+/// The Stripe-hosted page for the invoice this event names, when the event
+/// carries one that is an https URL on Stripe's own domain. The value goes into
+/// a mail body, so anything else is no link at all.
+fn hosted_invoice_url(object: &Value) -> Option<&str> {
+    let url = object.get("hosted_invoice_url").and_then(Value::as_str)?;
+    // A link is one line: whitespace or a control byte would let the event
+    // write more of the notice than the URL.
+    if !url.bytes().all(|b| b.is_ascii_graphic()) {
+        return None;
+    }
+    let authority = url.strip_prefix("https://")?.split('/').next()?;
+    if authority.contains('@') {
+        return None;
+    }
+    let host = authority.split(':').next()?;
+    if host == "stripe.com" || host.ends_with(".stripe.com") {
+        Some(url)
+    } else {
+        None
+    }
+}
+
 /// `invoice.payment_action_required`: the one card event the member must act
 /// on, because the bank is waiting for authentication and no retry can settle
-/// it. The attempt is recorded and one notice asks them to complete it.
+/// it. The attempt is recorded and one notice asks them to complete it. The
+/// approval email's Payment Link would start another subscription, so the
+/// notice names the invoice's own Stripe page, or a support route when the
+/// event carries none.
 async fn invoice_payment_action_required(
     cfg: &DrainConfig,
     store: &Store,
@@ -1299,14 +1324,25 @@ async fn invoice_payment_action_required(
     }
     billing.save(store, false).await?;
     let owner = billing.notice_owner();
-    let body = format!(
-        "A card payment for your membership needs you to complete it: the bank has \
-         asked for authentication and will not settle it on its own. Open the link in \
-         your approval email and complete the payment there. Nothing has been deleted \
-         and your access has not changed.\n\n\
-         Invoice: {invoice}\n\
-         Attempts so far: {attempts}\n"
-    );
+    let body = match hosted_invoice_url(object) {
+        Some(url) => format!(
+            "A card payment for your membership needs you to complete it: the bank has \
+             asked for authentication and will not settle it on its own. Complete the \
+             payment for this invoice at {url}. Nothing has been deleted and your \
+             access has not changed.\n\n\
+             Invoice: {invoice}\n\
+             Attempts so far: {attempts}\n"
+        ),
+        None => format!(
+            "A card payment for your membership needs you to complete it: the bank has \
+             asked for authentication and will not settle it on its own. Reply to this \
+             message or write to admin@kyriakon.net and we will help you complete the \
+             payment for this invoice. Nothing has been deleted and your access has \
+             not changed.\n\n\
+             Invoice: {invoice}\n\
+             Attempts so far: {attempts}\n"
+        ),
+    };
     notice::send_account_notice(
         cfg,
         store,
@@ -1422,6 +1458,145 @@ fn period_end(value: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::transitions::test_support::quota_config;
+    use serde_json::json;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+
+    /// An active card account whose subscription is the one the invoice names,
+    /// written as the approval and checkout paths write it.
+    fn card_account(dir: &Path, username: &str, subscription: &str) {
+        let account = dir.join(format!("store/accounts/{username}"));
+        std::fs::create_dir_all(&account).unwrap();
+        std::fs::write(
+            account.join("account.json"),
+            serde_json::to_vec_pretty(&json!({
+                "version": 1, "username": username, "state": "active",
+                "decision": "approve", "decided_at": "2026-10-01T09:00:00Z",
+                "rail": "card", "no_charge": false,
+                "created_at": "2026-10-01T09:00:00Z",
+                "payment": {"paid_until": null,
+                            "stripe": {"subscription": subscription}}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    }
+
+    /// The enqueuer stands where `sendmail` does and keeps the message, so a
+    /// test reads the notice that would have left without sending it.
+    fn capture_mail(dir: &Path) {
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        let path = dir.join("bin/enqueuer.sh");
+        std::fs::write(
+            &path,
+            format!("#!/bin/sh\ncat > '{}'\n", dir.join("notice.eml").display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn action_required_event(hosted: Option<&str>) -> Value {
+        json!({
+            "id": "in_renewal",
+            "subscription": "sub_annual",
+            "attempt_count": 2,
+            "next_payment_attempt": 1790000000,
+            "hosted_invoice_url": hosted,
+        })
+    }
+
+    /// A renewal the bank stops for authentication is completed on the invoice's
+    /// own Stripe page. The approval email's Payment Link would start another
+    /// subscription, so the notice must not send the member back to it.
+    #[tokio::test]
+    async fn a_renewal_action_notice_links_the_outstanding_invoice() {
+        let dir = std::env::temp_dir().join(format!("stripe-action-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        capture_mail(&dir);
+        card_account(&dir, "alice", "sub_annual");
+        let cfg = quota_config(&dir);
+        let store = Store::new_for_test(&cfg.store_root);
+        let journal = Journal::load(&store).await.unwrap();
+        let url = "https://invoice.stripe.com/i/acct_test/test_renewal";
+        let object = action_required_event(Some(url));
+
+        invoice_payment_action_required(&cfg, &store, &journal, &object)
+            .await
+            .unwrap();
+
+        let mail = std::fs::read_to_string(dir.join("notice.eml")).unwrap();
+        assert!(
+            mail.contains(url),
+            "the invoice's page is not in the notice: {mail}"
+        );
+        assert!(
+            !mail.contains("approval email") && !mail.contains("new subscription"),
+            "the notice points at the reusable Payment Link: {mail}"
+        );
+        let account = store.account("alice").await.unwrap().unwrap();
+        let stripe = account.payment.unwrap().stripe;
+        assert_eq!(stripe.failed_attempts, 2);
+        assert_eq!(
+            stripe.next_payment_attempt.as_deref(),
+            Some("2026-09-21T14:13:20Z")
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// With no usable hosted page in the event, the notice gives a support route
+    /// rather than anything the member could mistake for a new subscription.
+    #[tokio::test]
+    async fn a_renewal_action_notice_without_a_link_names_support() {
+        let dir = std::env::temp_dir().join(format!("stripe-action-mail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        capture_mail(&dir);
+        card_account(&dir, "alice", "sub_annual");
+        let cfg = quota_config(&dir);
+        let store = Store::new_for_test(&cfg.store_root);
+        let journal = Journal::load(&store).await.unwrap();
+
+        invoice_payment_action_required(&cfg, &store, &journal, &action_required_event(None))
+            .await
+            .unwrap();
+
+        let mail = std::fs::read_to_string(dir.join("notice.eml")).unwrap();
+        assert!(mail.contains("admin@kyriakon.net"), "{mail}");
+        assert!(
+            !mail.contains("approval email")
+                && !mail.contains("new subscription")
+                && !mail.contains("stripe.com"),
+            "the fallback offers something other than support: {mail}"
+        );
+        let account = store.account("alice").await.unwrap().unwrap();
+        assert_eq!(account.payment.unwrap().stripe.failed_attempts, 2);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Only an https page on Stripe's own domain may be repeated as a link; a
+    /// URL on any other host, or one carrying another line, is no link.
+    #[test]
+    fn only_a_stripe_https_invoice_page_is_a_link() {
+        let link =
+            |url: &str| hosted_invoice_url(&action_required_event(Some(url))).map(str::to_string);
+        assert_eq!(
+            link("https://invoice.stripe.com/i/acct_test/test_renewal"),
+            Some("https://invoice.stripe.com/i/acct_test/test_renewal".to_string())
+        );
+        assert_eq!(
+            link("https://stripe.com/i/acct_test/test_renewal"),
+            Some("https://stripe.com/i/acct_test/test_renewal".to_string())
+        );
+        for url in [
+            "http://invoice.stripe.com/i/acct_test/test_renewal",
+            "https://evil.example/i/acct_test/test_renewal",
+            "https://notstripe.com/i/acct_test/test_renewal",
+            "https://invoice.stripe.com@evil.example/",
+            "https://invoice.stripe.com/i/acct_test/test_renewal\nBcc: elsewhere",
+        ] {
+            assert_eq!(link(url), None, "{url:?} was offered as the invoice page");
+        }
+    }
 
     /// The event id becomes a filename under `verified/`, so a body that names
     /// a path is refused before the join. Stripe's ids are `evt_` and
