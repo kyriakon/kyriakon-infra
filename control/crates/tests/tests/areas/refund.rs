@@ -1426,3 +1426,71 @@ fn an_excess_refund_does_not_block_a_later_close_and_cancel() {
         fix.journal()
     );
 }
+
+/// A refund whose receipt cannot be enqueued leaves its ledger line and its
+/// money movement recorded. The retry sends the receipt from that line once,
+/// without appending a second line or closing the account again.
+#[test]
+fn a_refund_receipt_that_cannot_leave_is_sent_once_on_the_retry() {
+    let fix = Fix::new("refund-receipt-retry");
+    let token = approved_paid(&fix, "secretary", "cash");
+    cash_credit(&fix, &token);
+    let out = fix.ctl(&[
+        "refund",
+        "--username",
+        "secretary",
+        "--amount",
+        "20.00",
+        "--rail",
+        "cash",
+        "--reason",
+        "cancelled inside 14 days",
+        "--close",
+    ]);
+    assert!(out.status.success(), "{}", body(&out));
+
+    fix.enqueuer_fails();
+    let out = fix.drain();
+    assert!(out.status.success(), "{}", body(&out));
+    assert_eq!(refund_lines(&fix).len(), 1, "the refund was not recorded");
+    assert!(
+        !fix.read("accounts/secretary/notices.jsonl")
+            .contains("prepaid.refund"),
+        "a failed enqueue left a notice line: {}",
+        fix.read("accounts/secretary/notices.jsonl")
+    );
+    assert_eq!(fix.intents().len(), 1, "the intent was not kept for retry");
+    let recorded = fix.account("secretary");
+
+    fix.enqueuer_works();
+    fix.age_failures();
+    let out = fix.drain();
+    assert!(out.status.success(), "{}", body(&out));
+    assert!(fix.intents().is_empty(), "{:?}", fix.intents());
+    assert_eq!(
+        refund_lines(&fix).len(),
+        1,
+        "the retry appended a second ledger line"
+    );
+    let retried = fix.account("secretary");
+    for field in ["state", "closing_until", "payment"] {
+        assert_eq!(
+            retried[field], recorded[field],
+            "the retry moved {field} again: {retried}"
+        );
+    }
+    assert_eq!(
+        fix.read("accounts/secretary/notices.jsonl")
+            .matches("prepaid.refund")
+            .count(),
+        1,
+        "the retry did not send exactly one receipt: {}",
+        fix.read("accounts/secretary/notices.jsonl")
+    );
+    assert_eq!(
+        fix.sent().matches("Your refund from kyriakon.net").count(),
+        1,
+        "the receipt did not leave exactly once: {}",
+        fix.sent()
+    );
+}

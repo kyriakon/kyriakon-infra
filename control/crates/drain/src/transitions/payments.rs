@@ -59,11 +59,10 @@ pub async fn credit(
 ) -> Result<Settlement, Transitions> {
     // The ledger line is the settlement marker, and a credit settles in one of
     // two: a payment joined to a token, or a held line in the unattributed
-    // queue. A second arrival of the same intent finds its line and stops before
-    // any other check, so a replay cannot refuse itself on a rule it already met.
-    if Ledger::open(store).has_intent(&intent.id).await?
-        || held_has_intent(store, &intent.id).await?
-    {
+    // queue. A held line has no receipt to finish, so a replay stops here. A
+    // token's credit reaches `apply_credit`, whose `applying` journal line lets
+    // a replay finish the outstanding receipt without moving the date again.
+    if held_has_intent(store, &intent.id).await? {
         return Ok(Settlement::applied(
             ApplicationRef::default(),
             Some("replayed: the ledger already holds this credit".to_string()),
@@ -396,6 +395,25 @@ async fn apply_credit(
             .await?;
         }
         sync_payment_copy(store, target, party.owner(), target.is_group()).await?;
+        // The record and the ledger are the first pass's; only the receipt may
+        // still be owed, so its words come from the journal rather than from a
+        // second run of the money arithmetic.
+        let until_text = progress.paid_until_after.clone().unwrap_or_default();
+        let balance = progress
+            .balance_gbp
+            .as_deref()
+            .and_then(|text| util::pence(text).ok());
+        let (subject, body) = credit_notice(
+            party,
+            amount,
+            received,
+            &intent.rail,
+            &until_text,
+            progress.paid,
+            balance,
+            price,
+        );
+        send_credit_receipt(cfg, store, party, &subject, &body).await?;
         return Ok(Settlement::applied(
             party.application(),
             override_note(intent.override_reason.as_deref()),
@@ -570,21 +588,79 @@ async fn apply_credit(
 
     // The receipt is for every payment, including a shortfall: the money
     // arrived, and the account page quotes what still does.
-    let (subject, body) = match party {
-        CreditParty::Account { .. } if applied.paid => (
-            format!(
-                "Your payment to kyriakon.net was received (paid until {until_text})"
-            ),
+    let (subject, body) = credit_notice(
+        party,
+        amount,
+        received,
+        &intent.rail,
+        &until_text,
+        applied.paid,
+        Some(applied.balance),
+        price,
+    );
+    send_credit_receipt(cfg, store, party, &subject, &body).await?;
+
+    Ok(Settlement::applied(
+        party.application(),
+        override_note(override_reason),
+    ))
+}
+
+/// The receipt a credit sends, through the retryable send: a failed enqueue
+/// takes its notice line back, so the next pass sends the receipt instead of
+/// reading the account as already told.
+async fn send_credit_receipt(
+    cfg: &DrainConfig,
+    store: &Store,
+    party: &CreditParty,
+    subject: &str,
+    body: &str,
+) -> Result<(), Transitions> {
+    let kind = if matches!(party, CreditParty::Group { .. }) {
+        "group.receipt"
+    } else {
+        "prepaid.receipt"
+    };
+    notice::send_account_notice_retryable(
+        cfg,
+        store,
+        party.owner(),
+        kind,
+        subject,
+        &party_address(party),
+        body,
+    )
+    .await?;
+    Ok(())
+}
+
+/// The receipt's words for a credit. A recovery builds the same text from the
+/// journal the first pass wrote, so a send that failed is finished rather than
+/// skipped, and the date or remainder is the one already recorded.
+#[allow(clippy::too_many_arguments)]
+fn credit_notice(
+    party: &CreditParty,
+    amount: i64,
+    received: time::Date,
+    rail: &str,
+    until_text: &str,
+    paid: bool,
+    balance: Option<i64>,
+    price: i64,
+) -> (String, String) {
+    match party {
+        CreditParty::Account { .. } if paid => (
+            format!("Your payment to kyriakon.net was received (paid until {until_text})"),
             format!(
                 "We have recorded a payment of GBP {} on {} by {}.\n\n\
                  Your account is paid until {until_text}.\n",
                 util::gbp(amount),
                 util::date_string(received),
-                intent.rail,
+                rail,
             ),
         ),
         CreditParty::Account { .. } => {
-            let remaining = util::gbp(price - applied.balance);
+            let remaining = util::gbp(price - balance.unwrap_or_default());
             (
                 format!(
                     "Your part payment to kyriakon.net was received (GBP {remaining} remains)"
@@ -594,7 +670,7 @@ async fn apply_credit(
                      GBP {remaining} remains due for the year, and your account page quotes it.\n",
                     util::gbp(amount),
                     util::date_string(received),
-                    intent.rail,
+                    rail,
                 ),
             )
         }
@@ -605,30 +681,10 @@ async fn apply_credit(
                  The whole group is paid until {until_text}, and every mailbox in it shares that date.\n",
                 util::gbp(amount),
                 util::date_string(received),
-                intent.rail,
+                rail,
             ),
         ),
-    };
-    let kind = if target.is_group() {
-        "group.receipt"
-    } else {
-        "prepaid.receipt"
-    };
-    notice::send_account_notice(
-        cfg,
-        store,
-        party.owner(),
-        kind,
-        &subject,
-        &party_address(party),
-        &body,
-    )
-    .await?;
-
-    Ok(Settlement::applied(
-        party.application(),
-        override_note(override_reason),
-    ))
+    }
 }
 
 /// The name the refusal text uses. A body's is its domain, not one mailbox.
@@ -830,14 +886,15 @@ pub async fn refund(
         return settle_refund(store, &intent, settled_text).await;
     }
 
-    // The ledger line is the settlement marker: a second arrival of the same
-    // intent finds it and stops before any check it already met.
-    if Ledger::open(store).has_intent(&intent.id).await? {
-        return Ok(Settlement::applied(
-            ApplicationRef::default(),
-            Some("replayed: the ledger already holds this refund".to_string()),
-        ));
-    }
+    // The ledger line is the settlement marker. A second arrival still resolves
+    // the party so `apply_refund` can finish a receipt the first pass could not
+    // enqueue, without repeating a money mutation or a ledger append.
+    let replay_line = Ledger::open(store)
+        .lines_for(&intent.token)
+        .await?
+        .into_iter()
+        .find(|line| line.intent.as_deref() == Some(intent.id.as_str()));
+    let replaying = replay_line.is_some();
 
     let problem = if !REFUND_RAILS.contains(&rail) {
         Some("the refund names a rail that is not card, cash, cash-hand or monero")
@@ -929,8 +986,11 @@ pub async fn refund(
         {
             return Ok(Settlement::refused(&problem));
         }
-        if let Err(problem) = refund_total(store, &intent.token, &original, amount, true).await {
-            return Ok(Settlement::refused(&problem));
+        if !replaying {
+            if let Err(problem) = refund_total(store, &intent.token, &original, amount, true).await
+            {
+                return Ok(Settlement::refused(&problem));
+            }
         }
         let address = match dns_contact(store, &group).await {
             Ok(address) => address,
@@ -954,6 +1014,7 @@ pub async fn refund(
             reason,
             rate.as_deref(),
             &original,
+            replay_line.as_ref(),
         )
         .await;
     }
@@ -972,9 +1033,12 @@ pub async fn refund(
             return Ok(Settlement::refused(&problem));
         }
     }
-    if let Err(problem) = refund_total(store, &intent.token, &original, amount, intent.excess).await
-    {
-        return Ok(Settlement::refused(&problem));
+    if !replaying {
+        if let Err(problem) =
+            refund_total(store, &intent.token, &original, amount, intent.excess).await
+        {
+            return Ok(Settlement::refused(&problem));
+        }
     }
     let address = account.notice_address();
     let party = RefundParty::Account {
@@ -994,6 +1058,7 @@ pub async fn refund(
         reason,
         rate.as_deref(),
         &original,
+        replay_line.as_ref(),
     )
     .await
 }
@@ -1092,8 +1157,9 @@ impl RefundParty {
     }
 }
 
-/// Record one refund against whichever record holds the payment, or finish one
-/// an earlier pass wrote but did not append a ledger line for.
+/// Record one refund against whichever record holds the payment, finish one an
+/// earlier pass wrote but did not append a ledger line for, or send only the
+/// receipt a recorded refund still owes.
 #[allow(clippy::too_many_arguments)]
 async fn apply_refund(
     cfg: &DrainConfig,
@@ -1107,9 +1173,18 @@ async fn apply_refund(
     reason: &str,
     rate: Option<&str>,
     original: &PaymentLine,
+    replay: Option<&LedgerLine>,
 ) -> Result<Settlement, Transitions> {
+    // A replay whose ledger line is already written has only the receipt left:
+    // the money mutation and the append are the first pass's.
+    if let Some(line) = replay {
+        let (subject, body) = refund_notice_for_line(line);
+        send_refund_notice(cfg, store, party, &subject, &body).await?;
+        return Ok(refund_settlement(party, &line.rail, line.seq));
+    }
+
     let received_on = util::filed_at()[..10].to_string();
-    let settlement_by = util::date_after_days(14);
+    let settlement_by = settlement_deadline(&received_on);
     let deducted = format!("-{}", util::gbp(amount));
 
     // An excess refund's balance write is the one this pass may have made
@@ -1120,55 +1195,34 @@ async fn apply_refund(
     let written = progress
         .as_ref()
         .is_some_and(|p| target.balance_is(p.balance_after.as_deref()));
-    if written {
-        if !Ledger::open(store).has_intent(&intent.id).await? {
-            append_refund_ledger(
+    if !written {
+        if intent.close {
+            // A cancellation refund closes the account, so the card stops before
+            // the record that names the subscription goes. A failure fails the
+            // pass and the intent stays for the backoff.
+            if !target.is_group() && cancel_stripe_if_active(cfg, &target.stripe()).await? {
+                target.cancel_card();
+            }
+            target.enter_closing(util::date_after_days(7), true)?;
+        }
+        if intent.excess {
+            let before = target.balance()?.map(str::to_string);
+            let after = target.spend_balance(amount)?;
+            journal_refund_applying(
                 store,
+                journal,
+                &cfg.release,
                 intent,
-                original,
-                rail,
-                amount,
-                &deducted,
-                reason.trim(),
-                rate,
-                &received_on,
-                target.paid_until(),
+                party.owner(),
+                &RefundProgress {
+                    balance_before: before,
+                    balance_after: after,
+                },
             )
             .await?;
         }
-        sync_payment_copy(store, target, party.owner(), target.is_group()).await?;
-        return Ok(Settlement::applied(
-            party.application(),
-            Some("replayed: the balance already records this refund".to_string()),
-        ));
+        target.save(store, false).await?;
     }
-
-    if intent.close {
-        // A cancellation refund closes the account, so the card stops before
-        // the record that names the subscription goes. A failure fails the
-        // pass and the intent stays for the backoff.
-        if !target.is_group() && cancel_stripe_if_active(cfg, &target.stripe()).await? {
-            target.cancel_card();
-        }
-        target.enter_closing(util::date_after_days(7), true)?;
-    }
-    if intent.excess {
-        let before = target.balance()?.map(str::to_string);
-        let after = target.spend_balance(amount)?;
-        journal_refund_applying(
-            store,
-            journal,
-            &cfg.release,
-            intent,
-            party.owner(),
-            &RefundProgress {
-                balance_before: before,
-                balance_after: after,
-            },
-        )
-        .await?;
-    }
-    target.save(store, false).await?;
     sync_payment_copy(store, target, party.owner(), target.is_group()).await?;
 
     let seq = append_refund_ledger(
@@ -1192,17 +1246,15 @@ async fn apply_refund(
         rate,
         seq,
     );
-    notice::send_account_notice(
-        cfg,
-        store,
-        party.owner(),
-        party.notice_kind(),
-        &subject,
-        party.address(),
-        &body,
-    )
-    .await?;
+    send_refund_notice(cfg, store, party, &subject, &body).await?;
 
+    Ok(refund_settlement(party, rail, seq))
+}
+
+/// What a recorded refund owes beyond the receipt: the Stripe idempotency key a
+/// card refund prints, or the ledger seq it names, whether the pass is the first
+/// or a replay finishing the send.
+fn refund_settlement(party: &RefundParty, rail: &str, seq: u64) -> Settlement {
     let note = if rail == "card" {
         format!("Stripe Idempotency-Key refund-{seq}")
     } else {
@@ -1215,7 +1267,7 @@ async fn apply_refund(
     } else {
         AfterLine::Nothing
     };
-    Ok(Settlement::line("applied", party.application(), Some(note)).with_after(printed))
+    Settlement::line("applied", party.application(), Some(note)).with_after(printed)
 }
 
 /// Journal a refund's `applying` line with the balance it is about to leave, so
@@ -1279,6 +1331,58 @@ fn refund_notice(
              It will be settled by {settlement_by}. Ledger seq {seq}.\n{price}",
         ),
     )
+}
+
+/// The receipt a refund sends, through the retryable send: a failed enqueue
+/// takes its notice line back, so the next pass sends the receipt instead of
+/// reading the account as already told.
+async fn send_refund_notice(
+    cfg: &DrainConfig,
+    store: &Store,
+    party: &RefundParty,
+    subject: &str,
+    body: &str,
+) -> Result<(), Transitions> {
+    notice::send_account_notice_retryable(
+        cfg,
+        store,
+        party.owner(),
+        party.notice_kind(),
+        subject,
+        party.address(),
+        body,
+    )
+    .await?;
+    Ok(())
+}
+
+/// A recorded refund's receipt rebuilt from its ledger line, for the replay that
+/// finds the money written but the mail not sent. The settlement date is
+/// measured from the day the line recorded, so a retried receipt promises the
+/// same day as the first attempt.
+fn refund_notice_for_line(line: &LedgerLine) -> (String, String) {
+    let recorded = line.amount_gbp.as_deref().unwrap_or_default();
+    let amount = recorded.strip_prefix('-').unwrap_or(recorded);
+    let received_on = line.received_on.as_deref().unwrap_or_default();
+    let settlement_by = settlement_deadline(received_on);
+    refund_notice(
+        &line.rail,
+        amount,
+        received_on,
+        &settlement_by,
+        line.rate_refund(),
+        line.seq,
+    )
+}
+
+/// The date a refund's receipt promises settlement: fourteen days after the day
+/// the ledger recorded it. Taking it from the recorded day rather than today
+/// keeps a retried receipt's promise the same.
+fn settlement_deadline(received_on: &str) -> String {
+    match util::parse_date(received_on) {
+        Some(date) => util::date_string(date + time::Duration::days(14)),
+        None => util::date_after_days(14),
+    }
 }
 
 /// The fraction of the recorded XMR a partial refund gives back. Rounded down
