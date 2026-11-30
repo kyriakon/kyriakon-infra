@@ -1,5 +1,16 @@
 use crate::common::*;
 
+/// Rewrite a paid invoice into the `2025-03-31.basil` shape: the top-level
+/// subscription is gone and the id lives under the subscription parent.
+fn basil_invoice(mut object: Value, subscription: &str) -> Value {
+    object.as_object_mut().unwrap().remove("subscription");
+    object["parent"] = json!({
+        "type": "subscription_details",
+        "subscription_details": {"subscription": subscription},
+    });
+    object
+}
+
 /// A card ledger line carries what the invoice paid and when, not the
 /// configured price and the drain's clock: an invoice on 10 September is a
 /// September line for GBP 25.00, even though the drain runs in October and the
@@ -1376,4 +1387,272 @@ fn a_symlink_or_fifo_in_a_handler_directory_is_refused_without_hanging() {
         fix.names("accounts")
     );
     assert!(fix.read("verified/processed.jsonl").is_empty());
+}
+
+/// #1087: a verified renewal that arrived before the grace date but is still
+/// queued — the subscription lookup timed out — holds the deletion, and the
+/// next pass that can reach Stripe settles it instead. Neither pass deletes the
+/// account or cancels its subscription.
+#[test]
+fn an_unresolved_payment_holds_the_account_past_the_grace_date() {
+    let fix = Fix::new("card-unresolved-payment");
+    fix.card_account("secretary", Some("2026-01-01"));
+    fix.amend_account("secretary", |account| {
+        account["state"] = json!("lapsed");
+        account["grace_until"] = json!(kyriakon_control_core::util::date_after_days(0));
+        account["payment"]["window"]["state"] = json!("closed");
+    });
+    // Received the day before the grace date and still queued when the sweep
+    // runs on it: the lookup is down, so no date has moved yet.
+    let received = OffsetDateTime::now_utc().unix_timestamp() - 86_400;
+    fix.stripe_lookup_unavailable();
+    fix.webhook_at(
+        "evt_unresolved",
+        "invoice.paid",
+        invoice("in_unresolved"),
+        received,
+    );
+    // The final notice is sent a week before the deletion, so get it recorded
+    // first; the grace date is then today, when the sweep may delete.
+    assert!(fix.drain().status.success());
+    fix.amend_account("secretary", |account| {
+        account["grace_until"] = json!(kyriakon_control_core::util::date_after_days(0));
+    });
+
+    let out = fix.drain();
+    assert!(out.status.success(), "{}", body(&out));
+    assert!(
+        fix.dir
+            .join("store/accounts/secretary/account.json")
+            .exists(),
+        "the unresolved payment did not hold the account"
+    );
+    assert!(
+        !fix.scripts_log().contains("delete-user.sh secretary"),
+        "the account was deleted with its payment unresolved: {}",
+        fix.scripts_log()
+    );
+    assert!(
+        !fix.scripts_log().contains("stripe-api.sh cancel"),
+        "the subscription was cancelled with its payment unresolved: {}",
+        fix.scripts_log()
+    );
+    assert!(
+        fix.webhooks()
+            .iter()
+            .any(|n| n.starts_with("evt_unresolved.body")),
+        "the unresolved delivery was dropped: {:?}",
+        fix.webhooks()
+    );
+
+    // The lookup recovers; the next pass applies the payment rather than
+    // deleting the account.
+    fix.stripe_subscription("active", 1_790_000_000);
+    let out = fix.drain();
+    assert!(out.status.success(), "{}", body(&out));
+    let account = fix.account("secretary");
+    assert_eq!(account["state"], json!("active"), "{account}");
+    assert!(account.get("grace_until").is_none(), "{account}");
+    assert!(paid_until(&fix, "secretary").is_some(), "{account}");
+    assert!(
+        !fix.scripts_log().contains("delete-user.sh secretary"),
+        "{}",
+        fix.scripts_log()
+    );
+    assert!(
+        !fix.scripts_log().contains("stripe-api.sh cancel"),
+        "{}",
+        fix.scripts_log()
+    );
+    assert!(fix.webhooks().is_empty(), "{:?}", fix.webhooks());
+}
+
+/// #1087/#1088: a basil-shaped paid invoice names its subscription only under
+/// the parent. The grace sweep must find it there or erase the account while
+/// its payment waits. This calls the sweep directly because the full pass
+/// would consume the delivery as ignored until #1088 teaches the credit path
+/// the same shape.
+#[test]
+fn a_basil_shaped_payment_holds_the_account_through_the_grace_sweep() {
+    let fix = Fix::new("card-basil-unresolved-payment");
+    fix.card_account("secretary", Some("2026-01-01"));
+    fix.amend_account("secretary", |account| {
+        account["state"] = json!("lapsed");
+        account["grace_until"] = json!(kyriakon_control_core::util::date_after_days(0));
+        account["payment"]["window"]["state"] = json!("closed");
+    });
+    // Record the final notice with no payment queued, then put the grace date
+    // back to today so the sweep's deletion guard is what runs.
+    assert!(fix.drain().status.success());
+    fix.amend_account("secretary", |account| {
+        account["grace_until"] = json!(kyriakon_control_core::util::date_after_days(0));
+    });
+
+    let received = OffsetDateTime::now_utc().unix_timestamp() - 86_400;
+    fix.webhook_at(
+        "evt_basil_unresolved",
+        "invoice.paid",
+        basil_invoice(invoice("in_basil_unresolved"), SUBSCRIPTION),
+        received,
+    );
+    let out = fix.grace_sweep();
+    assert!(out.status.success(), "{}", body(&out));
+    assert!(
+        fix.dir
+            .join("store/accounts/secretary/account.json")
+            .exists(),
+        "the basil-shaped payment did not hold the account: {}",
+        fix.journal()
+    );
+    assert!(
+        !fix.scripts_log().contains("delete-user.sh secretary"),
+        "the account was deleted with its basil-shaped payment unresolved: {}",
+        fix.scripts_log()
+    );
+    assert!(
+        !fix.scripts_log().contains("stripe-api.sh cancel"),
+        "the subscription was cancelled with its basil-shaped payment unresolved: {}",
+        fix.scripts_log()
+    );
+    assert!(
+        fix.webhooks()
+            .iter()
+            .any(|n| n.starts_with("evt_basil_unresolved.body")),
+        "the unresolved delivery was dropped: {:?}",
+        fix.webhooks()
+    );
+}
+
+/// #1087: only the target's own queued payment holds it. A known payment for
+/// another subscription does not stop the deletion.
+#[test]
+fn a_queued_payment_for_another_subscription_does_not_hold_the_account() {
+    let fix = Fix::new("card-unrelated-payment");
+    fix.card_account("secretary", Some("2026-01-01"));
+    fix.amend_account("secretary", |account| {
+        account["state"] = json!("lapsed");
+        account["grace_until"] = json!(kyriakon_control_core::util::date_after_days(0));
+        account["payment"]["window"]["state"] = json!("closed");
+        // A stopped renewal is not cancelled again, so the deletion path needs
+        // no working Stripe stub.
+        account["payment"]["stripe"]["status"] = json!("canceled");
+    });
+    let mut other = invoice("in_other");
+    other["subscription"] = json!("sub_other");
+    fix.stripe_lookup_unavailable();
+    fix.webhook_at(
+        "evt_other",
+        "invoice.paid",
+        other,
+        OffsetDateTime::now_utc().unix_timestamp() - 86_400,
+    );
+    // Record the final notice first, then put the grace date back to today.
+    assert!(fix.drain().status.success());
+    fix.amend_account("secretary", |account| {
+        account["grace_until"] = json!(kyriakon_control_core::util::date_after_days(0));
+    });
+
+    let out = fix.drain();
+    assert!(out.status.success(), "{}", body(&out));
+    assert!(
+        !fix.dir.join("store/accounts/secretary").exists(),
+        "a queued payment for another subscription held the account: {}",
+        fix.journal()
+    );
+    assert!(
+        fix.scripts_log().contains("delete-user.sh secretary"),
+        "{}",
+        fix.scripts_log()
+    );
+    assert!(
+        fix.webhooks()
+            .iter()
+            .any(|n| n.starts_with("evt_other.body")),
+        "the unrelated delivery was settled without a lookup: {:?}",
+        fix.webhooks()
+    );
+}
+
+/// #1087: the same hold applies to a group. Its own queued payment keeps the
+/// body and every mailbox in it through the grace date, and the pass that can
+/// reach Stripe settles it instead.
+#[test]
+fn an_unresolved_group_payment_holds_the_group_past_its_grace_date() {
+    let fix = Fix::new("group-unresolved-payment");
+    fix.file_group(
+        "parish.example",
+        "parish-secretary",
+        &[("secretary", "parish-secretary")],
+        &["parish-secretary"],
+        Some(UPLOAD_KEY),
+    );
+    assert!(fix.drain().status.success());
+    let path = fix.dir.join("store/groups/parish.example/group.json");
+    let mut group: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    group["payment"]["rail"] = json!("card");
+    group["payment"]["stripe"] = json!({
+        "subscription": SUBSCRIPTION,
+        "customer": "cus_example",
+        "status": "active"
+    });
+    group["payment"]["window"]["state"] = json!("closed");
+    group["grace_until"] = json!(kyriakon_control_core::util::date_after_days(0));
+    std::fs::write(&path, serde_json::to_vec_pretty(&group).unwrap()).unwrap();
+
+    let received = OffsetDateTime::now_utc().unix_timestamp() - 86_400;
+    fix.stripe_lookup_unavailable();
+    fix.webhook_at(
+        "evt_group_unresolved",
+        "invoice.paid",
+        invoice_with("in_group_unresolved", 4_000, 1_790_000_000),
+        received,
+    );
+    // Record the body's final notice first, then put the grace date back to
+    // today so the deletion guard is what the next pass reaches.
+    assert!(fix.drain().status.success());
+    let mut group: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    group["grace_until"] = json!(kyriakon_control_core::util::date_after_days(0));
+    std::fs::write(&path, serde_json::to_vec_pretty(&group).unwrap()).unwrap();
+
+    let out = fix.drain();
+    assert!(out.status.success(), "{}", body(&out));
+    assert!(
+        path.exists(),
+        "the unresolved group payment did not hold the group: {}",
+        fix.journal()
+    );
+    assert!(
+        !fix.scripts_log().contains("remove-group.sh parish.example"),
+        "the group was taken down with its payment unresolved: {}",
+        fix.scripts_log()
+    );
+    assert!(
+        !fix.scripts_log().contains("stripe-api.sh cancel"),
+        "the group's subscription was cancelled with its payment unresolved: {}",
+        fix.scripts_log()
+    );
+    assert!(
+        fix.webhooks()
+            .iter()
+            .any(|n| n.starts_with("evt_group_unresolved.body")),
+        "the unresolved delivery was dropped: {:?}",
+        fix.webhooks()
+    );
+
+    fix.stripe_subscription("active", 1_790_000_000);
+    let out = fix.drain();
+    assert!(out.status.success(), "{}", body(&out));
+    assert!(
+        path.exists(),
+        "the group was deleted after its payment settled; journal={} scripts={} webhooks={:?}",
+        fix.journal(),
+        fix.scripts_log(),
+        fix.webhooks()
+    );
+    assert!(
+        !fix.scripts_log().contains("remove-group.sh parish.example"),
+        "{}",
+        fix.scripts_log()
+    );
+    assert!(fix.webhooks().is_empty(), "{:?}", fix.webhooks());
 }

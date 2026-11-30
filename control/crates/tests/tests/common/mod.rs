@@ -520,6 +520,19 @@ impl Fix {
         );
     }
 
+    /// A lookup that times out while the deletion path's cancellation still
+    /// reaches the processor. Calls are logged, so a test can see that a held
+    /// account was neither cancelled nor settled.
+    pub fn stripe_lookup_unavailable(&self) {
+        let log = self.path("scripts.log");
+        self.script(
+            "stripe-api.sh",
+            &format!(
+                "#!/bin/sh\necho \"stripe-api.sh $*\" >> '{log}'\ncase \"$1\" in\ncancel) exit 0 ;;\n*) echo 'cannot reach Stripe' >&2; exit 1 ;;\nesac\n"
+            ),
+        );
+    }
+
     /// Deliver one event the way the handler stored it: the raw body and a
     /// `Stripe-Signature` header over `t.` and that body, dated now. The
     /// filename is the event id, which is what the handler writes, so the pair
@@ -1324,6 +1337,34 @@ impl Fix {
             .arg(self.config())
             .output()
             .unwrap()
+    }
+
+    /// One grace sweep only, in this process. A test that queues a delivery
+    /// itself calls this rather than a full pass when the credit path may not
+    /// yet understand that invoice shape: a full pass consumes the delivery as
+    /// ignored before the sweep sees it, which is a different defect.
+    pub fn grace_sweep(&self) -> Output {
+        let cfg = match DrainConfig::load(Path::new(&self.config())) {
+            Ok(cfg) => cfg,
+            Err(e) => return drain_output(1, &format!("kyriakon-control-drain: {e}")),
+        };
+        let store = Store::new_for_test(&cfg.store_root);
+        let runtime = match tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            Ok(runtime) => runtime,
+            Err(e) => return drain_output(1, &format!("kyriakon-control-drain: {e}")),
+        };
+        let outcome = runtime.block_on(async {
+            let journal = kyriakon_control_core::store::journal::Journal::load(&store).await?;
+            kyriakon_control_drain::transitions::lifecycle::grace_sweep(&cfg, &store, &journal)
+                .await
+        });
+        match outcome {
+            Ok(()) => drain_output(0, ""),
+            Err(e) => drain_output(1, &format!("kyriakon-control-drain: {e}")),
+        }
     }
 
     fn drain_in_process(&self) -> Result<(), kyriakon_control_drain::transitions::Error> {

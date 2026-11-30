@@ -130,7 +130,7 @@ pub async fn run(cfg: &DrainConfig, store: &Store) -> Result<(), Error> {
     // account here, before the sweep can delete it. The error is held rather
     // than raised, so a misconfigured signing secret does not hold up the rest
     // of the pass. A delivery that survives the pass is reported, and the
-    // sweep defers only the accounts whose grace date it could still concern.
+    // sweep defers only a target whose own payment is still queued.
     let stripe = transitions::stripe::stripe_webhooks(cfg, store, &journal).await;
     let queued = store.list("webhooks").await?;
     let unapplied = queued.iter().filter(|name| name.ends_with(".body")).count();

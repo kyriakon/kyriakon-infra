@@ -23,7 +23,7 @@ use kyriakon_control_core::util;
 use serde_json::Value;
 use std::collections::HashSet;
 use time::format_description::well_known::Rfc3339;
-use time::{Date, OffsetDateTime};
+use time::OffsetDateTime;
 
 mod error;
 pub use self::error::Error;
@@ -365,30 +365,64 @@ pub fn event_id_shape(id: &str) -> bool {
     })
 }
 
-/// Whether a delivery still queued arrived on or after `day`. A grace sweep
-/// uses this to defer one account rather than every account when a payment
-/// event for it may still be waiting. An arrival that cannot be read is
-/// treated as recent, which holds the deletion rather than guessing it old.
-pub async fn queued_on_or_after(store: &Store, day: Date) -> Result<bool, Transitions> {
+/// The subscription an invoice belongs to, in either schema Stripe sends.
+/// Endpoints pinned before `2025-03-31.basil` carry `subscription` at the top
+/// level; that version moved it to `parent.subscription_details.subscription`
+/// and the parent's `type` discriminator is what says the parent is a
+/// subscription. A manual invoice has a null parent and names none, and a quote
+/// parent is not a subscription even if its block shares the name.
+fn invoice_subscription(object: &Value) -> Option<&str> {
+    let named = object
+        .get("subscription")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty());
+    if object.pointer("/parent/type").and_then(Value::as_str) == Some("subscription_details") {
+        return object
+            .pointer("/parent/subscription_details/subscription")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .or(named);
+    }
+    named
+}
+
+/// Whether a delivery still queued is this target's own paid invoice, so the
+/// grace sweep should wait for the next pass rather than erase what the payment
+/// was for. The match is on the subscription the invoice names, because that is
+/// how the card rail joins an event to its account or group; a queued payment
+/// for another subscription holds nothing. The arrival date is deliberately not
+/// consulted: a verified renewal can be received before midnight on the day the
+/// grace ends and still be unresolved after it, and a restart between the two
+/// changes no record. A pair that cannot be read is treated as this target's,
+/// because a genuine payment is not root's to delete.
+///
+/// Only `invoice.paid` moves a date; every other queued event is not a payment
+/// and does not hold the deletion.
+pub async fn queued_payment_for(
+    store: &Store,
+    subscription: Option<&str>,
+) -> Result<bool, Transitions> {
     for name in store.list("webhooks").await? {
         let Some(id) = name.strip_suffix(".body") else {
             continue;
         };
-        let received = match store.read_webhook_pair(id).await {
-            Ok(Some(pair)) => pair.received,
-            // Unreadable is recent: hold the deletion rather than guess it old.
+        let body = match store.read_webhook_pair(id).await {
+            Ok(Some(pair)) => pair.body,
+            // Unreadable is a reason to hold rather than guess it unrelated.
             Err(_) => return Ok(true),
             // A pair another iteration already settled.
             Ok(None) => continue,
         };
-        let Some(received) = received else {
+        let Ok(event) = serde_json::from_slice::<Value>(&body) else {
             return Ok(true);
         };
-        let arrived = match OffsetDateTime::from_unix_timestamp(received) {
-            Ok(arrived) => arrived,
-            Err(_) => return Ok(true),
+        if event.get("type").and_then(Value::as_str) != Some("invoice.paid") {
+            continue;
+        }
+        let Some(object) = event.pointer("/data/object") else {
+            continue;
         };
-        if arrived.date() >= day {
+        if invoice_subscription(object).is_some_and(|queued| Some(queued) == subscription) {
             return Ok(true);
         }
     }
@@ -1442,5 +1476,76 @@ mod tests {
         ] {
             assert!(!event_id_shape(id), "{id:?} was accepted as an event id");
         }
+    }
+
+    /// #1087: a queued paid invoice is matched by the subscription its shape
+    /// names. `2025-03-31.basil` moved it under the subscription parent, with a
+    /// `type` discriminator; a quote parent is not a subscription, and a manual
+    /// parent names none. The legacy top-level field still matches.
+    #[tokio::test]
+    async fn a_queued_invoice_is_matched_by_subscription_in_either_shape() {
+        let dir =
+            std::env::temp_dir().join(format!("kyriakon-stripe-queued-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("webhooks")).unwrap();
+        let store = Store::new_for_test(dir.to_str().unwrap());
+        let body = |object: Value| {
+            serde_json::to_vec(&serde_json::json!({
+                "id": "evt_queued",
+                "type": "invoice.paid",
+                "data": {"object": object},
+            }))
+            .unwrap()
+        };
+        let write = |bytes: &[u8]| {
+            std::fs::write(dir.join("webhooks/evt_queued.body"), bytes).unwrap();
+        };
+
+        // The basil shape, for this target and then for another one.
+        write(&body(serde_json::json!({
+            "id": "in_basil",
+            "parent": {
+                "type": "subscription_details",
+                "subscription_details": {"subscription": "sub_example"},
+            },
+        })));
+        assert!(queued_payment_for(&store, Some("sub_example"))
+            .await
+            .unwrap());
+        assert!(!queued_payment_for(&store, Some("sub_other")).await.unwrap());
+
+        write(&body(serde_json::json!({
+            "id": "in_basil_other",
+            "parent": {
+                "type": "subscription_details",
+                "subscription_details": {"subscription": "sub_other"},
+            },
+        })));
+        assert!(!queued_payment_for(&store, Some("sub_example"))
+            .await
+            .unwrap());
+
+        // A quote parent is not a subscription even with a lookalike block.
+        write(&body(serde_json::json!({
+            "id": "in_quote",
+            "parent": {
+                "type": "quote_details",
+                "subscription_details": {"subscription": "sub_example"},
+            },
+        })));
+        assert!(!queued_payment_for(&store, Some("sub_example"))
+            .await
+            .unwrap());
+
+        // The pre-basil shape keeps matching.
+        write(&body(serde_json::json!({
+            "id": "in_legacy",
+            "subscription": "sub_example",
+        })));
+        assert!(queued_payment_for(&store, Some("sub_example"))
+            .await
+            .unwrap());
+
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
