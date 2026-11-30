@@ -306,18 +306,21 @@ SH
 		sed "s/Match Group members/Match Group $group_now/g" "$sshd_config" >"$policy_dir/active"
 		sed '/^Match Group members/,$d' "$sshd_config" >"$policy_dir/lapsed"
 		policy() {
-			typeset err out
+			typeset err out rc
 			err="$policy_dir/policy.err"
 			# Prefer the system host keys (root on the box). A non-root run and
 			# a workstation without /etc/ssh host keys fall back to the key
 			# this test generated.
-			if out=$(sshd -T -f "$1" -C "user=$(command id -un),lport=$2" 2>"$err"); then
-				:
-			elif out=$(sshd -T -f "$1" -h "$policy_dir/host-key" \
-				-C "user=$(command id -un),lport=$2" 2>"$err"); then
-				:
-			else
-				printf 'sshd -T could not read %s: %s\n' "$1" "$(cat "$err")" >&2
+			rc=0
+			out=$(sshd -T -f "$1" -C "user=$(command id -un),lport=$2" 2>"$err") || rc=$?
+			if [ "$rc" -ne 0 ]; then
+				rc=0
+				out=$(sshd -T -f "$1" -h "$policy_dir/host-key" \
+					-C "user=$(command id -un),lport=$2" 2>"$err") || rc=$?
+			fi
+			if [ "$rc" -ne 0 ] || [ -z "$out" ]; then
+				printf 'sshd -T failed for %s (rc=%s): %s\n' \
+					"$1" "$rc" "$(cat "$err")" >&2
 				return 1
 			fi
 			printf '%s\n' "$out" | awk -v k="$3" '$1 == k { print $2 }'
