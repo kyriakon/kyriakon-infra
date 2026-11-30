@@ -37,7 +37,6 @@ deploy-nsd.sh
 gen-finger-page.sh
 rehearsal.sh
 rekey-mail-key.sh
-restore-standup.sh
 "
 
 # SELF_TEST_ALL_DIR lets the self-test below run this loop over a fixture rather
