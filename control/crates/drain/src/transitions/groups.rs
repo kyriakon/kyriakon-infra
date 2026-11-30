@@ -1337,10 +1337,28 @@ pub async fn group_address(
     Ok(Settlement::line("applied", application, None))
 }
 
-/// Mail one mailbox's one-time password link to the group's contact, the same
-/// recipient and account-copy lookup every other group notice uses. A retry
-/// mails nothing: the subject is fixed by the mailbox, and the account keeps the
-/// token the first pass wrote.
+/// The address the password link goes to: a route the current virtual table
+/// delivers to the site owner's mailbox. The DNS contact is a separate role and
+/// never receives account mail, and the live mapping does not depend on the
+/// retained application copy that the ninety-day purge removes.
+fn account_management_recipient(
+    cfg: &DrainConfig,
+    group: &GroupRecord,
+) -> Result<String, Transitions> {
+    Table::at(&cfg.virtuals)?
+        .delivering_address(&group.domain, &group.site_owner)
+        .map_err(Transitions::from)?
+        .ok_or_else(|| {
+            Transitions::Groups(Error::NoAccountManagementRecipient {
+                mailbox: group.site_owner.clone(),
+                domain: group.domain.clone(),
+            })
+        })
+}
+
+/// Mail one mailbox's one-time password link to the site owner's
+/// account-management address. A retry mails nothing: the subject is fixed by
+/// the mailbox, and the account keeps the token the first pass wrote.
 async fn mail_password_link(
     cfg: &DrainConfig,
     store: &Store,
@@ -1363,7 +1381,7 @@ async fn mail_password_link(
         mailbox,
         &link.until,
     )?;
-    let to = dns_contact(store, group).await?;
+    let to = account_management_recipient(cfg, group)?;
     let subject = format!("Set the mail password for {mailbox}@{}", group.domain);
     let body = format!(
         "{mailbox}@{domain} is ready to receive mail. Set its mail password from this \

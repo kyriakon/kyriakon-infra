@@ -131,6 +131,9 @@ pub enum Error {
     NoApplicationToken,
     /// The account went between this pass's read and its lock.
     AccountVanishedMidWrite { mailbox: String },
+    /// No address the current group mapping delivers to the site owner's
+    /// mailbox, so a password link has no authorized recipient.
+    NoAccountManagementRecipient { mailbox: String, domain: String },
 
     // ---- files and the platform ----
     /// The passwd file could not be read.
@@ -301,6 +304,11 @@ impl fmt::Display for Error {
             Error::AccountVanishedMidWrite { mailbox } => write!(
                 f,
                 "{mailbox} went while its group mailbox was being written"
+            ),
+            Error::NoAccountManagementRecipient { mailbox, domain } => write!(
+                f,
+                "no address on {domain} delivers to {mailbox}, so the password link for \
+                 {mailbox} has no account-management recipient"
             ),
             Error::ReadPasswd { path, source } => {
                 write!(f, "cannot read {path}: {source}")
