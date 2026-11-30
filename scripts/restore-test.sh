@@ -96,6 +96,34 @@ check_maildir_ciphertext() {
 	printf 'verified %s restored Maildir messages are PGP ciphertext\n' "$msg_count"
 }
 
+# check_capsule_pairs <target-root>: every restored capsule half has its mate,
+# and every restored pair parses with the certificate carrying the key's public
+# modulus. A payload that takes one half, or takes two files that only share a
+# stem, is a broken backup. Read-only: it never repairs or regenerates a pair.
+# A box with no pair passes vacuously, the way the Maildir check does.
+check_capsule_pairs() {
+	typeset target="$1" f name stem mate openssl=/usr/bin/openssl
+	for f in "$target"/etc/ssl/capsule-*.crt "$target"/etc/ssl/private/capsule-*.key; do
+		[ -f "$f" ] || continue
+		name=${f##*/}
+		stem=${name%.*}
+		case "$name" in
+		*.crt)
+			mate="/etc/ssl/private/$stem.key"
+			[ -f "$target$mate" ] \
+				|| die "capsule pair is split in the snapshot: ${f#"$target"} has no $mate"
+			capsule_pair_present "$f" "$target$mate" "$openssl" \
+				|| die "capsule pair in the snapshot does not parse or match: ${f#"$target"} and $mate"
+			;;
+		*)
+			mate="/etc/ssl/$stem.crt"
+			[ -f "$target$mate" ] \
+				|| die "capsule pair is split in the snapshot: ${f#"$target"} has no $mate"
+			;;
+		esac
+	done
+}
+
 # The guard's own fixtures, no box needed: a real envelope passes, a plaintext
 # message quoting the armor line fails, and a plaintext message in a hidden
 # folder is not invisible.
@@ -154,6 +182,52 @@ self_test() {
 	: > "$tree/nodes/sub/$(printf 'name\nwith-a-newline')"
 	check "a newline in a filename counts as one node" \
 		"$(count_nodes "$tree/nodes")" 2
+	# A capsule pair shares a stem. The old gate accepted that alone, so a
+	# certificate with a different key, or an empty half, passed the restore.
+	capsules=$tree/capsules
+	mkdir -p "$capsules/etc/ssl/private"
+	/usr/bin/openssl req -x509 -newkey rsa:2048 -nodes \
+		-keyout "$capsules/etc/ssl/private/capsule-one.key" \
+		-out "$capsules/etc/ssl/capsule-one.crt" \
+		-subj /CN=kyriakon-self-test -days 1 >/dev/null 2>&1
+	/usr/bin/openssl genrsa -out "$capsules/other.key" 2048 >/dev/null 2>&1
+	cert=$capsules/etc/ssl/capsule-one.crt
+	key=$capsules/etc/ssl/private/capsule-one.key
+	cert_sum=$(cksum < "$cert")
+	key_sum=$(cksum < "$key")
+	code=0
+	( check_capsule_pairs "$capsules" ) >/dev/null 2>&1 || code=$?
+	check "a matching capsule pair passes" "$code" 0
+	check "the pair check leaves the certificate alone" \
+		"$(cksum < "$cert")" "$cert_sum"
+	check "the pair check leaves the key alone" "$(cksum < "$key")" "$key_sum"
+	# The same stem with another key parses but does not match.
+	cp "$capsules/other.key" "$key"
+	cert_sum=$(cksum < "$cert")
+	key_sum=$(cksum < "$key")
+	code=0
+	( check_capsule_pairs "$capsules" ) >/dev/null 2>&1 || code=$?
+	check "a certificate with a different key fails" "$code" 1
+	check "a failed pair check leaves the certificate alone" \
+		"$(cksum < "$cert")" "$cert_sum"
+	check "a failed pair check leaves the key alone" "$(cksum < "$key")" "$key_sum"
+	: > "$key"
+	code=0
+	( check_capsule_pairs "$capsules" ) >/dev/null 2>&1 || code=$?
+	check "an empty capsule key fails" "$code" 1
+	# The missing-half check still fails in both directions.
+	rm -f "$key"
+	code=0
+	( check_capsule_pairs "$capsules" ) >/dev/null 2>&1 || code=$?
+	check "a capsule certificate without its key fails" "$code" 1
+	rm -f "$cert"
+	cp "$capsules/other.key" "$key"
+	code=0
+	( check_capsule_pairs "$capsules" ) >/dev/null 2>&1 || code=$?
+	check "a capsule key without its certificate fails" "$code" 1
+	code=0
+	( check_capsule_pairs "$tree/nodes" ) >/dev/null 2>&1 || code=$?
+	check "no capsule pairs passes" "$code" 0
 	self_test_end
 }
 
@@ -260,20 +334,11 @@ for secret in /root/.kyriakon-env /root/.restic-pass; do
 	fi
 done
 # A capsule pair is two files that share a stem, the cert in /etc/ssl and the key
-# in /etc/ssl/private. Assert each restored half brings its mate, so a payload
-# that takes one and not the other fails here. A box with no pair passes
-# vacuously, the way the Maildir check does.
-for f in "$target"/etc/ssl/capsule-*.crt "$target"/etc/ssl/private/capsule-*.key; do
-	[ -f "$f" ] || continue
-	name=${f##*/}
-	stem=${name%.*}
-	case "$name" in
-	*.crt) mate="/etc/ssl/private/$stem.key" ;;
-	*)     mate="/etc/ssl/$stem.crt" ;;
-	esac
-	[ -f "$target$mate" ] \
-		|| die "capsule pair is split in the snapshot: ${f#"$target"} has no $mate"
-done
+# in /etc/ssl/private. Assert each restored half brings its mate, and that the
+# two halves are the same pair rather than two files that merely share a stem:
+# a certificate with someone else's key, or two empty files, is a snapshot that
+# provisioning would hand a broken pair.
+check_capsule_pairs "$target"
 # The account database is asserted as files here, not as a working login: libc
 # reads the /etc/pwd.db and /etc/spwd.db that pwd_mkdb derives from
 # /etc/master.passwd, and this test starts no service. The recovery procedure
