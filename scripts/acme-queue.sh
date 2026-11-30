@@ -95,12 +95,13 @@
 # half becoming due: scripts/provision-member-web.sh writes the block behind the
 # relay, and scripts/cron-apply.sh --web rewrites the indexes and the relayd
 # member keypair region, checks the configs and reloads what changed. The pass
-# runs both after it closes the request, from the directory scripts/deploy-control.sh
+# runs both before it closes the request, from the directory scripts/deploy-control.sh
 # installs the drain's scripts in. That path is read from the `scripts` key of
 # /etc/kyriakon/onboard/drain.toml, with the compiled-in default and a
 # DRAIN_SCRIPTS override (which the self-test uses). A failure there is mailed and
-# exits 1 while leaving the certificate and the closed request as they are, since
-# those are the state and the apply is the step left undone.
+# exits 1 while leaving the certificate and the request as they are, since those
+# are the state and the apply is the step left undone; the next pass retries the
+# apply from the certificate on disk rather than ordering it again.
 #
 # An own-domain lane runs against the site owner the drain's store names now, not
 # the one recorded with the request. A transfer rewrites `groups/<domain>/group.json`
@@ -379,12 +380,15 @@ identifiers_resolve() {
 # order inside its refill does not hold a member name that could be issued now,
 # and a member name at the burst limit does not hold an own-domain order. A name
 # that does not resolve is skipped too, and the queue moves past one member's
-# missing record rather than stopping on it (see the header). Skipped silently,
-# not announced: a pass that attempts nothing prints nothing, and a name that
-# never resolves is reported by its age through the monitor. Returns 0 either
-# way; the caller reads the printed name.
+# missing record rather than stopping on it (see the header). A name whose
+# certificate is already on disk is an activation retry: it is remembered and
+# used only when no name is waiting for a first issue, so one failed apply does
+# not hold the requests behind it. Skipped silently, not announced: a pass that
+# attempts nothing prints nothing, and a name that never resolves is reported by
+# its age through the monitor. Returns 0 either way; the caller reads the
+# printed name.
 next_attempt() {
-	typeset list="$1" member_wait="${2:-0}" own_wait="${3:-0}"
+	typeset list="$1" member_wait="${2:-0}" own_wait="${3:-0}" retry=''
 	while read -r mtime path; do
 		[ -n "$path" ] || continue
 		name=${path##*/}
@@ -392,13 +396,17 @@ next_attempt() {
 		*.kyriakon.net) [ "$member_wait" -eq 0 ] || continue ;;
 		*) [ "$own_wait" -eq 0 ] || continue ;;
 		esac
-		if identifiers_resolve "$name"; then
-			printf '%s' "$name"
-			return 0
+		identifiers_resolve "$name" || continue
+		if [ -f "$ssl_dir/$name.fullchain.pem" ]; then
+			[ -n "$retry" ] || retry="$name"
+			continue
 		fi
+		printf '%s' "$name"
+		return 0
 	done <<EOF
 $list
 EOF
+	[ -z "$retry" ] || printf '%s' "$retry"
 	return 0
 }
 
@@ -424,7 +432,7 @@ group_site_owner() {
 # the relay, and cron-apply.sh --web is what regenerates the indexes and the
 # relayd keypair region, checks the three configs and reloads what changed. Until
 # both have run the name still answers with the relay's default certificate, so a
-# failure here is mailed rather than swallowed: the certificate and the closed
+# failure here is mailed rather than swallowed: the certificate and the pending
 # request are the state, and this is the step left undone.
 #
 # Silent on success, because cron mails a job's output and the queue's own notice
@@ -472,45 +480,57 @@ apply_member() {
 }
 
 # attempt <name> : the one attempt of a pass. Records the attempt whatever happens,
-# closes the request on success, and mails the outcome on every path: cron mails a
-# job's output under a subject of its own, so the report is the mail and nothing is
-# printed. On any outcome but success the request is left pending and the run exits
-# 1, because a swallowed refusal is a member who waits for nothing.
+# closes the request only once the vhost and keypair are applied, and mails the
+# outcome on every path: cron mails a job's output under a subject of its own, so
+# the report is the mail and nothing is printed. A certificate already on disk is
+# the retry of an activation a previous pass could not finish, so it is applied
+# without asking the CA again. On any outcome but success the request is left
+# pending and the run exits 1, because a swallowed refusal is a member who waits
+# for nothing.
 attempt() {
 	typeset apply_owner hint
 	name="$1"
 	cert="$ssl_dir/$name.fullchain.pem"
 	rc=0
-	log=$("$client" "$name" 2>&1) || rc=$?
-	# rc 2 means the certificate was already current, which is a renewal: it
-	# spends none of the registered domain's fifty and no authorization failure,
-	# so it is not an attempt the window should count.
-	if [ "$rc" -ne 2 ]; then
-		record_attempt "$(lane_log "$name")" "$(date +%s)"
+	if [ -f "$cert" ]; then
+		# The certificate is already there, so the previous pass got as far as
+		# issuance and failed the apply. Acme-client would answer 2 for a current
+		# certificate without asking the CA; the same answer is taken here
+		# without running it, so a retry never orders again or spends a slot.
+		rc=2
+		log=''
+	else
+		log=$("$client" "$name" 2>&1) || rc=$?
+		# rc 2 means the certificate was already current, which is a renewal: it
+		# spends none of the registered domain's fifty and no authorization failure,
+		# so it is not an attempt the window should count.
+		if [ "$rc" -ne 2 ]; then
+			record_attempt "$(lane_log "$name")" "$(date +%s)"
+		fi
 	fi
 	case "$rc" in
 	0 | 2)
-		# 0 issued or renewed; 2 still current. Either way the request is met.
+		# 0 issued or renewed; 2 still current. Either way the certificate is in
+		# place and the request's remaining work is the apply.
 		[ -f "$cert" ] || die "$name: acme-client exited $rc but $cert is not there"
-		rm -f "$pending_dir/$name"
-		[ ! -e "$pending_dir/$name" ] || die "$name: the request file is still there"
 		# The certificate is the trigger for the name's two remaining pieces: the
 		# vhost behind the relay and the relayd keypair line. Both are applied
 		# here rather than left for a human, because nothing else runs on a new
 		# certificate and the page would otherwise promise a padlock that never
-		# arrives.
+		# arrives. The request stays pending until both have run, so a failed
+		# apply is retried rather than lost.
 		if ! apply_member "$name"; then
-			found=$(printf '%s: issued or current, and %s is in place, so the request is closed.\nThe web lane or the web apply then failed, so %s still answers with the default certificate.' \
+			found=$(printf '%s: issued or current, and %s is in place, so the request stays pending.\nThe web lane or the web apply then failed, so %s still answers with the default certificate. The next pass retries the apply from that certificate and does not order it again.' \
 				"$name" "$cert" "$name")
 			case "$name" in
 			*.kyriakon.net)
-				hint="run doas ksh scripts/provision-member-web.sh ${name%.kyriakon.net}, then doas ksh scripts/cron-apply.sh --web, on the box: the first writes the vhost and the second the indexes, the relayd keypair and the reload"
+				hint="run doas ksh scripts/provision-member-web.sh ${name%.kyriakon.net}, then doas ksh scripts/cron-apply.sh --web, on the box: the first writes the vhost and the second the indexes, the relayd keypair and the reload. The request stays queued and the next pass retries the apply."
 				;;
 			*)
 				# The hint names the current owner, so it can only name a command
 				# when the record can be read; otherwise it says what is wrong.
 				if apply_owner=$(group_site_owner "$name"); then
-					hint="run doas ksh scripts/provision-group-web.sh $name $apply_owner, then doas ksh scripts/cron-apply.sh --web, on the box: the first writes the vhost and the second the indexes, the relayd keypair and the reload"
+					hint="run doas ksh scripts/provision-group-web.sh $name $apply_owner, then doas ksh scripts/cron-apply.sh --web, on the box: the first writes the vhost and the second the indexes, the relayd keypair and the reload. The request stays queued and the next pass retries the apply."
 				else
 					hint="the group record at $store_root/groups/$name/group.json is missing or unreadable, so $name has no current site owner to write the vhost from. A removed group leaves its request behind: remove $pending_dir/$name, or repair the record and run doas ksh scripts/provision-group-web.sh $name <account>, then doas ksh scripts/cron-apply.sh --web"
 				fi
@@ -519,6 +539,10 @@ attempt() {
 			notify_operator acme "apply failed" "$found" "$hint"
 			exit 1
 		fi
+		# Both steps are in place, so the request is met. Removing it is the last
+		# act of the pass: until here a failure leaves it for the next pass.
+		rm -f "$pending_dir/$name"
+		[ ! -e "$pending_dir/$name" ] || die "$name: the request file is still there"
 		# The two outcomes get different events, so a list of subjects says which
 		# one happened: a first issue spends one of the five per registered
 		# domain, and a renewal that was already current spends none.
@@ -536,11 +560,11 @@ attempt() {
 		else
 			case "$name" in
 			*.kyriakon.net)
-				notify_operator acme current "$(printf '%s: already had a valid certificate, so the request is closed (%s).\nThe vhost and keypair are applied. A renewal that was already current spends no refill slot, so the next member name is attempted on the next pass while fewer than %s attempts sit in the last seven days, and %s minutes apart once the window fills.' \
+				notify_operator acme current "$(printf '%s: already had a valid certificate, so the request is closed (%s).\nThe vhost and keypair are applied. A certificate that was already current spends no refill slot, so the next member name is attempted on the next pass while fewer than %s attempts sit in the last seven days, and %s minutes apart once the window fills.' \
 					"$name" "$cert" "$BURST_LIMIT" "$REFILL_MINUTES")"
 				;;
 			*)
-				notify_operator acme current "$(printf '%s: already had a valid certificate, so the request is closed (%s).\nThe vhost and keypair are applied. A renewal that was already current spends no refill slot, and own-domain attempts keep a timer of their own, so the next own-domain attempt is %s minutes out at the earliest.' \
+				notify_operator acme current "$(printf '%s: already had a valid certificate, so the request is closed (%s).\nThe vhost and keypair are applied. A certificate that was already current spends no refill slot, and own-domain attempts keep a timer of their own, so the next own-domain attempt is %s minutes out at the earliest.' \
 					"$name" "$cert" "$REFILL_MINUTES")"
 				;;
 			esac
@@ -980,6 +1004,82 @@ STUB
 	check "and is not counted as a member attempt" \
 		"$(wc -l < "$member_log" | tr -d ' ')" "$member_before"
 	client="$work/bin/acme-client"
+
+	# A transient apply failure must not close the request. The first pass issues
+	# the certificate and hits a busy --web lock; the next pass has to retry the
+	# activation from the certificate on disk, without ordering again or spending
+	# a second issuance slot, and only then close the request. The client stub
+	# counts its calls and answers 2 like acme-client does for a current
+	# certificate, so a pass that orders again fails the second-call check.
+	: > "$work/web-busy"
+	: > "$work/client-calls"
+	cat > "$work/bin/acme-once" <<STUB
+#!/bin/sh
+printf 'client %s\n' "\$1" >> '$work/client-calls'
+if [ -f "\$ACME_TEST_SSL/\$1.fullchain.pem" ]; then
+	exit 2
+fi
+: > "\$ACME_TEST_SSL/\$1.fullchain.pem"
+STUB
+	cat > "$drain_scripts/cron-apply.sh" <<STUB
+#!/bin/sh
+if [ -e '$work/web-busy' ]; then
+	printf 'another --web pass holds %s (pid 1); retry when it has finished\n' '$work/web-busy' >&2
+	exit 1
+fi
+printf 'apply %s\n' "\$1" >> '$work/calls'
+STUB
+	chmod 0700 "$work/bin/acme-once" "$drain_scripts/cron-apply.sh"
+	client="$work/bin/acme-once"
+	queue_dir="$work/retry-queue"
+	pending_dir="$queue_dir/pending"
+	member_log="$queue_dir/attempts.kyriakon.net"
+	own_log="$queue_dir/attempts.own-domain"
+	ssl_dir="$work/ssl-retry"
+	ACME_TEST_SSL="$ssl_dir"
+	export ACME_TEST_SSL
+	mkdir -p "$pending_dir" "$ssl_dir"
+	: > "$pending_dir/ok.kyriakon.net"
+	code=0
+	# self_test_begin replaced the script's lock-release trap with its cleanup,
+	# so a failing pass here sets the production trap itself.
+	( trap 'release_acme_lock' EXIT; run ) > "$work/retry-first.out" 2>&1 || code=$?
+	check "a busy --web lock fails the pass" "$code" "1"
+	check "and leaves the request pending for the next pass" \
+		"$([ -e "$pending_dir/ok.kyriakon.net" ] && printf yes || printf no)" yes
+	check "and the certificate is on disk" \
+		"$([ -f "$ssl_dir/ok.kyriakon.net.fullchain.pem" ] && printf yes || printf no)" yes
+	check "and the notice carries the busy lock's own words" \
+		"$(grep -c 'another --web pass holds' "$work/retry-first.out")" 1
+	check "and says the request stays pending" \
+		"$(grep -c 'request stays pending' "$work/retry-first.out")" 1
+	check "and the pass spent its one issuance slot" \
+		"$(wc -l < "$member_log" | tr -d ' ')" 1
+	rm -f "$work/web-busy" "$work/calls"
+	code=0
+	( trap 'release_acme_lock' EXIT; run ) > "$work/retry-second.out" 2>&1 || code=$?
+	check "the next pass exits cleanly" "$code" 0
+	check "and closes the request" \
+		"$([ -e "$pending_dir/ok.kyriakon.net" ] && printf yes || printf no)" no
+	check "and applies the vhost and the relayd keypair region" \
+		"$(cat "$work/calls")" "web ok
+apply --web"
+	check "and does not order the certificate again" \
+		"$(wc -l < "$work/client-calls" | tr -d ' ')" 1
+	check "and spends no second issuance slot" \
+		"$(wc -l < "$member_log" | tr -d ' ')" 1
+	# A name waiting to be issued goes before an activation retry, so one stuck
+	# apply does not hold the requests behind it; the retry is still chosen when
+	# nothing else is waiting.
+	: > "$pending_dir/ok.kyriakon.net"
+	: > "$pending_dir/a.kyriakon.net"
+	touch -t "$(date -r $(( $(date +%s) - 600 )) '+%Y%m%d%H%M.%S')" \
+		"$pending_dir/ok.kyriakon.net"
+	check "a first issue goes before a pending activation retry" \
+		"$(next_attempt "10 $pending_dir/ok.kyriakon.net
+20 $pending_dir/a.kyriakon.net")" "a.kyriakon.net"
+	check "and the retry is chosen when it is the only request" \
+		"$(next_attempt "10 $pending_dir/ok.kyriakon.net")" "ok.kyriakon.net"
 
 	# run() gates each lane on its own window. A full member count must not stop
 	# an own-domain order, and a recent own-domain attempt must not stop a member
