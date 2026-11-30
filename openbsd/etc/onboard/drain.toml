@@ -54,7 +54,7 @@ passwd = "/etc/passwd"
 mail_domains = "/etc/mail/mail_domains"
 virtuals = "/etc/mail/virtuals"
 
-# The senders mapping the submission listeners read: one line per account,
+# The senders mapping the submission listener reads: one line per account,
 # `<account>: <address>,<address>`, naming the envelope senders that account may
 # submit as. deploy-mail.sh generates it from the passwd file and the virtual
 # table; the drain and provision-member.sh add a body's addresses to the owning

@@ -21,14 +21,14 @@
 #   9. root filesystem: / filling, and any filesystem with none left
 #  10. certificate queue: the age of the oldest pending certificate request
 #
-# The per-account cap counts sessions that authenticated on an egress listener,
-# smtps or the auth-optional STARTTLS one. A local enqueue logs "smtp connected
-# address=local" and never authenticates, so cron, sendmail(1) and the future
-# _mlmmj mailing-list lane, which enqueues on /var/run/smtpd.sock, cannot trip a
-# member cap: a parish announcement list fans out on its own lane and is not one
-# member's submission. An account outside the members group, or a member account
-# in wheel, is alerted but never lapsed: lapse-user.sh empties every secondary
-# group, which would take doas from the operator.
+# The per-account cap counts sessions that authenticated on the smtps listener,
+# the only egress listener that offers AUTH. A local enqueue logs "smtp
+# connected address=local" and never authenticates, so cron, sendmail(1) and
+# the future _mlmmj mailing-list lane, which enqueues on /var/run/smtpd.sock,
+# cannot trip a member cap: a parish announcement list fans out on its own lane
+# and is not one member's submission. An account outside the members group, or
+# a member account in wheel, is alerted but never lapsed: lapse-user.sh empties
+# every secondary group, which would take doas from the operator.
 #
 # The numbers all come from the dogfood logs, baselined in
 # docs/planning/research/alert-thresholds.md (PR #179, read 2026-10-01). Each

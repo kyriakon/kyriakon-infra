@@ -227,7 +227,7 @@ pub struct DrainConfig {
     /// `passwd` is one.
     pub mail_domains: String,
     pub virtuals: String,
-    /// The senders mapping the submission listeners read, `/etc/mail/mail_from`:
+    /// The senders mapping the submission listener reads, `/etc/mail/mail_from`:
     /// account name to the comma-separated addresses that account may submit
     /// as. deploy-mail.sh generates it from the accounts and the virtuals
     /// table, and a group's transition adds its addresses to the owning

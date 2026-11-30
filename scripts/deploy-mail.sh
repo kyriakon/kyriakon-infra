@@ -606,7 +606,10 @@ self_test() {
 	# it gone they are refused at RCPT and the alert path disappears silently.
 	# The submission listener's `senders` option is what binds an authenticated
 	# account to its own addresses, which filter-dkimsign would otherwise sign
-	# for whatever domain the sender names.
+	# for whatever domain the sender names. The MX listener must offer no AUTH:
+	# a member who authenticated there would relay through `match auth` without
+	# passing a signer, so the smtps listener is the only signed submission
+	# path. An exact line, so re-adding auth-optional (or the signer) fails here.
 	#
 	# Each is an exact line of the installed file, so removing the line from the
 	# shipped config makes this self-test fail rather than pass on a substring.
@@ -626,8 +629,10 @@ self_test() {
 		"$(grep -c '^match auth from any for any action "relay"$' "$tree/smtpd.conf")" 1
 	check "and the submission listener reads it" \
 		"$(grep -c '^listen on egress smtps pki mail.kyriakon.net auth filter "sign" senders <mail_from>$' "$tree/smtpd.conf")" 1
-	check "and so does the auth-optional port, so it is not a way around it" \
-		"$(grep -c '^listen on egress tls pki mail.kyriakon.net auth-optional filter "fromcheck" senders <mail_from>$' "$tree/smtpd.conf")" 1
+	check "and the MX listener offers no way to authenticate" \
+		"$(grep -c '^listen on egress tls pki mail.kyriakon.net$' "$tree/smtpd.conf")" 1
+	check "and smtps is the only egress listener that authenticates" \
+		"$(grep -c '^listen on egress .* auth' "$tree/smtpd.conf")" 1
 	check "and the table the listeners name is installed" \
 		"$(grep -c '^table mail_from file:/etc/mail/mail_from$' "$tree/smtpd.conf")" 1
 	# The From header is the other half: `senders` binds the envelope and the
@@ -1633,11 +1638,11 @@ done <<EOF
 $(awk -F: '$6 ~ /^\/home\// { print $1 }' /etc/passwd)
 EOF
 
-# The sender mapping the listeners' `senders` option reads. Generated rather
-# than appended, so an account deleted from /etc/passwd loses its submission
-# identity at the next deploy. It is written in the same pass as the tables
-# above, before smtpd -n and the restart, because smtpd fails to start on a file
-# table it cannot open.
+# The sender mapping the submission listener's `senders` option reads.
+# Generated rather than appended, so an account deleted from /etc/passwd loses
+# its submission identity at the next deploy. It is written in the same pass as
+# the tables above, before smtpd -n and the restart, because smtpd fails to
+# start on a file table it cannot open.
 #
 # Each line maps an account to the addresses it may submit as: its login
 # identity first, then every full-address virtuals line that delivers into an
@@ -2095,7 +2100,7 @@ printf 'PTR6: %s\n' "$(dig +short -x "$ip6")"
 
 printf '\nmail stack is up. Remaining manual steps:\n'
 printf '  1. doas passwd oliver, then configure your client:\n'
-printf '     IMAP mail.kyriakon.net:993 (TLS), submission :465 (auth)\n'
+printf '     IMAP mail.kyriakon.net:993 (TLS), submission :465 (auth; port 25 is inbound only)\n'
 printf '  2. inbound test from an external mailbox, then check the Maildir:\n'
 printf '     ls -t /home/oliver/Maildir/new/* | head -1\n'
 printf '  3. outbound test, then SPF/DKIM/DMARC and inbox placement at a public checker\n'
