@@ -4563,8 +4563,12 @@ pub async fn purge_declined(
             )
             .await?;
         }
-        store.remove("applications", &name).await?;
+        // The review copy goes first. `applications/` is the only name the next
+        // pass enumerates, so it stays until the answers in `reviewed/` are
+        // gone; a failure here leaves the record to be retried rather than an
+        // orphaned snapshot no pass reaches.
         store.remove("reviewed", &name).await?;
+        store.remove("applications", &name).await?;
     }
     Ok(())
 }
@@ -4659,7 +4663,7 @@ async fn keep_record_join(store: &Store, token: &str, record: &Record) -> Result
     // predates snapshots has none, and the card pass resolves it from the
     // root-owned account; creating one here would install the handler's block.
     // A damaged snapshot is left alone for the operator.
-    let mut snapshot = match store.reviewed_application(token).await {
+    let snapshot = match store.reviewed_application(token).await {
         Ok(Some(snapshot)) => snapshot,
         Ok(None) => return Ok(()),
         Err(e) => {
@@ -4667,8 +4671,20 @@ async fn keep_record_join(store: &Store, token: &str, record: &Record) -> Result
             return Ok(());
         }
     };
-    strip_answers(&mut snapshot);
-    let bytes = serde_json::to_vec_pretty(&snapshot).map_err(|source| Transitions::Json {
+    keep_snapshot_join(store, token, &snapshot).await
+}
+
+/// Write a reviewed snapshot back with its answers gone and its payment join
+/// kept. The snapshot is root's own copy, so nothing here reads the handler's
+/// record.
+async fn keep_snapshot_join(
+    store: &Store,
+    token: &str,
+    snapshot: &Record,
+) -> Result<(), Transitions> {
+    let mut kept = snapshot.clone();
+    strip_answers(&mut kept);
+    let bytes = serde_json::to_vec_pretty(&kept).map_err(|source| Transitions::Json {
         context: "encode the reviewed application",
         source,
     })?;
@@ -4709,11 +4725,14 @@ async fn queued_tokens(store: &Store) -> Result<HashSet<String>, Transitions> {
 /// `accounts/<username>/application.json`, which an approval and a group's
 /// provisioning write (a group's copy is in every mailbox); an abandoned
 /// `applications/<token>.json` still in `received`; and a decided record whose
-/// mailbox copies are already gone, which no account reaches. The journal line
-/// is the token's own, `purge-<token>`, so a retry that has already cleared one
-/// copy does not journal a second line. `account.json` is untouched: the payment
-/// and the outside address stay with the account, and only an abandoned name is
-/// released. A declined record belongs to [`purge_declined`].
+/// mailbox copies are already gone, which no account reaches. A fourth is the
+/// reviewed snapshot whose application file went first: an interrupted pass
+/// leaves it in `reviewed/` with nothing to enumerate it, and
+/// [`purge_orphaned_reviews`] clears it from its own date and payment block. The
+/// journal line is the token's own, `purge-<token>`, so a retry that has already
+/// cleared one copy does not journal a second line. `account.json` is untouched:
+/// the payment and the outside address stay with the account, and only an
+/// abandoned name is released. A declined record belongs to [`purge_declined`].
 pub async fn purge_applications(
     cfg: &DrainConfig,
     store: &Store,
@@ -4806,15 +4825,16 @@ pub async fn purge_applications(
             )
             .await?;
         }
-        // The token record goes first: a crash after it leaves the account copy
-        // for the next pass, where the other order would leave the token record
-        // with no copy left to reach it. A file already gone reads as done, and
-        // the removal is not guarded by the journal, so a group's other copies
-        // are cleared on the pass that has already journalled this token.
+        // The review copy goes first, then the token record, then the account
+        // copy. Each step leaves the next pass a name to enumerate, so an
+        // interruption cannot strand answers in `reviewed/`. A file already
+        // gone reads as done, and the removal is not guarded by the journal,
+        // so a group's other copies are cleared on the pass that has already
+        // journalled this token.
+        store.remove("reviewed", &format!("{token}.json")).await?;
         store
             .remove("applications", &format!("{token}.json"))
             .await?;
-        store.remove("reviewed", &format!("{token}.json")).await?;
         store
             .remove(&format!("accounts/{mailbox}"), "application.json")
             .await?;
@@ -4953,10 +4973,115 @@ pub async fn purge_applications(
             )
             .await?;
         }
+        // As in [`purge_declined`], the review copy goes first so an
+        // interrupted pass still has the application file to enumerate.
+        store.remove("reviewed", &name).await?;
         store.remove("applications", &name).await?;
+    }
+    purge_orphaned_reviews(cfg, store, journal).await?;
+    Ok(())
+}
+
+/// Remove a reviewed snapshot no application file reaches: a pass interrupted
+/// between the two removals, or a record an earlier release of this sweep left
+/// behind. The snapshot is root's own copy, so its name is the only token
+/// accepted and the file must have root's ownership; its filing date and the
+/// payment block it carries decide it, as they do for the record it came from.
+/// Anything that does not fit is reported and left for the operator: a bulk
+/// removal of `reviewed/` would take a live payment join with it.
+async fn purge_orphaned_reviews(
+    cfg: &DrainConfig,
+    store: &Store,
+    journal: &Journal,
+) -> Result<(), Transitions> {
+    let today = OffsetDateTime::now_utc().date();
+    for name in store.list("reviewed").await? {
+        let Some(token) = name.strip_suffix(".json") else {
+            continue;
+        };
+        if !store::is_status_token(token) {
+            report_record(
+                cfg,
+                store,
+                journal,
+                "reviewed",
+                token,
+                &Transitions::Lifecycle(Error::ReviewNotStatusToken { name: name.clone() }),
+            )
+            .await;
+            continue;
+        }
+        // A snapshot whose application file is still there belongs to one of
+        // the sweeps above: that file is the name they enumerate. A damaged
+        // record is reported by its own sweep and left here too.
+        match store.application(token).await {
+            Ok(None) => {}
+            Ok(Some(_)) | Err(_) => continue,
+        }
+        let snapshot = match store.reviewed_application(token).await {
+            Ok(Some(snapshot)) => snapshot,
+            Ok(None) => continue,
+            Err(e) => {
+                report_record(
+                    cfg,
+                    store,
+                    journal,
+                    "reviewed",
+                    token,
+                    &Transitions::from(e),
+                )
+                .await;
+                continue;
+            }
+        };
+        if snapshot.status_token != token {
+            report_record(
+                cfg,
+                store,
+                journal,
+                "reviewed",
+                token,
+                &Transitions::Lifecycle(Error::ReviewNamesAnotherToken { name: name.clone() }),
+            )
+            .await;
+            continue;
+        }
+        if !root_written(store, &format!("reviewed/{name}")) {
+            report_record(
+                cfg,
+                store,
+                journal,
+                "reviewed",
+                token,
+                &Transitions::Lifecycle(Error::ReviewNotRootWritten { name: name.clone() }),
+            )
+            .await;
+            continue;
+        }
+        if !purge_due(&snapshot.filed_at, today) {
+            continue;
+        }
+        // A window still open means a payment can still resolve through this
+        // snapshot. Keep the join and take only the answers out, as the
+        // mailbox sweep does for an open copy.
+        if payment_window_open(snapshot.payment.as_ref(), today) {
+            keep_snapshot_join(store, token, &snapshot).await?;
+            continue;
+        }
         store.remove("reviewed", &name).await?;
     }
     Ok(())
+}
+
+/// Whether `rel` was written by root. `reviewed/` is root's directory, and a
+/// file there owned by anyone else is not evidence enough to remove; a test
+/// run as the store's own owner has no second identity to check.
+fn root_written(store: &Store, rel: &str) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    if unsafe { libc::geteuid() } != 0 {
+        return true;
+    }
+    std::fs::metadata(store.path(rel)).is_ok_and(|meta| meta.uid() == 0)
 }
 
 /// Remove every application draft nobody returned to. The capsule writes one
