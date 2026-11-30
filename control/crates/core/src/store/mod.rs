@@ -2248,6 +2248,21 @@ pub struct Rotation {
     /// RFC 3339, when the member asked, and the moment the key applies.
     pub requested_at: String,
     pub applies_at: String,
+    /// The intent that asked for this change, so a retry of that file can be
+    /// told from a different request for the same key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<String>,
+    /// The fingerprint the keyring file held when the change was authorized.
+    /// A retry reads the live file against this and the replacement, and leaves
+    /// anything else alone rather than guessing it is the old key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<String>,
+    /// A request signed by the key in use applies without the window. This is
+    /// written with the other fields before the live keyring file changes, so
+    /// a crash between that file and the account record leaves the retry its
+    /// evidence that the signature was checked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub authorized: bool,
 }
 
 /// One pinned client certificate, as a request described it.

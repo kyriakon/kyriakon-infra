@@ -92,6 +92,14 @@ pub enum Error {
     // ---- a key replacement ----
     /// The pending key's fingerprint is not the one the material reads as.
     FingerprintMismatch { pending: String, read: String },
+    /// A recorded signed rotation found a keyring file that is neither the key
+    /// it was replacing nor its replacement, so it left the file alone.
+    UnexpectedKeyringFile {
+        path: PathBuf,
+        previous: String,
+        pending: String,
+        read: Option<String>,
+    },
 
     // ---- files, scripts and the platform ----
     /// A keyring file could not be removed.
@@ -228,6 +236,25 @@ impl fmt::Display for Error {
                 f,
                 "the pending key's fingerprint is {pending} and the key reads as {read}"
             ),
+            Error::UnexpectedKeyringFile {
+                path,
+                previous,
+                pending,
+                read,
+            } => match read {
+                Some(read) => write!(
+                    f,
+                    "{} holds {read}, not the replaced key {previous} or the pending key \
+                     {pending}; left it alone",
+                    path.display()
+                ),
+                None => write!(
+                    f,
+                    "{} does not hold one readable key, so it is neither the replaced key \
+                     {previous} nor the pending key {pending}; left it alone",
+                    path.display()
+                ),
+            },
             Error::RemoveFile { path, source } => {
                 write!(f, "cannot remove {}: {source}", path.display())
             }
