@@ -134,7 +134,9 @@ classify() {
 	# Both deploys read the package table, and either side's rows can change.
 	openbsd/packages.tsv) needs_mail=yes; needs_control=yes ;;
 	openbsd/etc/onboard/*) needs_control=yes ;;
-	openbsd/etc/rc.d/kyriakon_control) needs_control=yes ;;
+	openbsd/etc/rc.d/kyriakon_control | openbsd/etc/rc.d/kyriakon_control_static)
+		needs_control=yes
+		;;
 	openbsd/etc/rc.d/kyriakon_onboard_sshd) manual_sshd_onboard=yes ;;
 	openbsd/etc/httpd.conf | openbsd/etc/gmid.conf | openbsd/etc/acme-client.conf | \
 		openbsd/etc/smtpd.conf | openbsd/etc/unbound.conf | openbsd/etc/newsyslog.conf | \
@@ -571,6 +573,33 @@ self_test() {
 	git -C "$repo" commit -qm four
 	plan "$repo" "$third"
 	check 'markdown outside docs/ plans nothing' "$(plan_order)" ''
+
+	# The static responder's rc.d unit is installed by deploy-control.sh beside
+	# the handler's, so its own diff must plan that deploy: without an arm the
+	# plan stopped at "no deploy rule for:" and the marker did not move.
+	mkdir -p "$repo/openbsd/etc/rc.d"
+	printf '#!/bin/ksh\n' >"$repo/openbsd/etc/rc.d/kyriakon_control_static"
+	git -C "$repo" add -A
+	git -C "$repo" commit -qm static-unit
+	static_base=$(git -C "$repo" rev-parse HEAD~1)
+	plan "$repo" "$static_base"
+	check 'the static unit plans deploy-control' "$(plan_order)" 'deploy-control.sh'
+	check 'and the static-unit range records' \
+		"$(if gate; then printf yes; else printf no; fi)" yes
+
+	# A range refused for an unknown path is refused before any record: the
+	# marker keeps the commit it held.
+	write_marker "$self_test_work/refused-marker" cafebabe
+	printf 'x\n' >"$repo/openbsd/etc/rc.d/mystery.conf"
+	git -C "$repo" add -A
+	git -C "$repo" commit -qm static-and-unknown
+	got=0
+	( plan "$repo" "$static_base" ) >/dev/null 2>&1 || got=$?
+	check 'a range with an unknown path is refused' "$got" 1
+	check 'and the marker is not advanced' \
+		"$(marker_base "$self_test_work/refused-marker")" cafebabe
+	git -C "$repo" rm -q openbsd/etc/rc.d/mystery.conf
+	git -C "$repo" commit -qm drop-mystery
 
 	reset_plan
 	classify 'docs/terms.md'
