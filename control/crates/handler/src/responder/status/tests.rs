@@ -1,7 +1,7 @@
 //! Tests for the status module.
 
 use super::super::UNKNOWN_TOKEN;
-use super::{payment_for, status_page};
+use super::status_page;
 use crate::responder::test_support::*;
 use kyriakon_control_core::account::LAPSE_NOTE;
 use kyriakon_control_core::store::Record;
@@ -151,12 +151,12 @@ fn a_held_application_keeps_its_status_link_past_the_decision_window() {
     assert_eq!(after.notice, UNKNOWN_TOKEN);
 }
 
-/// The card pages show the same keyed Payment Link the approval email carried,
-/// rather than promising one in a later message. The status page and both
-/// account pages share this PaymentView, so one check covers the three.
+/// The status page shows the same keyed Payment Link the approval email carried,
+/// on both front ends: a link a browser can follow and a gemtext link a client
+/// can follow, not a bare URL in prose. The financial reference is not in it.
 #[tokio::test]
 async fn the_card_pages_carry_the_keyed_payment_link() {
-    let (app, _dir) = handler("card-link").await;
+    let (app, dir) = handler("card-link").await;
     let record: Record = serde_json::from_str(
         r#"{"username":"secretary","status_token":"abcdefghjkmnpqrstvwxyz0123",
             "filed_at":"2026-10-01T09:00:00Z","front_end":"web","stage":"decided",
@@ -169,20 +169,44 @@ async fn the_card_pages_carry_the_keyed_payment_link() {
                                  "state":"open","extensions":0}}}"#,
     )
     .unwrap();
-    let view = payment_for(&app, Some(&record)).expect("a paid approval has a block");
-    let text = view.instructions.join("\n");
+    stage_application(&dir, &record);
+
+    let (code, html) = ask(&app, &httpd_get(&format!("status/{TOKEN}"), "")).await;
+    assert_eq!(code, 200);
+    let (_, gemtext) = ask(&app, &gmid_get(&format!("status/{TOKEN}"), "")).await;
+    let link = "https://buy.stripe.com/test_example?client_reference_id=abcdefghjkmnpqrstvwxyz0123";
     assert!(
-        text.contains("client_reference_id=abcdefghjkmnpqrstvwxyz0123"),
-        "the link is keyed to the application's identifier: {text}"
+        html.contains(&format!("<a href=\"{link}\">")),
+        "the web page carries a usable card link: {html}"
     );
     assert!(
-        !text.contains("KYR-"),
-        "the payment token reached the link: {text}"
+        gemtext.contains(&format!("=> {link} Pay by card")),
+        "the capsule carries a usable card link: {gemtext}"
     );
-    assert!(
-        !text.contains("subscription_data"),
-        "only the supported Payment Link parameters are used: {text}"
-    );
+    for body in [&html, &gemtext] {
+        assert!(
+            body.contains("The money must arrive before 2099-10-16"),
+            "the page states the deadline: {body}"
+        );
+        assert!(
+            !body.contains("subscription_data"),
+            "only the supported Payment Link parameters are used: {body}"
+        );
+    }
+    // The financial reference is shown as a code but never travels in a link.
+    for attribute in html.split("href=\"").skip(1) {
+        let target = attribute.split('"').next().unwrap_or("");
+        assert!(
+            !target.contains("KYR-"),
+            "the payment token reached a link: {html}"
+        );
+    }
+    for line in gemtext.lines().filter(|line| line.starts_with("=> ")) {
+        assert!(
+            !line.contains("KYR-"),
+            "the payment token reached a link: {gemtext}"
+        );
+    }
 }
 
 /// A body's status page shows the group Payment Link, keyed to the group's
@@ -190,7 +214,7 @@ async fn the_card_pages_carry_the_keyed_payment_link() {
 /// its own price, so the account link would bill the wrong amount.
 #[tokio::test]
 async fn a_group_status_page_carries_the_group_payment_link() {
-    let (app, _dir) = handler("group-card-link").await;
+    let (app, dir) = handler("group-card-link").await;
     let record: Record = serde_json::from_str(
         r#"{"username":"warden","status_token":"abcdefghjkmnpqrstvwxyz0123",
             "filed_at":"2026-10-01T09:00:00Z","front_end":"web","stage":"decided",
@@ -204,16 +228,57 @@ async fn a_group_status_page_carries_the_group_payment_link() {
                                  "state":"open","extensions":0}}}"#,
     )
     .unwrap();
-    let view = payment_for(&app, Some(&record)).expect("a paid group approval has a block");
-    let text = view.instructions.join("\n");
-    assert!(
-        text.contains(
-            "https://buy.stripe.com/test_group_example?client_reference_id=abcdefghjkmnpqrstvwxyz0123"
-        ),
-        "the page carried the group link: {text}"
+    stage_application(&dir, &record);
+
+    let (code, html) = ask(&app, &httpd_get(&format!("status/{TOKEN}"), "")).await;
+    assert_eq!(code, 200);
+    let (_, gemtext) = ask(&app, &gmid_get(&format!("status/{TOKEN}"), "")).await;
+    for body in [&html, &gemtext] {
+        assert!(
+            body.contains(
+                "https://buy.stripe.com/test_group_example?client_reference_id=abcdefghjkmnpqrstvwxyz0123"
+            ),
+            "the page carried the group link: {body}"
+        );
+        assert!(
+            !body.contains("https://buy.stripe.com/test_example?client_reference_id="),
+            "the page carried the account link: {body}"
+        );
+    }
+}
+
+/// A prepaid rail's instructions and the deadline belong on the status page
+/// too: an approved applicant who owes money must learn where to send it.
+#[tokio::test]
+async fn a_cash_application_shows_the_instructions_and_deadline_on_both_front_ends() {
+    let (app, dir) = handler("status-cash").await;
+    let mut record = decided("approved: an account was made", None, None);
+    record.rail = "cash".into();
+    record.no_charge = false;
+    record.payment = Some(
+        serde_json::from_value(serde_json::json!({
+            "token_ref": "KYR-4F2M-9QH7-XT3B",
+            "window": {"opened_at": "2026-10-02T09:00:00Z",
+                       "closes_at": "2099-10-16T09:00:00Z",
+                       "state": "open", "extensions": 0}
+        }))
+        .expect("a payment block the record could hold"),
     );
-    assert!(
-        !text.contains("https://buy.stripe.com/test_example?client_reference_id="),
-        "the page carried the account link: {text}"
-    );
+    stage_application(&dir, &record);
+
+    let (code, html) = ask(&app, &httpd_get(&format!("status/{TOKEN}"), "")).await;
+    assert_eq!(code, 200);
+    let (_, gemtext) = ask(&app, &gmid_get(&format!("status/{TOKEN}"), "")).await;
+    for body in [&html, &gemtext] {
+        assert!(body.contains("Post the money to:"), "{body}");
+        assert!(body.contains("1 Example Street, Example"), "{body}");
+        assert!(
+            body.contains("Write the reference on the envelope"),
+            "{body}"
+        );
+        assert!(
+            body.contains("The money must arrive before 2099-10-16"),
+            "the page states the deadline: {body}"
+        );
+    }
 }
