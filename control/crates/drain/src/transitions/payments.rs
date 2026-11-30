@@ -649,7 +649,7 @@ fn party_address(party: &CreditParty) -> String {
 /// Write the changed block into the record the page reads. An account's copy is
 /// its retained application; a group's is the filed application the handler
 /// renders, found through the site owner.
-async fn sync_payment_copy(
+pub(super) async fn sync_payment_copy(
     store: &Store,
     target: &PaymentTarget<'_>,
     owner: &str,

@@ -6,7 +6,7 @@
 use super::boxrun::{run_script, script_error, spawn_script};
 use super::groups::group_record;
 use super::lifecycle::{dns_contact, report_record};
-use super::payments::{restore_group_mailboxes, token_join};
+use super::payments::{restore_group_mailboxes, sync_payment_copy, token_join};
 use super::report_failure;
 use super::Error as Transitions;
 use kyriakon_control_core::account::sign;
@@ -549,6 +549,21 @@ impl BillingTarget {
         }
     }
 
+    /// Write the changed block into the record the status page reads. An
+    /// account's copy is its retained application; a group's is the filed
+    /// application its site owner's token names.
+    async fn sync_copy(&mut self, store: &Store) -> Result<(), Transitions> {
+        let owner = match self {
+            BillingTarget::Account(a) => a.username.clone(),
+            BillingTarget::Group(g) => g.site_owner.clone(),
+        };
+        let target = match self {
+            BillingTarget::Account(a) => PaymentTarget::account(a),
+            BillingTarget::Group(g) => PaymentTarget::group(g),
+        };
+        sync_payment_copy(store, &target, &owner, target.is_group()).await
+    }
+
     /// The address a notice about this payment goes to: the member's outside
     /// address, or the mailbox the platform made. A group's notice goes to the
     /// address its application gave, which for a body is on the body's own
@@ -1042,6 +1057,7 @@ async fn invoice_paid(
         )
         .await?;
         billing.save(store, false).await?;
+        billing.sync_copy(store).await?;
         return Ok(Settled::Applied);
     }
     let received = util::filed_at();
@@ -1054,11 +1070,7 @@ async fn invoice_paid(
     billing.stripe_mut().failed_attempts = 0;
     billing.stripe_mut().next_payment_attempt = None;
     billing.save(store, true).await?;
-    if let BillingTarget::Account(account) = &billing {
-        if let Some(payment) = &account.payment {
-            store.write_payment_copy(&account.username, payment).await?;
-        }
-    }
+    billing.sync_copy(store).await?;
     append_invoice_ledger(
         store,
         billing.token(),
