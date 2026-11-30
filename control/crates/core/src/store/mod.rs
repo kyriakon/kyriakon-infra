@@ -27,6 +27,7 @@ pub mod journal;
 pub use error::{Action, Error};
 
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::os::unix::fs::{fchown, PermissionsExt};
 use std::os::unix::io::AsRawFd;
 use std::path::PathBuf;
@@ -550,7 +551,7 @@ impl Store {
     ) -> Result<T, E>
     where
         E: From<Error>,
-        F: std::future::Future<Output = Result<(T, bool), E>>,
+        F: Future<Output = Result<(T, bool), E>>,
     {
         let _lock = self.lock("drafts/.lock").await.map_err(E::from)?;
         let current = draft::load(self, token).await.map_err(E::from)?;
@@ -565,6 +566,10 @@ impl Store {
     /// and remove it only when the closure succeeds. Two concurrent last-page
     /// submissions both reach here; the first files and removes, and the second
     /// finds no draft, so one application is filed.
+    ///
+    /// The filing's id is drawn and saved on the draft before the closure writes
+    /// anything. The draft outlives both record writes on a crash, so a replay
+    /// resumes the same identity rather than enqueuing a second review.
     pub async fn complete_draft<T, E, F>(
         &self,
         token: &str,
@@ -572,15 +577,21 @@ impl Store {
     ) -> Result<Option<T>, E>
     where
         E: From<Error>,
-        F: std::future::Future<Output = Result<T, E>>,
+        F: Future<Output = Result<T, E>>,
     {
         if !is_status_token(token) {
             return Ok(None);
         }
         let _lock = self.lock("drafts/.lock").await.map_err(E::from)?;
-        let Some(current) = draft::load(self, token).await.map_err(E::from)? else {
+        let Some(mut current) = draft::load(self, token).await.map_err(E::from)? else {
             return Ok(None);
         };
+        if current.filing_id.is_none() {
+            current.filing_id = Some(ulid::Ulid::new().to_string());
+            draft::save_locked(self, &mut current)
+                .await
+                .map_err(E::from)?;
+        }
         let out = f(current).await?;
         draft::remove_locked(self, token).await.map_err(E::from)?;
         Ok(Some(out))
@@ -818,18 +829,33 @@ impl Store {
 
     /// File an application: the record the status page renders, then the intent
     /// the drain applies. The application goes first, so the drain never sees an
-    /// intent whose application is not on disk; a failed intent removes the
-    /// half-filed application so a retry starts clean.
+    /// intent whose application is not on disk. This draws a fresh identity for
+    /// a first filing; a caller that can replay uses [`Store::file_application_as`].
     pub async fn file_application(&self, record: &Record) -> Result<(), Error> {
         let id = ulid::Ulid::new().to_string();
+        self.file_application_as(record, &id).await
+    }
+
+    /// File an application under the draft's filing identity `id`.
+    ///
+    /// The two writes are separate crash boundaries. An application already on
+    /// disk is never replaced: the drain may have decided it between attempts.
+    /// [`Store::finish_filing`] then recognises a committed filing, or writes
+    /// the one missing intent under the same id. A failed intent write removes
+    /// only an application this call created, so a replay cannot roll back the
+    /// record it was recovering.
+    pub async fn file_application_as(&self, record: &Record, id: &str) -> Result<(), Error> {
         let token = record.status_token.as_str();
         check_name(token)?;
+        if let Some(existing) = self.application(token).await? {
+            return self.finish_filing(&existing, id).await;
+        }
         let bytes = serde_json::to_vec_pretty(record).map_err(|source| Error::Encode {
             what: "the application",
             source,
         })?;
         let intent =
-            serde_json::to_vec_pretty(&record.intent(&id)).map_err(|source| Error::Encode {
+            serde_json::to_vec_pretty(&record.intent(id)).map_err(|source| Error::Encode {
                 what: "the intent",
                 source,
             })?;
@@ -846,6 +872,53 @@ impl Store {
             return Err(e);
         }
         Ok(())
+    }
+
+    /// Finish the one filing identity a draft carries. An intent under this id
+    /// is the commit; a decision on the record proves a consumed intent was
+    /// committed, because the drain consumes only what it settled. Both leave
+    /// the application alone so an intervening decision survives. Anything else
+    /// is an application written before its intent, and the intent is built from
+    /// the record already on disk so the replay cannot change what it filed.
+    async fn finish_filing(&self, existing: &Record, id: &str) -> Result<(), Error> {
+        if self.intent_text(&format!("{id}.json")).await?.is_some()
+            || self.filing_intent_exists(&existing.status_token).await?
+        {
+            return Ok(());
+        }
+        if existing.decided_at.is_some() || existing.stage != "received" {
+            return Ok(());
+        }
+        let intent =
+            serde_json::to_vec_pretty(&existing.intent(id)).map_err(|source| Error::Encode {
+                what: "the intent",
+                source,
+            })?;
+        // This record predates the replay, so a failure here leaves it for the
+        // next attempt rather than removing a filing that is already durable.
+        self.write_intent_record(&format!("{id}.json"), &intent)
+            .await
+    }
+
+    /// Whether an intent already names this application. The status token is
+    /// the filing's durable identity: both records carry it, so an intent filed
+    /// under an id the draft no longer remembers is still recognised as filed.
+    async fn filing_intent_exists(&self, token: &str) -> Result<bool, Error> {
+        for name in self.list("intents").await? {
+            if !name.ends_with(".json") {
+                continue;
+            }
+            let Some(text) = self.intent_text(&name).await? else {
+                continue;
+            };
+            let Ok(intent) = serde_json::from_str::<serde_json::Value>(&text) else {
+                continue;
+            };
+            if intent["application"]["status_token"].as_str() == Some(token) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Append one journal line under the journal's own lock. The encoder lives
@@ -4163,6 +4236,45 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(second, None, "a replayed last page filed twice");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A closure that fails after the identity was assigned leaves the draft
+    /// carrying it, so the next completion resumes the same filing rather than
+    /// drawing a second one.
+    #[tokio::test]
+    async fn a_crashed_completion_replays_the_same_filing_identity() {
+        let dir = std::env::temp_dir().join(format!(
+            "control-complete-draft-identity-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::new(dir.to_str().unwrap());
+        let token = status_token().await.unwrap();
+        let mut draft = draft::Draft::new(token.clone());
+        draft::save(&store, &mut draft).await.unwrap();
+
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let seen_in = seen.clone();
+        let interrupted = store
+            .complete_draft::<(), Error, _>(&token, move |draft| async move {
+                *seen_in.lock().unwrap() = draft.filing_id.clone();
+                Err(Error::BadRecordName {
+                    name: "the interrupted filing".into(),
+                })
+            })
+            .await;
+        assert!(interrupted.is_err(), "the closure was meant to fail");
+        let first = seen.lock().unwrap().clone().expect("an assigned identity");
+
+        let replayed = store
+            .complete_draft::<String, Error, _>(&token, |draft| async move {
+                Ok(draft.filing_id.expect("the saved identity"))
+            })
+            .await
+            .unwrap()
+            .expect("the draft was still there");
+        assert_eq!(replayed, first, "the replay drew another identity");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

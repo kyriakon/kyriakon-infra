@@ -35,6 +35,12 @@ pub struct Draft {
     /// request, so a release that reorders the questions cannot move the page
     /// under a stored index.
     pub cursor: usize,
+    /// The intent id the last-page filing drew before it wrote anything. It
+    /// stays on the draft until the draft is removed, so a crash after the
+    /// application or the intent write replays the same identity rather than
+    /// enqueuing a second review.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filing_id: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -49,6 +55,7 @@ impl Draft {
             answers: BTreeMap::new(),
             mail_keys: Vec::new(),
             cursor: 0,
+            filing_id: None,
             created_at: now.clone(),
             updated_at: now,
         }
