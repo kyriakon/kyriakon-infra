@@ -37,6 +37,9 @@ The generator:
 cargo run --release --bin keygen -- ed25519 /tmp/keygen-out
 ```
 
+The generator refuses a directory that already holds `secret.asc` or
+`public.asc`, and writes both halves or neither.
+
 The page:
 
 ```sh
