@@ -5,7 +5,7 @@
 // that expires in the future.
 //
 // Provenance, 2026-10-27, GnuPG 2.5.24:
-//   generated-clean.asc          cargo run -- ed25519 <dir>, public half only
+//   generated-clean.asc          cargo run -- fixture ed25519 <dir>, public half only
 //   gpg-aead.asc                 gpg --quick-gen-key 'AEAD Fixture <aead@example.invalid>' default default never
 //   gpg-no-encryption-subkey.asc gpg --quick-gen-key 'No Encryption Subkey Fixture <noenc@example.invalid>' ed25519 sign never
 //                                then setpref without AEAD, so the fixture isolates one condition
