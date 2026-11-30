@@ -56,6 +56,13 @@ restic restore latest --target / --no-lock
 pwd_mkdb -p /etc/master.passwd
 printf 'password databases rebuilt from the restored /etc/master.passwd\n'
 
+# The backup leaves the ACME pairs out (#1151), so a restored box has the
+# generated blocks and the queue but no pair for a name whose request had
+# closed. Refiling those here is what lets the ordinary queue lane make the box
+# serve the right certificate again. The capsule pair is in the backup and is
+# not touched by this.
+ksh "$script_dir/acme-queue.sh" --reconcile
+
 printf '\nrestore complete — now the manual full-dress steps:\n'
 cat <<'EOF'
 1. start daemons:  rcctl start smtpd dovecot httpd gmid

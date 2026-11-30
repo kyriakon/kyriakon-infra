@@ -846,6 +846,23 @@ The restore template's installer fetches its response file over HTTPS from the l
 
    `pf-apply.sh` appends the firewall fragments and is the human step. It also comments out the stock `set skip on lo`, which the signup hop rule needs, and `--check` shows both changes. It prints the diff first, checks the candidate with `pfctl -n` before touching the live file, keeps a timestamped copy of the file it replaces, and loads nothing that `pfctl` rejects.
 
+5. Requeue the certificates the snapshot deliberately leaves out. The ACME
+   certificate pairs are not in the backup, because acme-client regenerates a
+   missing key; the generated blocks and the request queue are. A name whose
+   request closed before the backup therefore comes back with a block and
+   neither a pair nor a request, and the renewal lane skips it because it has no
+   certificate. After the deploys above, run:
+
+		doas /root/bin/acme-queue.sh --reconcile
+
+   It reads the blocks in `/etc/acme-client.d` and the restored control store,
+   files a request only for a name whose site is still published and whose pair
+   is incomplete, and leaves a pending request where it is with its age intact.
+   A second run prints nothing, which is the check that it is idempotent.
+   `doas /root/bin/acme-queue.sh --status` shows the queue, and the ordinary
+   fifteen-minute `--run` pass issues the names under the same burst and refill
+   limits. The capsule pair is in the backup and is never touched.
+
 The offline copy of the repository does not exist yet (#109 and #116). Until it does, the repository password is the only thing standing between a lost storage box and a lost archive, and the storage box sits with the same provider as the box itself. Keep the offline copy of the password where the private half says.
 
 Do not restore over a live box's `/home` while the daemons are running, and do not give a test box write access to the repository. The weekly test holds a read-only sub-account for exactly that reason.
