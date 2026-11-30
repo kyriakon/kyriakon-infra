@@ -1176,6 +1176,16 @@ async fn approve_group(
             sign::password_link(&cfg.base_url, key, &link.token, mailbox, &link.until)?,
         ));
     }
+    // The applicant's existing status capability carries the site owner's link
+    // and no other mailbox's: with no address outside the platform the approval
+    // mail lands in that mailbox, and its password cannot be read before it is
+    // set. The account record stays the authority for the token, and a link it
+    // has replaced is refused there and by the spent marker, so this copy cannot
+    // revive one. `site_owner` names one of `mailboxes`.
+    let owner_link = password_links
+        .iter()
+        .find(|(mailbox, _)| mailbox == &site_owner)
+        .map(|(_, link)| link.clone());
     let subject = decision_subject("approved", &domain);
     let body = group_approval_body(
         cfg,
@@ -1203,7 +1213,7 @@ async fn approve_group(
         &record.status_token,
         "approved: a group was made",
         &now,
-        None,
+        owner_link,
     )
     .await?;
     Ok(Settlement::line(
