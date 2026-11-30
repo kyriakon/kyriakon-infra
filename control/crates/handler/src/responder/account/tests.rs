@@ -516,6 +516,39 @@ async fn the_closing_page_files_one_cancel_close_intent() {
     assert_eq!(filed(&dir), 1, "a refusal filed a second intent");
 }
 
+/// A closure a refund paid out keeps its date and export instructions, but the
+/// page offers no cancel control: the handler refuses one (#871), so a form
+/// would only fail.
+#[tokio::test]
+async fn a_refunded_closure_offers_no_cancel_form() {
+    let (app, dir) = handler("refunded-closure-cancel").await;
+    file_account(&dir);
+    amend_account(&dir, "alice", |account| {
+        account["state"] = serde_json::json!("closing");
+        account["closing_until"] =
+            serde_json::json!(kyriakon_control_core::util::date_after_days(7));
+        account["closing_refunded"] = serde_json::json!(true);
+    });
+    let cookie = signed_in(&app, "alice").await;
+
+    let (code, page) = ask(&app, &httpd_get_session("account", "", &cookie)).await;
+    assert_eq!(code, 200, "{page}");
+    assert!(page.contains("This account is closing."), "{page}");
+    assert!(page.contains("Take my data out"), "{page}");
+    assert!(!page.contains("/account/cancel-close"), "{page}");
+    assert!(!page.contains("Cancel the closure"), "{page}");
+
+    // The backend refusal is unchanged: a POST anyway files nothing.
+    let (code, body) = ask(
+        &app,
+        &httpd_post_with("/account/cancel-close", "", Some(&cookie)),
+    )
+    .await;
+    assert_eq!(code, 403, "{body}");
+    assert!(body.contains("paid out by a refund"), "{body}");
+    assert_eq!(filed(&dir), 0, "a refunded cancellation filed an intent");
+}
+
 /// No key admits anyone, and neither does a header the front-end did not
 /// authenticate: a request naming a member in `REMOTE_USER` with no session gets
 /// the login page.
