@@ -198,12 +198,15 @@ async fn one(cfg: &DrainConfig, store: &Store, raw: &str) -> Result<(), Transiti
     if peek.answers.contains_key("address_outside") {
         if let Ok(keys) = assign(&blocks, &peek) {
             let selected: Vec<usize> = keys.iter().map(|(_, index)| *index).collect();
-            let mut inspected_blocks: Vec<keycheck::Inspected> = Vec::with_capacity(selected.len());
-            for index in &selected {
-                inspected_blocks.push(keycheck::inspect_one_async(&blocks[*index].1).await);
-            }
+            // One budget for the whole mailed submission: ten keys must not
+            // hold the pass for ten helper deadlines.
+            let inspected_blocks = keycheck::inspect_blocks_within(
+                selected.iter().map(|index| blocks[*index].1.as_str()),
+                keycheck::INSPECTION_BUDGET,
+            )
+            .await;
             keycheck::report_helper_errors(&inspected_blocks);
-            for (index, block) in selected.into_iter().zip(inspected_blocks.drain(..)) {
+            for (index, block) in selected.into_iter().zip(inspected_blocks) {
                 if let Some(slot) = inspected.get_mut(index) {
                     *slot = Some(block);
                 }
