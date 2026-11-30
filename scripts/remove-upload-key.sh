@@ -104,8 +104,9 @@ self_test() {
 	home_root="$tree/home"
 	keys_root="$tree/etc/ssh/authorized_keys"
 
-	# The fixture is a member with one key, and the predicates answer for it so no
-	# real account is touched.
+	# The fixture is a lapsed member with one key: the members group is gone
+	# because lapse-user.sh removed it, and the key removal is still hers to run
+	# (#1062). No real account is touched.
 	HOME_ROOT="$home_root"
 	ONBOARD_STORE="$tree/store"
 	mkdir -p "$home_root/alice/Maildir" "$home_root/alice/.ssh" "$keys_root" \
@@ -114,7 +115,7 @@ self_test() {
 	id() {
 		case "$1:$2" in
 		-u:alice) printf '1001\n' ;;
-		-Gn:alice) printf 'alice members\n' ;;
+		-Gn:alice) printf 'alice\n' ;;
 		*) return 1 ;;
 		esac
 	}

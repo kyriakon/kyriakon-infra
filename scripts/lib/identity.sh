@@ -32,6 +32,11 @@ valid_domain() {
 #
 # The charset check is the caller's first guard; this is the one that tells a
 # member from the operator's account or root, which also passes the charset.
+#
+# The members group is not part of this: it is current SSH access, which
+# lapse-user.sh takes away with `usermod -S ''`. A lapsed account is still the
+# same member, so a restore, a later deletion and a key removal must recognise
+# it. A lane that grants access adds the group itself and needs no test of it.
 require_member() {
 	typeset member_user="$1" member_home member_uid
 	member_home="${HOME_ROOT:-/home}/$member_user"
@@ -41,13 +46,6 @@ require_member() {
 	member_uid=$(id -u "$member_user" 2>/dev/null) || return 1
 	case "$member_uid" in '' | *[!0-9]*) return 1 ;; esac
 	[ "$member_uid" -gt 0 ] || return 1
-	# The members group is what sshd's Match blocks key on, so an account
-	# outside it is not a member however its name is spelled.
-	member_phase=group
-	case " $(id -Gn "$member_user" 2>/dev/null) " in
-	*" members "*) ;;
-	*) return 1 ;;
-	esac
 	member_phase=reserved
 	member_reserved="${RESERVED_USERNAMES:-${ONBOARD_STORE:-/var/db/onboard}/reserved-usernames.txt}"
 	if [ -r "$member_reserved" ] &&
