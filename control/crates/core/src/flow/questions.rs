@@ -293,11 +293,12 @@ pub fn is_monastic(orders: Option<&str>) -> bool {
 
 pub const BODY_MAILBOX_LIMIT: usize = 10;
 
-/// The body's account names, one per mailbox, in the order the answers gave.
-/// The form, the capsule and the mail route all pair a key with one of these
-/// names, so the parsing lives here rather than in three places. A name given
-/// twice is an error: two key records under one mailbox cannot agree on which
-/// fingerprint the account holds.
+/// The body's account names, one per owning mailbox, in the order the answers
+/// gave. The form, the capsule and the mail route all pair a key with one of
+/// these names, so the parsing lives here rather than in three places. An alias
+/// shares its target's mailbox and is not named here. A name given twice is an
+/// error: two key records under one mailbox cannot agree on which fingerprint
+/// the account holds.
 pub fn account_names(answers: &BTreeMap<String, String>) -> Result<Vec<String>, Error> {
     let mut names = Vec::new();
     let mut seen = HashSet::new();

@@ -45,8 +45,9 @@ pub use self::error::Error;
 
 /// The address table the community block answered, paired with the account
 /// names. An `own` line names a mailbox; an `alias` line points at one already
-/// named, and the address shares that mailbox. The name on an alias line is not
-/// used: the mailbox is the one its `own` target names.
+/// named, and the address shares that mailbox. Only an `own` line asks for a
+/// name: the name given to an alias in a record filed before this asked for one
+/// per row was never used, so that record still reads with one name per row.
 pub(super) fn group_addresses(
     record: &Record,
 ) -> Result<(Vec<GroupAddress>, Vec<String>), Transitions> {
@@ -58,15 +59,16 @@ pub(super) fn group_addresses(
     if let Some(source) = validate::address_lines(text) {
         return Err(Transitions::Groups(Error::AddressTable { source }));
     }
-    let lines: Vec<&str> = text
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .collect();
+    let rows = validate::address_rows(text);
     let names = questions::account_names(&record.answers)?;
-    if names.len() != lines.len() {
+    let owns = rows.iter().filter(|row| row.alias.is_none()).count();
+    // A record filed before the account names were asked only for owning rows
+    // named every row, alias included. That extra name was never used to route
+    // or provision anything, so read it the way it was filed.
+    let per_row = names.len() == rows.len() && rows.len() != owns;
+    if names.len() != owns && !per_row {
         return Err(Transitions::Groups(Error::AddressNameCount {
-            addresses: lines.len(),
+            mailboxes: owns,
             names: names.len(),
         }));
     }
@@ -74,58 +76,48 @@ pub(super) fn group_addresses(
     let mut own: BTreeMap<&str, &str> = BTreeMap::new();
     let mut seen = HashSet::new();
     let mut mailboxes: Vec<String> = Vec::new();
-    for (line, name) in lines.iter().zip(&names) {
-        let (local, rest) = line.split_once(':').ok_or_else(|| {
-            Transitions::Groups(Error::AddressLine {
-                line: line.to_string(),
-            })
-        })?;
-        let local = local.trim();
-        if !seen.insert(local) {
+    let mut next_own = 0;
+    for (index, row) in rows.iter().enumerate() {
+        if !seen.insert(row.local) {
             return Err(Transitions::Groups(Error::AddressTwice {
-                address: local.to_string(),
+                address: row.local.to_string(),
             }));
         }
-        if rest.trim() == "own" {
-            if mailboxes.iter().any(|m| m == name) {
-                return Err(Transitions::Groups(Error::MailboxNamedByTwo {
-                    mailbox: name.clone(),
-                }));
-            }
-            own.insert(local, name);
-            mailboxes.push(name.clone());
+        if row.alias.is_some() {
+            continue;
         }
+        let name = if per_row {
+            &names[index]
+        } else {
+            let name = &names[next_own];
+            next_own += 1;
+            name
+        };
+        if mailboxes.iter().any(|m| m == name) {
+            return Err(Transitions::Groups(Error::MailboxNamedByTwo {
+                mailbox: name.clone(),
+            }));
+        }
+        own.insert(row.local, name.as_str());
+        mailboxes.push(name.clone());
     }
 
     let mut addresses = Vec::new();
-    for (line, name) in lines.iter().zip(&names) {
-        let (local, rest) = line.split_once(':').ok_or_else(|| {
-            Transitions::Groups(Error::AddressLine {
-                line: line.to_string(),
-            })
-        })?;
-        let local = local.trim();
-        if rest.trim() != "own" {
-            let target = validate::alias_target(rest).ok_or_else(|| {
-                Transitions::Groups(Error::AddressLine {
-                    line: line.to_string(),
-                })
-            })?;
-            let shared = own.get(target).ok_or_else(|| {
+    for row in &rows {
+        let mailbox = match row.alias {
+            None => own
+                .get(row.local)
+                .expect("an owning row collected its name above"),
+            Some(target) => own.get(target).ok_or_else(|| {
                 Transitions::Groups(Error::AliasTargetMissing {
-                    address: local.to_string(),
+                    address: row.local.to_string(),
                     target: target.to_string(),
                 })
-            })?;
-            addresses.push(GroupAddress {
-                address: local.to_string(),
-                mailbox: (*shared).to_string(),
-            });
-            continue;
-        }
+            })?,
+        };
         addresses.push(GroupAddress {
-            address: local.to_string(),
-            mailbox: name.clone(),
+            address: row.local.to_string(),
+            mailbox: (*mailbox).to_string(),
         });
     }
     Ok((addresses, mailboxes))

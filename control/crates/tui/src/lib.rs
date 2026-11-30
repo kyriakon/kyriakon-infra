@@ -2287,7 +2287,8 @@ mod tests {
             "example.invalid",
             "yes",
             "secretary: own",
-            "hall: alias secretary",
+            "office: alias secretary",
+            "hall: own",
             ".",
             "secretary",
             "hall",
@@ -2337,7 +2338,7 @@ mod tests {
         let form = &files.forms[0];
         assert_eq!(
             form.get("body_addresses").unwrap(),
-            "secretary: own\nhall: alias secretary"
+            "secretary: own\noffice: alias secretary\nhall: own"
         );
         assert_eq!(form.get("body_account_names").unwrap(), "secretary\nhall");
         assert_eq!(
@@ -2346,10 +2347,11 @@ mod tests {
                 .matches("BEGIN PGP")
                 .count(),
             2,
-            "one key page per mailbox"
+            "one key page per mailbox, none for the alias"
         );
         assert!(seen.contains("secretary@example.invalid"), "{seen}");
         assert!(seen.contains("hall@example.invalid"), "{seen}");
+        assert!(!seen.contains("office@example.invalid"), "{seen}");
     }
 
     /// The value stored is the trimmed value, so a stray space cannot change the

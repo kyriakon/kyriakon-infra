@@ -170,26 +170,27 @@ fn key_blocks_splits_one_per_mailbox() {
 }
 
 #[test]
-fn the_body_addresses_are_counted_against_its_account_names() {
+fn the_body_mailboxes_are_counted_against_its_account_names() {
     let mut errors = Vec::new();
     let mut form = BTreeMap::new();
     form.insert(
         "body_addresses".into(),
         "secretary: own\nhall: alias secretary".into(),
     );
+    // The alias shares secretary's mailbox, so it asks for no name of its own.
     form.insert("body_account_names".into(), "secretary".into());
     body_cross_checks(&form, &mut errors);
-    assert!(
-        errors
-            .iter()
-            .any(|e| e.contains("2 addresses and 1 account names")),
-        "{errors:?}"
-    );
+    assert!(errors.is_empty(), "{errors:?}");
 
     errors.clear();
     form.insert("body_account_names".into(), "secretary\nhall".into());
     body_cross_checks(&form, &mut errors);
-    assert!(errors.is_empty(), "{errors:?}");
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.contains("1 mailboxes and 2 account names")),
+        "{errors:?}"
+    );
 }
 
 /// The second checkbox is the immediate-supply request and the digital-content

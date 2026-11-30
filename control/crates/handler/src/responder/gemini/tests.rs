@@ -443,7 +443,7 @@ async fn a_capsule_body_with_mismatched_address_and_name_lists_is_reasked() {
 
     let (code, page) = ask(&app, &gmid_get(&format!("apply/{TOKEN}/9"), "a")).await;
     assert_eq!(code, 10, "{page}");
-    assert!(page.contains("2 addresses and 1 account names"), "{page}");
+    assert!(page.contains("2 mailboxes and 1 account names"), "{page}");
     let draft = read_draft(&dir, TOKEN);
     assert_eq!(draft.cursor, 8);
     assert!(!draft.answers.contains_key("body_account_names"));
@@ -462,7 +462,7 @@ async fn a_capsule_body_key_page_names_one_mailbox_and_the_mail_route() {
         ("body_domain", "parish.example"),
         ("body_records", "yes"),
         ("body_addresses", "secretary: own\nhall: alias secretary"),
-        ("body_account_names", "secretary\nhall"),
+        ("body_account_names", "secretary"),
         ("address_outside", ""),
         ("address_ack", "yes"),
     ] {
@@ -473,6 +473,15 @@ async fn a_capsule_body_key_page_names_one_mailbox_and_the_mail_route() {
         .iter()
         .position(|p| p.mailbox.is_some())
         .expect("the first key page");
+    assert_eq!(
+        path.iter().filter(|p| p.mailbox.is_some()).count(),
+        1,
+        "the alias shares the one mailbox's key page"
+    );
+    assert!(!path.iter().any(|p| p
+        .mailbox
+        .as_ref()
+        .is_some_and(|m| m.address == "hall@parish.example")));
     record.cursor = first;
     kyriakon_control_core::store::draft::save(&app.store, &mut record)
         .await
@@ -508,7 +517,10 @@ async fn a_capsule_body_key_page_names_one_mailbox_and_the_mail_route() {
 
     let (code, page) = ask(&app, &gmid_get(&format!("apply/{TOKEN}/{}", first + 2), "")).await;
     assert_eq!(code, 10, "{page}");
-    assert!(page.contains("hall@parish.example"), "{page}");
+    assert!(
+        page.contains("An upload key for the site") && !page.contains("hall@parish.example"),
+        "the alias asks for no key page of its own: {page}"
+    );
 }
 
 #[tokio::test]
@@ -630,7 +642,7 @@ async fn a_mailed_key_answers_the_capsule_key_page() {
         ("body_domain", "parish.example"),
         ("body_records", "yes"),
         ("body_addresses", "secretary: own\nhall: alias secretary"),
-        ("body_account_names", "secretary\nhall"),
+        ("body_account_names", "secretary"),
         ("address_outside", ""),
         ("address_ack", "yes"),
     ] {
@@ -764,10 +776,9 @@ async fn a_mailed_key_is_in_the_filed_application_in_mailbox_order() {
     record
         .answers
         .insert("body_domain".into(), "parish.example".into());
-    record.answers.insert(
-        "body_addresses".into(),
-        "secretary: own\nhall: alias secretary".into(),
-    );
+    record
+        .answers
+        .insert("body_addresses".into(), "secretary: own\nhall: own".into());
     record
         .answers
         .insert("body_account_names".into(), "secretary\nhall".into());

@@ -297,6 +297,41 @@ pub fn alias_target(rest: &str) -> Option<&str> {
     }
 }
 
+/// One row of the body's address table, split the way the form and the drain
+/// both read it.
+pub struct AddressRow<'a> {
+    pub local: &'a str,
+    /// The owning address an alias shares, or `None` for a row that owns its
+    /// mailbox.
+    pub alias: Option<&'a str>,
+}
+
+/// The address table's rows in order, leaving out blank and malformed lines.
+/// [`address_lines`] refuses those, so a caller that has checked the table
+/// reads every row it ever wrote.
+pub fn address_rows(value: &str) -> Vec<AddressRow<'_>> {
+    value
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim();
+            if line.is_empty() {
+                return None;
+            }
+            let (local, rest) = line.split_once(':')?;
+            let rest = rest.trim();
+            let alias = if rest == "own" {
+                None
+            } else {
+                Some(alias_target(rest)?)
+            };
+            Some(AddressRow {
+                local: local.trim(),
+                alias,
+            })
+        })
+        .collect()
+}
+
 fn address_line(line: &str) -> Option<Reason> {
     let malformed = || Reason::AddressLineMalformed {
         line: line.to_string(),
@@ -770,6 +805,17 @@ mod tests {
     fn a_tab_after_alias_is_the_same_line_as_a_space() {
         assert!(address_lines("secretary: own\noffice: alias\tsecretary").is_none());
         assert!(address_lines("secretary: own\noffice: alias secretary").is_none());
+    }
+
+    #[test]
+    fn an_address_row_is_own_or_the_target_of_an_alias() {
+        let rows = address_rows("secretary: own\n\noffice: alias secretary");
+        assert_eq!(rows.len(), 2);
+        assert_eq!((rows[0].local, rows[0].alias), ("secretary", None));
+        assert_eq!(
+            (rows[1].local, rows[1].alias),
+            ("office", Some("secretary"))
+        );
     }
 
     #[test]

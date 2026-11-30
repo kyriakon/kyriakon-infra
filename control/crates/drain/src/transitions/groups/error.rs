@@ -20,10 +20,8 @@ pub enum Error {
     // ---- the address table a body is made of ----
     /// The table is not a list of `localpart: own` and `localpart: alias target`.
     AddressTable { source: Reason },
-    /// The table's line count does not match the account-name count.
-    AddressNameCount { addresses: usize, names: usize },
-    /// A line is not `localpart: own` or `localpart: alias localpart`.
-    AddressLine { line: String },
+    /// A record's account names do not match the mailboxes its table owns.
+    AddressNameCount { mailboxes: usize, names: usize },
     /// Two lines name the same localpart.
     AddressTwice { address: String },
     /// Two `own` lines share one account name.
@@ -145,13 +143,10 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::AddressTable { source } => write!(f, "the address table: {source}"),
-            Error::AddressNameCount { addresses, names } => write!(
+            Error::AddressNameCount { mailboxes, names } => write!(
                 f,
-                "{addresses} addresses and {names} account names; there is one name per address"
-            ),
-            Error::AddressLine { line } => write!(
-                f,
-                "the address line {line:?} is not localpart: own or localpart: alias localpart"
+                "{mailboxes} mailboxes and {names} account names; there is one account name per \
+                 mailbox"
             ),
             Error::AddressTwice { address } => {
                 write!(f, "the address {address} is in the table twice")

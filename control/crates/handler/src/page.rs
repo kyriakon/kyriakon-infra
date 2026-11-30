@@ -697,7 +697,7 @@ fn hint(id: &str) -> &'static str {
         "rail" => "Clergy, monastics, and anyone without the means to pay are not charged. There is nothing to prove and no means test: say so below and the same person who reviews the application decides it.",
         "body_records" => "The platform asks for the domain's A and AAAA, MX, SPF, DKIM and DMARC records.",
         "body_addresses" => "One address per line, each as <span class=\"mono\">localpart: own</span> for a mailbox of its own, or <span class=\"mono\">localpart: alias localpart</span> for one that shares another's mailbox and key. Up to ten.",
-        "body_account_names" => "One account name per mailbox, one per line, in the order of the addresses above.",
+        "body_account_names" => "One account name per mailbox, one per line, in the order of the addresses above that are marked <span class=\"mono\">own</span>.",
         "body_mail_key" => "One public key block per mailbox, in the order above. An alias shares the mailbox and the key of the address it points at.",
         "body_upload_key" => "Needed for the domain's website. An OpenSSH public key.",
         "body_dns_contact" => "Who we write to about the domain's records, if it is not you.",
