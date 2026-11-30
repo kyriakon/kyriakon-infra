@@ -32,8 +32,8 @@ use kyriakon_control_core::payments::rails::rail_instructions;
 use kyriakon_control_core::payments::target::PaymentTarget;
 use kyriakon_control_core::store::journal::Journal;
 use kyriakon_control_core::store::{
-    self, Account, ApplicationRef, GroupRecord, PasswordLink, Payment, Record, Store, UploadKey,
-    Window,
+    self, Account, ApplicationRef, GroupRecord, PasswordLink, Payment, Record, RotationEvent,
+    RotationNotice, Store, UploadKey, Window,
 };
 use kyriakon_control_core::util;
 use serde_json::json;
@@ -3008,6 +3008,67 @@ async fn rotation_notices(
     Ok(())
 }
 
+/// The notice one finished key change owes, with the body that change had.
+async fn send_rotation_notice(
+    cfg: &DrainConfig,
+    store: &Store,
+    account: &Account,
+    notice: &RotationNotice,
+) -> Result<(), Transitions> {
+    let (kind, subject, body) = match notice.event {
+        RotationEvent::Applied => (
+            "rotation.applied",
+            format!("Your new mail key is in use ({})", notice.fingerprint),
+            format!(
+                "The new mail key for {} is in use. Mail arriving from now is encrypted to it, \
+                 and mail delivered before it arrived stays readable with the key you held then. \
+                 If you did not ask for this, write to admin@kyriakon.net at once.",
+                account.username
+            ),
+        ),
+        RotationEvent::Cancelled => (
+            "rotation.cancelled",
+            format!(
+                "Your mail key replacement was cancelled ({})",
+                notice.fingerprint
+            ),
+            "The replacement of your mail key was cancelled. The key in use is unchanged, and \
+             mail keeps arriving to it."
+                .to_string(),
+        ),
+    };
+    rotation_notices(cfg, store, account, kind, &notice.request, &subject, &body).await
+}
+
+/// Send every notice a finished key change still owes, and forget them once
+/// every address has taken one. The notice record is the per-recipient dedup,
+/// so a pass that lost one enqueue re-sends only the addresses that did not take
+/// the mail; running this again after the key changed alters nothing.
+async fn retry_rotation_notices(
+    cfg: &DrainConfig,
+    store: &Store,
+    account: &mut Account,
+) -> Result<(), Transitions> {
+    if account.rotation_notices.is_empty() {
+        return Ok(());
+    }
+    let owed = account.rotation_notices.clone();
+    for notice in &owed {
+        send_rotation_notice(cfg, store, account, notice).await?;
+    }
+    let username = account.username.clone();
+    store
+        .update_account(&username, |current| {
+            if let Some(account) = current.as_mut() {
+                account.rotation_notices.retain(|held| !owed.contains(held));
+            }
+            Ok::<(), Transitions>(())
+        })
+        .await?;
+    account.rotation_notices.retain(|held| !owed.contains(held));
+    Ok(())
+}
+
 /// Whether `signature` is a detached signature over `fingerprint` by the key
 /// the box delivers with. A scratch homedir holds just that one key, and gpg's
 /// `VALIDSIG` must equal the account's recorded fingerprint, so a second primary
@@ -3031,12 +3092,12 @@ async fn signed_by_current_key(
 }
 
 /// Apply a pending rotation: the new key into the keyring delivery reads, the
-/// fingerprint onto the account, the window cleared and the news sent to every
-/// address. The published set is not touched here: scripts/publish-mail-key.sh
-/// refuses to replace a key already on the default branch, because that is this
-/// rotation, so the operator publishes it (the runbook's "Replace a member's
-/// key") and is alerted here to do so. scripts/deploy-mail.sh keeps the rotated
-/// keyring file until they do.
+/// fingerprint onto the account, the window cleared and the notice it owes left
+/// on the record for [`retry_rotation_notices`] to send. The published set is
+/// not touched here: scripts/publish-mail-key.sh refuses to replace a key
+/// already on the default branch, because that is this rotation, so the operator
+/// publishes it (the runbook's "Replace a member's key") and is alerted here to
+/// do so. scripts/deploy-mail.sh keeps the rotated keyring file until they do.
 async fn apply_rotation(
     cfg: &DrainConfig,
     store: &Store,
@@ -3057,15 +3118,28 @@ async fn apply_rotation(
     publish_mail_keys(cfg, &account.username, std::slice::from_ref(&key)).await?;
     let username = account.username.clone();
     let fingerprint = rotation.fingerprint.clone();
+    // The key change and the notice it owes are one write, so an enqueue that
+    // fails after the keyring and the record changed leaves the notice owed
+    // rather than lost. The rotation window closes here: the key in use is now
+    // the new one, and there is nothing left to cancel.
+    let notice = RotationNotice {
+        fingerprint: fingerprint.clone(),
+        request: rotation.requested_at.clone(),
+        event: RotationEvent::Applied,
+    };
     store
         .update_account(&username, |current| {
             if let Some(account) = current.as_mut() {
                 account.mail_key = Some(fingerprint.clone());
                 account.rotation = None;
+                account.rotation_notices.push(notice.clone());
             }
             Ok::<(), Transitions>(())
         })
         .await?;
+    account.mail_key = Some(fingerprint);
+    account.rotation = None;
+    account.rotation_notices.push(notice);
     // The published set is the operator's step, and the box keyring and the
     // repository now disagree until they take it. The drift check waits seven
     // days, so say so now rather than make the operator find out then.
@@ -3091,22 +3165,6 @@ async fn apply_rotation(
         ),
     )
     .await;
-    let body = format!(
-        "The new mail key for {} is in use. Mail arriving from now is encrypted to it, \
-         and mail delivered before it arrived stays readable with the key you held then. \
-         If you did not ask for this, write to admin@kyriakon.net at once.",
-        account.username
-    );
-    rotation_notices(
-        cfg,
-        store,
-        account,
-        "rotation.applied",
-        &rotation.requested_at,
-        &format!("Your new mail key is in use ({})", rotation.fingerprint),
-        &body,
-    )
-    .await?;
     Ok(())
 }
 
@@ -3131,28 +3189,27 @@ pub async fn mail_key(
                     Some("no replacement was pending".to_string()),
                 ));
             };
+            // The window closes and the notice it owes is one write: a failed
+            // enqueue leaves the notice owed, and a later pass sends it without
+            // reopening a cancellation the member has already made.
+            let notice = RotationNotice {
+                fingerprint: cancelled.clone(),
+                request: intent.id.clone(),
+                event: RotationEvent::Cancelled,
+            };
             let username = account.username.clone();
             store
                 .update_account(&username, |current| {
                     if let Some(account) = current.as_mut() {
                         account.rotation = None;
+                        account.rotation_notices.push(notice.clone());
                     }
                     Ok::<(), Transitions>(())
                 })
                 .await?;
-            let body = "The replacement of your mail key was cancelled. The key in use is \
-                        unchanged, and mail keeps arriving to it."
-                .to_string();
-            rotation_notices(
-                cfg,
-                store,
-                &account,
-                "rotation.cancelled",
-                &intent.id,
-                &format!("Your mail key replacement was cancelled ({cancelled})"),
-                &body,
-            )
-            .await?;
+            account.rotation = None;
+            account.rotation_notices.push(notice);
+            retry_rotation_notices(cfg, store, &mut account).await?;
             Ok(Settlement::line(
                 "applied",
                 application.clone(),
@@ -3248,6 +3305,7 @@ pub async fn mail_key(
             account.rotation = Some(rotation.clone());
             if signed {
                 apply_rotation(cfg, store, &mut account, &rotation).await?;
+                retry_rotation_notices(cfg, store, &mut account).await?;
             } else {
                 let username = account.username.clone();
                 let pending = rotation.clone();
@@ -3299,9 +3357,11 @@ pub async fn mail_key(
     }
 }
 
-/// Apply every mail-key replacement whose 72 hours have run out. The record's
-/// own `rotation` is the dedup: applying it clears the field, so a pass that
-/// finds nothing pending writes nothing.
+/// Apply every mail-key replacement whose 72 hours have run out, and send the
+/// notices a change that already applied still owes. The record's own `rotation`
+/// is the dedup for the key change: applying it clears the field, so a pass that
+/// finds nothing pending changes no key. The notice it leaves is the dedup for
+/// the mail, sent until every address has it.
 pub async fn mail_key_rotations(
     cfg: &DrainConfig,
     store: &Store,
@@ -3311,45 +3371,50 @@ pub async fn mail_key_rotations(
         let Some(mut account) = sweep_account(cfg, store, journal, &username).await else {
             continue;
         };
-        let Some(rotation) = account.rotation.clone() else {
-            continue;
-        };
-        let applies = OffsetDateTime::parse(&rotation.applies_at, &Rfc3339).map_err(|e| {
-            Transitions::Lifecycle(Error::RotationWindowUnparseable {
-                username: username.to_string(),
-                source: e,
-            })
-        })?;
-        if OffsetDateTime::now_utc() < applies {
-            continue;
+        if let Some(rotation) = account.rotation.clone() {
+            let applies = OffsetDateTime::parse(&rotation.applies_at, &Rfc3339).map_err(|e| {
+                Transitions::Lifecycle(Error::RotationWindowUnparseable {
+                    username: username.to_string(),
+                    source: e,
+                })
+            })?;
+            if OffsetDateTime::now_utc() >= applies {
+                let id = format!("rotation-{}", rotation.fingerprint);
+                let application = ApplicationRef::account(username.clone());
+                if !journal.has(&id, "applying") {
+                    write_journal(
+                        store,
+                        journal,
+                        &cfg.release,
+                        &id,
+                        "rotation",
+                        &application,
+                        "applying",
+                        Some("the pending mail key's window has ended"),
+                    )
+                    .await?;
+                }
+                apply_rotation(cfg, store, &mut account, &rotation).await?;
+                write_journal(
+                    store,
+                    journal,
+                    &cfg.release,
+                    &id,
+                    "rotation",
+                    &application,
+                    "applied",
+                    Some("the new mail key is in the keyring"),
+                )
+                .await?;
+            }
         }
-        let id = format!("rotation-{}", rotation.fingerprint);
-        let application = ApplicationRef::account(username.clone());
-        if !journal.has(&id, "applying") {
-            write_journal(
-                store,
-                journal,
-                &cfg.release,
-                &id,
-                "rotation",
-                &application,
-                "applying",
-                Some("the pending mail key's window has ended"),
-            )
-            .await?;
+        // A notice this change or an earlier completion owes is sent here,
+        // whether or not this pass changed a key. A sendmail failure is printed
+        // and left owed for the next pass: one address that will not take mail
+        // must not hold up the sweeps after this one.
+        if let Err(e) = retry_rotation_notices(cfg, store, &mut account).await {
+            e.report(&format!("the rotation notice for {username}"));
         }
-        apply_rotation(cfg, store, &mut account, &rotation).await?;
-        write_journal(
-            store,
-            journal,
-            &cfg.release,
-            &id,
-            "rotation",
-            &application,
-            "applied",
-            Some("the new mail key is in the keyring"),
-        )
-        .await?;
     }
     Ok(())
 }
@@ -5253,5 +5318,203 @@ mod tests {
     /// Overwrite the fixture report without rebuilding the config.
     fn cfg_script(dir: &std::path::Path, body: &str) {
         repquota_stub(dir, body);
+    }
+
+    /// A throwaway public key with no private half anywhere: the rotation only
+    /// needs something the parser reads as one key.
+    const ROTATION_TEST_KEY: &str = "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\n\
+mDMEauZdXxYJKwYBBAHaRw8BAQdAUI2d9ahgJ7dCRCpMCpZuXkyAO3ODPjDTuo70\n\
+294GsJW0Mkt5cmlha29uIEV4cG9ydCBUZXN0IDxleHBvcnQtdGVzdEBleGFtcGxl\n\
+LmludmFsaWQ+iK8EExYKAFcWIQRH5ksicdvER5HUFAZXZl05+hflaQUCauZdXxsU\n\
+gAAAAAAEAA5tYW51MiwyLjUrMS4xMiwwLDMCGwMFCwkIBwICIgIGFQoJCAsCBBYC\n\
+AwECHgcCF4AACgkQV2ZdOfoX5WnvWwD+NSPNa/x07eUrmHEGFxGDON640u6H2orN\n\
+oRfI1xBRF5oBAJiCWilPhDSebpBJsCtnASBIEBjkPv4Vp1Ig3tCTdXcHuDgEauZd\n\
+XxIKKwYBBAGXVQEFAQEHQG8QQfkxLxrqCRhEzb70PZ5PlCo/ACtG/e0KVlpqHvxV\n\
+AwEIB4iUBBgWCgA8FiEER+ZLInHbxEeR1BQGV2ZdOfoX5WkFAmrmXV8bFIAAAAAA\n\
+BAAObWFudTIsMi41KzEuMTIsMCwzAhsMAAoJEFdmXTn6F+VpZBMA/i8hNEEptZ3x\n\
+7q2OocvPeqicHB1aU/KqbDczZmlJYNJiAP0WKxBIoc9yaXgdqrBfPfovf/utdpsm\n\
+C1OLsuAPT41dCg==\n\
+=EW+s\n\
+-----END PGP PUBLIC KEY BLOCK-----\n";
+
+    /// The enqueuer the rotation tests drive: the first message for the outside
+    /// address fails as a temporary sendmail failure does, and every message it
+    /// accepts is appended to `sent`. The outside address is the second notice,
+    /// so the platform address's copy has already left when this fails.
+    fn rotation_enqueuer(dir: &std::path::Path) -> String {
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        let path = dir.join("bin/enqueuer.sh");
+        std::fs::write(
+            &path,
+            format!(
+                "#!/bin/sh\nmessage=$(cat)\n\
+                 if [ ! -f '{failed}' ]; then\n\
+                 \tcase \"$message\" in\n\
+                 \t*\"To: secretary@example.invalid\"*) : > '{failed}'; exit 75;;\n\
+                 \tesac\n\
+                 fi\n\
+                 printf '%s\\n' \"$message\" >> '{sent}'\n",
+                failed = dir.join("failed-once").display(),
+                sent = dir.join("sent").display(),
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path.to_str().unwrap().to_string()
+    }
+
+    /// An account with an outside address and a mail-key state the caller
+    /// writes, in the v1 shape the record reads.
+    fn rotation_account(dir: &std::path::Path, extra: serde_json::Value) {
+        let account = dir.join("store/accounts/secretary");
+        std::fs::create_dir_all(&account).unwrap();
+        let mut record = json!({
+            "version": 1, "username": "secretary", "state": "active",
+            "decision": "approve", "decided_at": "2026-10-01T09:00:00Z",
+            "rail": "cash", "no_charge": false,
+            "created_at": "2026-10-01T09:00:00Z",
+            "outside_address": "secretary@example.invalid"
+        });
+        record
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().expect("the extra account fields").clone());
+        std::fs::write(
+            account.join("account.json"),
+            serde_json::to_vec_pretty(&record).unwrap(),
+        )
+        .unwrap();
+    }
+
+    /// A rotation that has applied is a key change the record must not repeat:
+    /// the notice that failed after it is sent on the next pass, once per
+    /// address, and the operator is alerted once for the one key change.
+    #[tokio::test]
+    async fn a_rotation_notice_lost_after_the_key_changed_is_retried_once_per_address() {
+        let dir =
+            std::env::temp_dir().join(format!("control-rotation-applied-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let fingerprint = kyriakon_control_core::mail::pgp::fingerprint(ROTATION_TEST_KEY)
+            .expect("the fixture key parses");
+        rotation_account(
+            &dir,
+            json!({
+                "mail_key": "OLDFINGERPRINT",
+                "rotation": {
+                    "fingerprint": fingerprint,
+                    "material": ROTATION_TEST_KEY,
+                    "requested_at": "2026-11-20T09:00:00Z",
+                    "applies_at": "2026-11-23T09:00:00Z"
+                }
+            }),
+        );
+        let mut cfg = quota_config(&dir);
+        cfg.sendmail = rotation_enqueuer(&dir);
+        let store = Store::new_for_test(&cfg.store_root);
+        let journal = Journal::load(&store).await.unwrap();
+
+        // The window has ended, so the key changes; the outside address's
+        // enqueue fails, the pass reports it, and the notice stays owed.
+        mail_key_rotations(&cfg, &store, &journal).await.unwrap();
+        let account = store.account("secretary").await.unwrap().unwrap();
+        assert_eq!(account.mail_key.as_deref(), Some(fingerprint.as_str()));
+        assert!(account.rotation.is_none());
+        assert_eq!(account.rotation_notices.len(), 1);
+
+        // The next pass sends only the copy that did not leave. Each address
+        // holds one, and the key change is not done twice.
+        mail_key_rotations(&cfg, &store, &journal).await.unwrap();
+        let sent = std::fs::read_to_string(dir.join("sent")).unwrap();
+        for to in ["secretary@kyriakon.net", "secretary@example.invalid"] {
+            assert_eq!(
+                sent.matches(&format!("To: {to}\n")).count(),
+                1,
+                "{to} in: {sent}"
+            );
+        }
+        assert_eq!(
+            sent.matches("Subject: Your new mail key is in use").count(),
+            2,
+            "{sent}"
+        );
+        assert_eq!(
+            sent.matches("Subject: kyriakon: keyring: mail key rotated")
+                .count(),
+            1,
+            "the operator is alerted once for the one rotation: {sent}"
+        );
+        let account = store.account("secretary").await.unwrap().unwrap();
+        assert!(account.rotation_notices.is_empty());
+        assert_eq!(
+            store
+                .log("accounts/secretary/notices.jsonl")
+                .jsonl::<store::Notice>()
+                .await
+                .unwrap()
+                .len(),
+            2
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A cancellation closes the window before it sends, so the retry must
+    /// find the notice it owes rather than nothing to cancel, and must not
+    /// reopen the window to send it.
+    #[tokio::test]
+    async fn a_cancellation_notice_lost_after_the_window_closed_is_retried_once_per_address() {
+        let dir =
+            std::env::temp_dir().join(format!("control-rotation-cancel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        rotation_account(
+            &dir,
+            json!({
+                "mail_key": "OLDFINGERPRINT",
+                "rotation": {
+                    "fingerprint": "NEWFINGERPRINT",
+                    "material": "",
+                    "requested_at": "2026-11-20T09:00:00Z",
+                    "applies_at": "2026-11-23T09:00:00Z"
+                }
+            }),
+        );
+        let mut cfg = quota_config(&dir);
+        cfg.sendmail = rotation_enqueuer(&dir);
+        let store = Store::new_for_test(&cfg.store_root);
+        let journal = Journal::load(&store).await.unwrap();
+        let intent = || MailKeyIntent {
+            id: "0123456789abcdefghjkmnpqrs".to_string(),
+            kind: "mail-key".to_string(),
+            username: "secretary".to_string(),
+            action: "cancel".to_string(),
+            ..MailKeyIntent::default()
+        };
+
+        // The window closes and the outside address's copy fails.
+        assert!(mail_key(&cfg, &store, intent()).await.is_err());
+        let account = store.account("secretary").await.unwrap().unwrap();
+        assert!(account.rotation.is_none(), "the window stayed closed");
+        assert_eq!(account.rotation_notices.len(), 1);
+
+        // A retried cancel finds nothing to cancel and sends no second copy;
+        // the pass after it sends the one notice that did not leave.
+        mail_key(&cfg, &store, intent()).await.unwrap();
+        mail_key_rotations(&cfg, &store, &journal).await.unwrap();
+        let sent = std::fs::read_to_string(dir.join("sent")).unwrap();
+        for to in ["secretary@kyriakon.net", "secretary@example.invalid"] {
+            assert_eq!(
+                sent.matches(&format!("To: {to}\n")).count(),
+                1,
+                "{to} in: {sent}"
+            );
+        }
+        assert_eq!(
+            sent.matches("Subject: Your mail key replacement was cancelled")
+                .count(),
+            2,
+            "{sent}"
+        );
+        let account = store.account("secretary").await.unwrap().unwrap();
+        assert!(account.rotation_notices.is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

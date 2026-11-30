@@ -746,6 +746,10 @@ async fn approve(
         // A retried approval must not cancel a rotation the member began after
         // the first pass; the window outlives the intent either way.
         rotation: existing.as_ref().and_then(|a| a.rotation.clone()),
+        rotation_notices: existing
+            .as_ref()
+            .map(|a| a.rotation_notices.clone())
+            .unwrap_or_default(),
         suspension_reason: None,
         password_link: account_password_link,
         group: None,

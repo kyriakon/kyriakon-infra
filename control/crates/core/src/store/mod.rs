@@ -2147,6 +2147,12 @@ pub struct Account {
     /// Absent when no replacement is pending, which is every account normally.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rotation: Option<Rotation>,
+    /// The notices a finished replacement or cancellation still owes. They are
+    /// written with the change and removed once every address has taken one, so
+    /// an enqueue that failed after the key changed is retried under the same
+    /// request identity. Empty on every account with nothing outstanding.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rotation_notices: Vec<RotationNotice>,
     /// Why the account is suspended, in the words the suspension notice used.
     /// Present only while `state` is `suspended`, and the page stays open so the
     /// member can read it and answer it.
@@ -2248,6 +2254,27 @@ pub struct Rotation {
     /// RFC 3339, when the member asked, and the moment the key applies.
     pub requested_at: String,
     pub applies_at: String,
+}
+
+/// One notice a finished mail-key change owes, kept until every address has
+/// taken it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RotationNotice {
+    pub fingerprint: String,
+    /// The request's nonce, which keys the notice's dedup: a retry of this
+    /// request stays deduplicated while a later change warns again.
+    pub request: String,
+    pub event: RotationEvent,
+}
+
+/// Which notice a key change owes. The applied notice is sent after the new
+/// key is in the keyring; the cancelled one after the window closed with the
+/// key in use unchanged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RotationEvent {
+    Applied,
+    Cancelled,
 }
 
 /// One pinned client certificate, as a request described it.
