@@ -91,7 +91,7 @@ pub const SUBSCRIPTION: &str = "sub_example";
 
 /// A bare SSH public key line, the shape `provision-member.sh` accepts and what
 /// the upload key file it reads holds.
-pub const UPLOAD_KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIexample secretary@example";
+pub const UPLOAD_KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEneyKlmR58gWNLesodiRodRAss6LnzTWOXQZDDTwgqE secretary@example";
 
 /// A public key block with the structure of a key the check can read.
 pub const GOOD_KEY: &str = "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\n\

@@ -1123,6 +1123,14 @@ if [ "$have_key" = yes ]; then
 		printf 'so the source carries none.\n' >&2
 		exit 1
 	fi
+	# A type-only check passes a line whose blob is cut short, and sshd reads the
+	# blob's own algorithm and fields rather than the text before it. ssh-keygen
+	# parses the whole key, so this is the second gate the drain's check has.
+	if ! ssh-keygen -l -f "$key_src" >/dev/null 2>&1; then
+		printf '%s is not a key sshd will accept: the key material is truncated\n' "$key_src" >&2
+		printf 'or does not match the type on its line\n' >&2
+		exit 1
+	fi
 fi
 
 # --- paths ------------------------------------------------------------------

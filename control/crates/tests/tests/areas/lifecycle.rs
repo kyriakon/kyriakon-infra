@@ -3665,7 +3665,7 @@ fn an_upload_key_swapped_after_signing_is_refused() {
     let sig = fix.sign_action("approve");
     fix.amend_application(TOKEN, |record| {
         record["upload_key"]["material"] =
-            json!("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIattacker attacker@example");
+            json!("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIC8/SUu2lnIAFkRytmZk7asMnIq2CSi6JjtU1QOlGqRj attacker@example");
     });
     fix.write_decision("approve", "approve", &sig, "secretary");
 

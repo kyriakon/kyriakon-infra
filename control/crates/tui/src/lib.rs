@@ -2502,7 +2502,8 @@ mod tests {
             "person".to_string(),
             "".to_string(),
             "".to_string(),
-            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIexample".to_string(),
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEneyKlmR58gWNLesodiRodRAss6LnzTWOXQZDDTwgqE"
+                .to_string(),
             "back".to_string(),
             "quit".to_string(),
         ]);
@@ -2600,7 +2601,7 @@ mod tests {
             .find(|p| p.q.id == "mail_key")
             .expect("the mail key page");
         let key_block = KEY_BLOCK.trim().to_string();
-        let upload = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAA user@host";
+        let upload = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEneyKlmR58gWNLesodiRodRAss6LnzTWOXQZDDTwgqE user@host";
 
         let cases: Vec<(&str, Page, Vec<String>, String)> = vec![
             (

@@ -1885,7 +1885,7 @@ fn retrying_a_non_owner_removal_does_not_take_the_sites_key() {
         Some(UPLOAD_KEY),
     );
     assert!(fix.drain().status.success());
-    let office_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOffice example";
+    let office_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAvKgzfqXT0CtVCcGiJYMhRpbat9ng9+H2slRKa5wzTr office@example";
     std::fs::write(fix.dir.join("store/keys/parish-office.pub"), office_key).unwrap();
 
     // The crash point: the group record no longer lists the mailbox and its
@@ -2908,7 +2908,7 @@ fn a_departing_site_owner_leaves_the_replacements_own_key_alone() {
         Some(UPLOAD_KEY),
     );
     assert!(fix.drain().status.success());
-    let own = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOffice example";
+    let own = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAvKgzfqXT0CtVCcGiJYMhRpbat9ng9+H2slRKa5wzTr office@example";
     std::fs::write(fix.dir.join("store/keys/parish-office.pub"), own).unwrap();
 
     fix.file_address(
