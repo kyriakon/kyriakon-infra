@@ -312,7 +312,6 @@ fn same_second_aead_and_direct_zero_expiry_and_rotated_subkey_match_gpg() {
 
     // 3. A revoked old encryption subkey beside a valid replacement is clean; alone it fails.
     let mut cert = secret.to_public_key();
-    let replacement = cert.public_subkeys[0].clone();
     let mut rev_cfg = SignatureConfig::v4(
         SignatureType::SubkeyRevocation,
         signer.algorithm(),
@@ -341,8 +340,86 @@ fn same_second_aead_and_direct_zero_expiry_and_rotated_subkey_match_gpg() {
         "{findings:?}"
     );
 
+    // A genuine replacement is a different subkey, not another packet of the old one.
+    let other = keygen::generate_key("ed25519", keygen::DEFAULT_USER_ID, None).unwrap();
+    let (other, _) = SignedSecretKey::from_armor_single(other.secret_armor.as_bytes()).unwrap();
+    let mut replacement = other.to_public_key().public_subkeys[0].clone();
+    let mut bind_cfg = SignatureConfig::v4(
+        SignatureType::SubkeyBinding,
+        signer.algorithm(),
+        HashAlgorithm::Sha256,
+    );
+    bind_cfg.hashed_subpackets.push(
+        Subpacket::regular(SubpacketData::SignatureCreationTime(Timestamp::from_secs(
+            start + 1,
+        )))
+        .unwrap(),
+    );
+    replacement.signatures = vec![
+        bind_cfg
+            .sign_subkey_binding(signer, &cert.primary_key, &password, &replacement.key)
+            .unwrap(),
+    ];
     cert.public_subkeys.push(replacement);
     let rotated = cert.to_armored_string(Default::default()).unwrap();
     let findings = check_public_key(&rotated, now).unwrap();
     assert!(findings.is_empty(), "{findings:?}");
+}
+
+/// A certificate that repeats one revoked subkey packet is not a rotation. Both
+/// copies share a fingerprint, so neither is a replacement, whatever the packet order.
+#[cfg(feature = "generate")]
+#[test]
+fn repeated_copies_of_a_revoked_subkey_are_not_a_replacement() {
+    use pgp::composed::{Deserializable, SignedSecretKey};
+    use pgp::crypto::hash::HashAlgorithm;
+    use pgp::packet::{SignatureConfig, SignatureType, Subpacket, SubpacketData};
+    use pgp::types::{KeyDetails, Password, Timestamp};
+
+    let generated = keygen::generate_key("ed25519", keygen::DEFAULT_USER_ID, None).unwrap();
+    let (secret, _) =
+        SignedSecretKey::from_armor_single(generated.secret_armor.as_bytes()).unwrap();
+    let signer = &secret.primary_key;
+    let password = Password::empty();
+    let start = Timestamp::now().as_secs() + 1;
+    let now = u64::from(start + 10);
+
+    let mut cert = secret.to_public_key();
+    let copy = cert.public_subkeys[0].clone();
+    let mut rev_cfg = SignatureConfig::v4(
+        SignatureType::SubkeyRevocation,
+        signer.algorithm(),
+        HashAlgorithm::Sha256,
+    );
+    rev_cfg.hashed_subpackets.push(
+        Subpacket::regular(SubpacketData::SignatureCreationTime(Timestamp::from_secs(
+            start,
+        )))
+        .unwrap(),
+    );
+    let rev_sig = rev_cfg
+        .sign_subkey_binding(
+            signer,
+            &cert.primary_key,
+            &password,
+            &cert.public_subkeys[0].key,
+        )
+        .unwrap();
+    cert.public_subkeys[0].signatures.push(rev_sig);
+
+    for copy_first in [true, false] {
+        let mut ordered = cert.clone();
+        if copy_first {
+            ordered.public_subkeys.insert(0, copy.clone());
+        } else {
+            ordered.public_subkeys.push(copy.clone());
+        }
+        let armor = ordered.to_armored_string(Default::default()).unwrap();
+        let findings = check_public_key(&armor, now).unwrap();
+        assert_eq!(findings.len(), 1, "copy_first={copy_first}: {findings:?}");
+        assert!(
+            matches!(&findings[0], Finding::SubkeyRevoked { .. }),
+            "copy_first={copy_first}: {findings:?}"
+        );
+    }
 }
