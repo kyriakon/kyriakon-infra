@@ -291,7 +291,7 @@ pub fn is_monastic(orders: Option<&str>) -> bool {
     matches!(orders.map(str::trim), Some("monk") | Some("nun"))
 }
 
-pub(super) const BODY_MAILBOX_LIMIT: usize = 10;
+pub const BODY_MAILBOX_LIMIT: usize = 10;
 
 /// The body's account names, one per mailbox, in the order the answers gave.
 /// The form, the capsule and the mail route all pair a key with one of these

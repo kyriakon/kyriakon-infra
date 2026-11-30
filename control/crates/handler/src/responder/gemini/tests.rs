@@ -543,6 +543,46 @@ async fn a_capsule_person_key_page_names_their_address() {
     );
 }
 
+/// A key answer is only inspected for the page the cursor is on. A submission
+/// for a later page redirects to the cursor and records no key.
+#[tokio::test]
+async fn a_key_page_ahead_of_the_cursor_redirects_without_filing() {
+    let (app, dir) = handler("capsule-key-stale").await;
+    let mut record = kyriakon_control_core::store::draft::Draft::new(TOKEN.to_string());
+    for (id, value) in [
+        ("username", "secretary"),
+        ("whose", "person"),
+        ("address_outside", ""),
+        ("address_ack", "yes"),
+    ] {
+        record.answers.insert(id.into(), value.into());
+    }
+    let path = flow_path(&app.questions, &record.answers);
+    let index = path
+        .iter()
+        .position(|p| p.q.id == "mail_key")
+        .expect("the key page");
+    record.cursor = index;
+    kyriakon_control_core::store::draft::save(&app.store, &mut record)
+        .await
+        .unwrap();
+
+    let (code, redirect) = ask(
+        &app,
+        &gmid_get(&format!("apply/{TOKEN}/{}", index + 2), GOOD_KEY),
+    )
+    .await;
+    assert_eq!(code, 30, "{redirect}");
+    assert!(
+        redirect.contains(&format!("/apply/{TOKEN}/{}", index + 1)),
+        "{redirect}"
+    );
+    assert!(
+        read_draft(&dir, TOKEN).mail_keys.is_empty(),
+        "a page that is not the cursor files no key"
+    );
+}
+
 #[tokio::test]
 async fn a_capsule_upload_key_page_names_the_walkthrough() {
     let (app, _dir) = handler("capsule-upload-key").await;

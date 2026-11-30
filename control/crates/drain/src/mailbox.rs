@@ -35,7 +35,7 @@ use kyriakon_control_core::mail::bounce;
 use kyriakon_control_core::mail::keycheck;
 use kyriakon_control_core::mail::notice;
 use kyriakon_control_core::mail::pgp;
-use kyriakon_control_core::store::draft::Draft;
+use kyriakon_control_core::store::draft::{self, Draft};
 use kyriakon_control_core::store::journal::Journal;
 use kyriakon_control_core::store::Store;
 
@@ -59,6 +59,9 @@ pub enum Error {
         to: String,
         status: String,
     },
+    /// The draft moved between the scan and the lock, so this pass inspected
+    /// the wrong blocks for what the locked assignment wants.
+    KeyNotInspected,
 }
 
 impl fmt::Display for Error {
@@ -81,6 +84,10 @@ impl fmt::Display for Error {
                  {to} reported {status}. The sweep continues; run `kyriakon-admin notice stop \
                  {username}` to hold the account if the address is dead."
             ),
+            Error::KeyNotInspected => f.write_str(
+                "the draft moved after its keys were inspected; the message is left for the next \
+                 pass",
+            ),
         }
     }
 }
@@ -89,7 +96,7 @@ impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Error::Read { source, .. } | Error::Remove { source, .. } => Some(source),
-            Error::NoticeNeverReached { .. } => None,
+            Error::NoticeNeverReached { .. } | Error::KeyNotInspected => None,
         }
     }
 }
@@ -181,9 +188,32 @@ async fn one(cfg: &DrainConfig, store: &Store, raw: &str) -> Result<(), Transiti
     let Some(token) = token_in_subject(&message.subject) else {
         return Ok(());
     };
+    // The live draft is scanned before anything is inspected: a message for a
+    // token that names nothing, before the address page, or one the assignment
+    // cannot pair with a mailbox starts no helper at all.
+    let Some(peek) = draft::load(store, &token).await? else {
+        return Ok(());
+    };
+    let mut inspected: Vec<Option<keycheck::Inspected>> = blocks.iter().map(|_| None).collect();
+    if peek.answers.contains_key("address_outside") {
+        if let Ok(keys) = assign(&blocks, &peek) {
+            let selected: Vec<usize> = keys.iter().map(|(_, index)| *index).collect();
+            let mut inspected_blocks: Vec<keycheck::Inspected> = selected
+                .iter()
+                .map(|index| keycheck::inspect_one(&blocks[*index].1))
+                .collect();
+            keycheck::report_helper_errors(&inspected_blocks);
+            for (index, block) in selected.into_iter().zip(inspected_blocks.drain(..)) {
+                if let Some(slot) = inspected.get_mut(index) {
+                    *slot = Some(block);
+                }
+            }
+        }
+    }
     // The read, the checks and the save are one step under the draft lock: the
     // capsule advances the same record, and two unsynchronised writers would
-    // lose one of the two.
+    // lose one of the two. The inspection above is the peek; the lock re-runs
+    // the assignment and asks for another pass if the draft moved under it.
     let mailed = match store
         .update_draft::<Mailed, kyriakon_control_core::store::Error>(&token, move |draft| {
             // The token in the Subject is the capability: smtpd authenticates
@@ -220,11 +250,30 @@ async fn one(cfg: &DrainConfig, store: &Store, raw: &str) -> Result<(), Transiti
                     ))
                 }
             };
+            // The locked assignment can select a block the peek did not see if
+            // the draft advanced between the two. Inspecting it here would run
+            // the helper under the lock, so leave the message for the next pass.
+            if keys
+                .iter()
+                .any(|(_, index)| inspected.get(*index).and_then(Option::as_ref).is_none())
+            {
+                return Ok((
+                    Mailed {
+                        recorded: None,
+                        outcome: MailedOutcome::Retry,
+                    },
+                    false,
+                ));
+            }
             // A mailed key takes the same refusal as the typed form: approval
             // would otherwise write the keyring and provision the account before
             // the publish gate refused, leaving the member half-created.
-            for (mailbox, material) in &keys {
-                if let Some(why) = kyriakon_control_core::flow::applicant::key_error(material) {
+            for (mailbox, index) in &keys {
+                let refusal = inspected
+                    .get(*index)
+                    .and_then(Option::as_ref)
+                    .and_then(keycheck::Inspected::refusal);
+                if let Some(why) = refusal {
                     return Ok((
                         Mailed {
                             recorded,
@@ -267,7 +316,7 @@ async fn one(cfg: &DrainConfig, store: &Store, raw: &str) -> Result<(), Transiti
                 .get("body_domain")
                 .cloned()
                 .unwrap_or_default();
-            for (mailbox, material) in fresh {
+            for (mailbox, index) in fresh {
                 let address = if body {
                     if domain.is_empty() {
                         mailbox.clone()
@@ -277,9 +326,19 @@ async fn one(cfg: &DrainConfig, store: &Store, raw: &str) -> Result<(), Transiti
                 } else {
                     format!("{mailbox}@kyriakon.net")
                 };
-                draft
-                    .mail_keys
-                    .push(keycheck::mail_key(mailbox.clone(), &address, &material));
+                let Some(keycheck::Inspected::Checked(checked)) =
+                    inspected.get(index).and_then(Option::as_ref)
+                else {
+                    // The retry and refusal loops returned for every block the
+                    // peek did not inspect, so this is unreachable; skip rather
+                    // than run the helper with the draft lock held.
+                    continue;
+                };
+                draft.mail_keys.push(keycheck::mail_key_from_checked(
+                    mailbox.clone(),
+                    &address,
+                    checked,
+                ));
             }
             let refused = refused.into_iter().map(|(mailbox, _)| mailbox).collect();
             Ok((
@@ -316,6 +375,9 @@ async fn one(cfg: &DrainConfig, store: &Store, raw: &str) -> Result<(), Transiti
             reply_or_drop(cfg, store, mailed.recorded.as_deref(), &body).await
         }
         MailedOutcome::Filed(_) => Ok(()),
+        // Nothing was written and the spool file stays; the next pass re-peeks
+        // and inspects the block this one did not.
+        MailedOutcome::Retry => Err(Transitions::from(Error::KeyNotInspected)),
     }
 }
 
@@ -331,6 +393,7 @@ enum MailedOutcome {
     Missing(String),
     Bad(String),
     Filed(Vec<String>),
+    Retry,
 }
 
 /// Send a reply only to the address the live draft recorded. There is nothing
@@ -409,7 +472,7 @@ impl std::error::Error for Unlabelled {}
 fn assign(
     blocks: &[(Option<String>, String)],
     draft: &Draft,
-) -> Result<Vec<(String, String)>, Unlabelled> {
+) -> Result<Vec<(String, usize)>, Unlabelled> {
     let body = draft.answers.get("whose").map(String::as_str) == Some("body");
     let domain = draft
         .answers
@@ -435,12 +498,12 @@ fn assign(
     // drain takes the first block from the message body; a second block is not
     // something a single-mailbox applicant needs to label.
     if names.len() == 1 {
-        return Ok(vec![(names[0].clone(), blocks[0].1.clone())]);
+        return Ok(vec![(names[0].clone(), 0)]);
     }
 
-    let mut assigned: Vec<(String, String)> = Vec::new();
+    let mut assigned: Vec<(String, usize)> = Vec::new();
     let mut covered = vec![false; names.len()];
-    for (label, block) in blocks {
+    for (block_index, (label, _block)) in blocks.iter().enumerate() {
         let Some(label) = label.as_deref() else {
             continue;
         };
@@ -451,7 +514,7 @@ fn assign(
             .map(|(index, _)| index);
         if let Some(index) = index {
             covered[index] = true;
-            assigned.push((names[index].clone(), block.clone()));
+            assigned.push((names[index].clone(), block_index));
         }
     }
     if assigned.len() != blocks.len() {
