@@ -348,13 +348,6 @@ are; the manifest names each path and copies none of them.</p>
 <h3>What this page cannot do</h3>
 <p>It cannot read your mail, recover a key, restore deleted mail, or give you a shell. Mail is read in your mail client. A key whose private half is lost is replaced from this page: mail delivered before the new key applies stays readable only with the old private key, which the platform does not hold. A forgotten password is reset by writing to admin@kyriakon.net: the operator issues a one-time link, mailed to the address outside the platform when you gave one.</p>
 
-<h3>What the platform offers</h3>
-<ul class="services">
-{% for s in services %}
-  <li><a href="{{ s.href }}">{{ s.name }}</a> <span class="tag">{{ s.state }}</span> {{ s.summary }}</li>
-{% endfor %}
-</ul>
-
 {% if can_close %}
 {# The irreversible control, so it says what the seven days are for. The drain
    sets the window and runs the deletion when it ends. #}
