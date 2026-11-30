@@ -380,6 +380,43 @@ EOF
 	check "a padded base64 value is merged" \
 		"$(grep -c "^export KYRIAKON_TSIG_SECRET='c2VjcmV0=='" "$fixture")" 1
 
+	# A Payment Link flag on its own was left out of the `given` count, so the
+	# run skipped the merge and still reported the file complete.
+	links=$tree/links.env
+	cat > "$links" <<'EOF'
+# a comment that has to survive the merge
+export ALERT_EMAIL='old@example.invalid'
+export STRIPE_PAYMENT_LINK='https://buy.stripe.com/old-person'
+export STRIPE_GROUP_PAYMENT_LINK='https://buy.stripe.com/old-group'
+EOF
+	KYRIAKON_ENV="$links" ksh "$script_dir/setup-env.sh" \
+		--stripe-payment-link 'https://buy.stripe.com/new-person' \
+		> "$tree/link-person.out" 2>&1 || true
+	check "a person Payment Link alone updates its line" \
+		"$(grep -c "^export STRIPE_PAYMENT_LINK='https://buy.stripe.com/new-person'" "$links")" 1
+	check "and the group link keeps what it had" \
+		"$(grep -c "^export STRIPE_GROUP_PAYMENT_LINK='https://buy.stripe.com/old-group'" "$links")" 1
+	check "and an unrelated line survives" \
+		"$(grep -c "^export ALERT_EMAIL='old@example.invalid'" "$links")" 1
+	check "and the comment survives" \
+		"$(grep -c '^# a comment that has to survive the merge$' "$links")" 1
+
+	KYRIAKON_ENV="$links" ksh "$script_dir/setup-env.sh" \
+		--stripe-group-payment-link 'https://buy.stripe.com/new-group' \
+		> "$tree/link-group.out" 2>&1 || true
+	check "a group Payment Link alone updates its line" \
+		"$(grep -c "^export STRIPE_GROUP_PAYMENT_LINK='https://buy.stripe.com/new-group'" "$links")" 1
+	check "and the person link keeps what it had" \
+		"$(grep -c "^export STRIPE_PAYMENT_LINK='https://buy.stripe.com/new-person'" "$links")" 1
+
+	# An invalid link still stops the update rather than writing it.
+	before=$(cat "$links")
+	code=0
+	KYRIAKON_ENV="$links" ksh "$script_dir/setup-env.sh" \
+		--stripe-payment-link 'not-a-link' > "$tree/link-bad.out" 2>&1 || code=$?
+	check "an invalid Payment Link is refused" "$code" 2
+	check "and the file is untouched" "$(cat "$links")" "$before"
+
 	# Only the first '=' separates the key; the rest belongs to the value.
 	KYRIAKON_ENV="$fixture" ksh "$script_dir/setup-env.sh" \
 		--healthchecks-url 'https://hc-ping.com/x?token=a=b' \
@@ -543,7 +580,7 @@ while [ "$#" -gt 0 ]; do
 done
 
 given=0
-for v in "$a_ipv4" "$a_ipv6" "$a_tsig" "$a_repo" "$a_pass" "$a_email" "$a_hc" "$a_keyring_hc" "$a_reh" "$a_hcloud" "$a_restrepo" "$a_resthc" "$a_postal" "$a_ico" "$a_rep" "$a_rep_contact"; do
+for v in "$a_ipv4" "$a_ipv6" "$a_tsig" "$a_repo" "$a_pass" "$a_email" "$a_hc" "$a_keyring_hc" "$a_reh" "$a_hcloud" "$a_restrepo" "$a_resthc" "$a_postal" "$a_stripe" "$a_group_stripe" "$a_ico" "$a_rep" "$a_rep_contact"; do
 	if [ -n "$v" ]; then
 		given=$((given + 1))
 	fi
