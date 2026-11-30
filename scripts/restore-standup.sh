@@ -67,11 +67,13 @@
 # Usage:
 #   ksh restore-standup.sh              # apply, test, destroy
 #   ksh restore-standup.sh --dry-run    # print what it would run, touch nothing
-#   ksh restore-standup.sh --self-test  # stage into an empty directory and check it
+#   ksh restore-standup.sh --self-test  # staging and teardown cases, with stubs
 #
-# The exit status is the test's, so cron and the healthcheck see a real failure. The
-# destroy lives in an EXIT trap rather than at the end of the script, because a box
-# created and not destroyed bills by the month, which is the cost this exists to avoid.
+# The exit status is nonzero when the test or the teardown fails, so cron and the
+# healthcheck see a real failure. The weekly check is signalled as good only after
+# the box is confirmed deleted. The destroy lives in an EXIT trap rather than at the
+# end of the script, because a box created and not destroyed bills by the month,
+# which is the cost this exists to avoid.
 
 set -euo pipefail
 umask 077
@@ -96,8 +98,59 @@ case "${1:-}" in
 *) die "unknown argument: $1 (known: --dry-run, --self-test, or nothing for a live run)" ;;
 esac
 
-# lib.sh holds notify_operator, the one way a scheduled script mails the operator.
-# Installed beside this script, as its header says.
+server_id=''
+
+# The EXIT trap runs this after the test. Two outcomes decide the run's result:
+# the test's status and whether the box was actually deleted. A good restore whose
+# box cannot be deleted is a failed run, and the healthcheck is not told otherwise.
+# The report goes back out on the streams cron reads before the mail is sent, so
+# an alert that could not be mailed is printed rather than written into the file
+# this is about to delete: cron's copy is ugly and a silent failure is worse.
+# shellcheck disable=SC2317,SC2329 # invoked by the trap below; reported differently by old shellcheck
+cleanup() {
+	cleanup_status=$?
+	teardown_status=0
+	exec 1>&3 2>&4
+	if [ -n "$server_id" ]; then
+		printf 'deleting server %s\n' "$server_id"
+		if hcloud server delete "$server_id"; then
+			# The one point at which the box is known to be gone.
+			gone="and the box it ran on has been destroyed"
+		else
+			teardown_status=1
+			gone="and the box $server_id could not be deleted: it is still there and bills until it is gone. delete it: hcloud server delete $server_id"
+			printf 'restore-standup: server %s could not be deleted. It is still there and bills until it is gone.\n' "$server_id" >&2
+			notify_operator backup "restore server left behind" \
+				"the throwaway box $server_id was created and could not be deleted, and it bills until it is gone." \
+				"delete it: hcloud server delete $server_id"
+		fi
+	else
+		# A create whose reply never arrived leaves no id. Never claim that box is gone.
+		gone="and no box was created by this run, or one was created and this run cannot name it: check for one that bills with hcloud server list -o noheader -o columns=id,name"
+	fi
+	if [ "$cleanup_status" -ne 0 ]; then
+		# Every line the run produced, which is what cron used to mail under its own
+		# subject, and what the operator needs to see beside the failure.
+		notify_operator backup "restore test failed" "$(cat "$report")" \
+			"read the lines above: the test's own output is there, $gone. The weekly healthcheck stays unpinned for a run that never got this far, so it is the channel that covers a failure of this one."
+	elif [ "$teardown_status" -ne 0 ]; then
+		# The restore passed, but the run is not green: the stranded box bills and
+		# the healthcheck must not be pinged as though the whole job succeeded.
+		printf 'restore-standup: the restore test passed, but server %s could not be deleted\n' "$server_id" >&2
+		[ -z "${healthchecks:-}" ] || ping_url "$healthchecks/fail"
+	else
+		# Only now, with the box confirmed gone, is the weekly check green.
+		[ -z "${healthchecks:-}" ] || ping_url "$healthchecks"
+	fi
+	rm -f "$report"
+	[ "$cleanup_status" -eq 0 ] || exit "$cleanup_status"
+	exit "$teardown_status"
+}
+
+# lib.sh holds notify_operator, the one way a scheduled script mails the operator,
+# and the self-test helpers. Installed beside this script, as its header says. It
+# must be sourced before self_test is defined: lib.sh carries a fallback self_test
+# that would otherwise replace this one.
 script_dir="$(dirname "$0")"
 if [ ! -f "$script_dir/lib.sh" ]; then
 	printf '%s: lib.sh is not in %s. Install the two files together, as lib.sh describes.\n' \
@@ -140,9 +193,12 @@ stage_test_scripts() {
 	done
 }
 
-# The staging check against a destination that held nothing: the failure this covers
-# is a run that only works because a previous run or a hand-built snapshot left a
-# file behind.
+# One entry point for both jobs. The staging half checks a destination that held nothing:
+# the failure it covers is a run that only works because a previous run or a hand-built
+# snapshot left a file behind. The cleanup half checks the cases a failed delete must not
+# fool: a good restore with a good delete, a good restore with a failed delete, and a
+# failed restore both ways. The hcloud, mail and ping helpers are stubs, so no server or
+# mail is touched.
 self_test() {
 	self_test_begin
 	# shellcheck disable=SC2154 # set by self_test_begin in lib.sh
@@ -166,9 +222,101 @@ self_test() {
 	# module loop first, which also catches a module added here but not staged.
 	check "the staged restore-test.sh runs from the empty destination" \
 		"$("$dest/restore-test.sh" --self-test >/dev/null 2>&1 && printf yes || printf no)" yes
+
+	# The teardown cases. The hcloud, mail and ping helpers are stubs, so no server
+	# or mail is touched.
+	unset ALERT_EMAIL
+	# shellcheck disable=SC2154 # set by self_test_begin
+	tree=$self_test_work
+	mkdir -p "$tree/bin"
+	cat >"$tree/bin/hcloud" <<'STUB'
+#!/bin/sh
+printf '%s\n' "$*" >> "$HCLOUD_CALLS"
+exit "${HCLOUD_DELETE_STATUS:-0}"
+STUB
+	chmod 0755 "$tree/bin/hcloud"
+	PATH="$tree/bin:$PATH"
+	export PATH
+	HCLOUD_CALLS="$tree/hcloud-calls"
+	export HCLOUD_CALLS
+
+	# cleanup calls these two; a self-test must neither send mail nor ping.
+	# shellcheck disable=SC2329 # invoked by cleanup
+	notify_operator() {
+		printf '%s|%s|%s|%s\n' "$1" "$2" "$3" "${4:-}" >> "$MAIL_LOG"
+	}
+	# shellcheck disable=SC2329 # invoked by cleanup
+	ping_url() {
+		printf '%s\n' "$1" >> "$PING_LOG"
+	}
+	MAIL_LOG="$tree/mail"
+	PING_LOG="$tree/ping"
+	healthchecks='https://health.example/restore'
+
+	# run_cleanup <case> <test status> <delete status>: the real cleanup in a
+	# subshell, with the fds its report redirection expects.
+	run_cleanup() {
+		printf 'test output\n' >"$tree/$1.report"
+		: >"$HCLOUD_CALLS"
+		: >"$MAIL_LOG"
+		: >"$PING_LOG"
+		HCLOUD_DELETE_STATUS=$3
+		export HCLOUD_DELETE_STATUS
+		(
+			exec 3>&1 4>&2
+			server_id=4242
+			report=$tree/$1.report
+			set +e
+			( exit "$2" )
+			cleanup
+		) >"$tree/$1.out" 2>&1
+	}
+
+	code=0
+	run_cleanup good-good 0 0 || code=$?
+	check "a good restore with a good delete exits 0" "$code" 0
+	check "and deletes the box by the id it created" "$(cat "$HCLOUD_CALLS")" "server delete 4242"
+	check "and only then signals success" "$(cat "$PING_LOG")" "$healthchecks"
+	check "and sends no failure mail" "$(wc -l <"$MAIL_LOG" | tr -d ' ')" 0
+	check "and removes its report" \
+		"$([ -e "$tree/good-good.report" ] && printf exists || printf gone)" gone
+
+	code=0
+	run_cleanup good-bad 0 1 || code=$?
+	check "a good restore with a failed delete fails the run" \
+		"$([ "$code" -ne 0 ] && printf yes || printf no)" yes
+	check "and success is not signalled" \
+		"$(grep -c '^https://health.example/restore$' "$PING_LOG" || true)" 0
+	check "and the healthcheck is told the job failed" "$(cat "$PING_LOG")" "$healthchecks/fail"
+	check "and the left-behind mail names the server" \
+		"$(grep -c 'restore server left behind.*4242' "$MAIL_LOG" || true)" 1
+	check "and the run says the box is still there" \
+		"$(grep -c 'still there' "$tree/good-bad.out" || true)" 1
+	check "and removes its report" \
+		"$([ -e "$tree/good-bad.report" ] && printf exists || printf gone)" gone
+
+	code=0
+	run_cleanup bad-bad 1 1 || code=$?
+	check "a failed restore with a failed delete fails the run" \
+		"$([ "$code" -ne 0 ] && printf yes || printf no)" yes
+	check "and no success is signalled" \
+		"$(grep -c '^https://health.example/restore$' "$PING_LOG" || true)" 0
+	check "and the failure mail names the stranded server" \
+		"$(grep -c '4242 could not be deleted: it is still there' "$MAIL_LOG" || true)" 1
+	check "and no mail claims the box was destroyed" \
+		"$(grep -c 'has been destroyed' "$MAIL_LOG" || true)" 0
+
+	code=0
+	run_cleanup bad-good 1 0 || code=$?
+	check "a failed restore with a good delete fails with the test's status" "$code" 1
+	check "and success is not signalled" "$(cat "$PING_LOG")" ""
+	check "and the failure mail says the box was destroyed" \
+		"$(grep -c 'has been destroyed' "$MAIL_LOG" || true)" 1
+
 	self_test_end
 }
 
+# Before any live check, so a self-test needs neither the env file nor root.
 if [ "$self_test_mode" = yes ]; then
 	self_test
 	exit 0
@@ -189,7 +337,6 @@ image_label="${RESTORE_TEST_IMAGE_LABEL:-kind=restore}"
 server_name="${RESTORE_TEST_SERVER_NAME:-kyriakon-restore-test}"
 server_type="${RESTORE_TEST_SERVER_TYPE:-cx23}"
 location="${RESTORE_TEST_LOCATION:-fsn1}"
-server_id=''
 ssh_key="${RESTORE_TEST_SSH_KEY:-/root/.ssh/kyriakon-standup}"
 known_hosts="${RESTORE_TEST_KNOWN_HOSTS:-/root/.ssh/known_hosts.standup}"
 ro_key="${RESTORE_TEST_RO_KEY:-/root/.ssh/kyriakon-restore-readonly}"
@@ -248,44 +395,6 @@ report=$(mktemp)
 exec 3>&1 4>&2
 exec >> "$report" 2>&1
 
-# The EXIT trap below invokes this, which shellcheck cannot follow. Two codes name
-# the same thing: SC2329 where shellcheck calls it unused, SC2317 where it calls
-# the body unreachable. The runner image's shellcheck is older than a
-# workstation's, and it emits the second, so both are named here.
-# shellcheck disable=SC2317,SC2329
-cleanup() {
-	cleanup_status=$?
-	# The report goes back out on the streams cron reads before the mail is sent, so
-	# an alert that could not be mailed is printed rather than written into the file
-	# this is about to delete: cron's copy is ugly and a silent failure is worse.
-	exec 1>&3 2>&4
-	if [ -n "$server_id" ]; then
-		printf 'deleting server %s\n' "$server_id"
-		if ! hcloud server delete "$server_id"; then
-			printf 'restore-standup: the box is still there. It bills until it is gone.\n' >&2
-			notify_operator backup "restore server left behind" \
-				"the throwaway box $server_id was created and could not be deleted, and it bills until it is gone." \
-				"delete it: hcloud server delete $server_id"
-		fi
-	fi
-	if [ "$cleanup_status" -ne 0 ]; then
-		# The box is only known to be gone when there was an id to delete. A create
-		# whose reply never arrived leaves none, and this line asserted the box had
-		# been destroyed either way, which is the one thing a stranded box must not
-		# be told.
-		if [ -n "$server_id" ]; then
-			gone="and the box it ran on has been destroyed"
-		else
-			gone="and no box was created by this run, or one was created and this run cannot name it: check for one that bills with hcloud server list -o noheader -o columns=id,name"
-		fi
-		# Every line the run produced, which is what cron used to mail under its own
-		# subject, and what the operator needs to see beside the failure.
-		notify_operator backup "restore test failed" "$(cat "$report")" \
-			"read the lines above: the test's own output is there, $gone. The weekly healthcheck stays unpinned for a run that never got this far, so it is the channel that covers a failure of this one."
-	fi
-	rm -f "$report"
-	exit "$cleanup_status"
-}
 trap cleanup EXIT
 # A signal re-exits rather than running cleanup itself, so the EXIT trap above runs once
 # and the teardown cannot be skipped by the way the run was stopped.
@@ -485,8 +594,6 @@ remote 'sysctl vm.swapencrypt.enable' | grep -q '=1' \
 	|| die "swap encryption is off on $server_ip, so the scratch memory filesystem would not keep the secrets off the disk"
 printf 'swap is encrypted, so anything paged out is unreadable once this box is gone\n'
 
-# The test's own exit status is the script's, so a failure is a failure for cron and for
-# the healthcheck, which the test pings itself.
 # The credentials, after the boot and before the test. The mailbox's own known_hosts
 # comes along because restic's sftp backend shells out to sftp, which has none of the
 # flags above and would otherwise refuse the storage host as unknown.
@@ -510,19 +617,24 @@ printf 'credentials in place\n'
 stage_test_scripts /root/bin "$test_script_dir"
 printf 'test scripts in place, from %s\n' "$test_script_dir"
 
+# The healthcheck URL is deliberately not passed to the test: it would ping success
+# before this run deletes the box. A failed test is reported to the healthcheck here,
+# and a good one only by cleanup, after the delete returns success.
 set +e
 remote "RESTIC_REPOSITORY='$RESTORE_TEST_REPOSITORY' \
 RESTIC_PASSWORD_FILE=$scratch/restic-pass \
 RESTORE_TARGET_ROOT=$target_root \
 RESTIC_CACHE_DIR=$cache_dir \
 TMPDIR=$tmp_dir \
-HEALTHCHECKS_URL='$healthchecks' /root/bin/restore-test.sh"
+/root/bin/restore-test.sh"
 test_status=$?
 set -e
 
-# The test announces its own success, so only the failure needs saying here. Saying it
-# twice makes the log read as though two things passed.
 if [ "$test_status" -ne 0 ]; then
 	printf 'restore-standup: the restore test failed with status %s\n' "$test_status" >&2
+	[ -z "$healthchecks" ] || ping_url "$healthchecks/fail"
+	exit "$test_status"
 fi
-exit "$test_status"
+# The restore passed. cleanup deletes the box and only then signals success; the exit
+# status it chooses is the run's.
+exit 0

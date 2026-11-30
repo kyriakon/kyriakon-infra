@@ -410,5 +410,7 @@ printf 'restore test passed\n'
 
 # This script is run by scripts/restore-standup.sh, over ssh, on a box that exists
 # for the length of the run: cron on the mail box creates it, runs this with
-# RESTIC_REPOSITORY, RESTIC_PASSWORD_FILE and HEALTHCHECKS_URL in the environment,
-# and deletes it again. There is no crontab here, and no box of its own.
+# RESTIC_REPOSITORY and RESTIC_PASSWORD_FILE in the environment, and deletes it
+# again. That caller withholds HEALTHCHECKS_URL, so the success ping above is for a
+# hand run; the weekly run pings success only after the box is confirmed deleted.
+# There is no crontab here, and no box of its own.
