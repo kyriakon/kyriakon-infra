@@ -750,11 +750,14 @@ async fn a_draft_from_before_the_address_pages_moved_is_migrated_onto_this_order
     );
 }
 
-/// A mailed key reaches the application the way the spec describes: the body's
-/// two mailboxes keep their order, and the material is the block that arrived by
-/// mail rather than an empty answer.
+/// A mailed key reaches the application the way the spec describes: a body whose
+/// keys arrive in reverse order still files both stored forms in the declared
+/// mailbox order, and the material is the block that arrived by mail rather than
+/// an empty answer.
 #[tokio::test]
 async fn a_mailed_key_is_in_the_filed_application_in_mailbox_order() {
+    use kyriakon_control_core::mail::keycheck;
+
     let (app, dir) = handler("capsule-mail-files").await;
     let mut record = kyriakon_control_core::store::draft::Draft::new(TOKEN.to_string());
     record.answers = body_answers()
@@ -772,20 +775,15 @@ async fn a_mailed_key_is_in_the_filed_application_in_mailbox_order() {
         .answers
         .insert("body_account_names".into(), "secretary\nhall".into());
     record.answers.remove("body_mail_key");
-    record
-        .mail_keys
-        .push(kyriakon_control_core::mail::keycheck::mail_key(
-            "secretary".into(),
-            "secretary@parish.example",
-            GOOD_KEY,
-        ));
-    record
-        .mail_keys
-        .push(kyriakon_control_core::mail::keycheck::mail_key(
-            "hall".into(),
-            "hall@parish.example",
-            GOOD_KEY,
-        ));
+    let secretary = keycheck::mail_key("secretary".into(), "secretary@parish.example", GOOD_KEY);
+    let hall = keycheck::mail_key("hall".into(), "hall@parish.example", OTHER_KEY);
+    assert_ne!(
+        secretary.fingerprint, hall.fingerprint,
+        "the test needs two distinct keys"
+    );
+    // The second mailbox's key arrived first.
+    record.mail_keys.push(hall.clone());
+    record.mail_keys.push(secretary.clone());
     record.cursor = flow_path(&app.questions, &record.answers).len();
     kyriakon_control_core::store::draft::save(&app.store, &mut record)
         .await
@@ -801,11 +799,12 @@ async fn a_mailed_key_is_in_the_filed_application_in_mailbox_order() {
     assert_eq!(keys.len(), 2, "{filed}");
     assert_eq!(keys[0]["mailbox"], "secretary", "{filed}");
     assert_eq!(keys[1]["mailbox"], "hall", "{filed}");
-    assert!(
-        keys[0]["material"]
-            .as_str()
-            .is_some_and(|m| m.contains("BEGIN PGP PUBLIC KEY BLOCK")),
-        "{filed}"
+    assert_eq!(keys[0]["material"], secretary.material, "{filed}");
+    assert_eq!(keys[1]["material"], hall.material, "{filed}");
+    assert_eq!(
+        filed["answers"]["body_mail_key"],
+        format!("{}\n\n{}", secretary.material, hall.material),
+        "the answer and the records name the same sequence: {filed}"
     );
 }
 
