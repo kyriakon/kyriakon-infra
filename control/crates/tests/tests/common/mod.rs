@@ -426,6 +426,25 @@ impl Fix {
         self.path("drain.toml")
     }
 
+    /// Point this fixture's drain at `program` for the key check. The installed
+    /// binary reads its config in a process of its own, so a test can give one
+    /// pass a helper that answers differently from the one the suite shares.
+    pub fn keygen_check(&self, program: &str) {
+        let path = self.config();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let lines: Vec<String> = text
+            .lines()
+            .map(|line| {
+                if line.starts_with("keygen_check = ") {
+                    format!("keygen_check = \"{program}\"")
+                } else {
+                    line.to_string()
+                }
+            })
+            .collect();
+        std::fs::write(path, format!("{}\n", lines.join("\n"))).unwrap();
+    }
+
     /// The subscription the Stripe API stub answers with. `status` is what the
     /// retrieval returns, which is the fact `invoice.paid` checks before it
     /// extends anything. Every call is logged with its arguments, so a test can
