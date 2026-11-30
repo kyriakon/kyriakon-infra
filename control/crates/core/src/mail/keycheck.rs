@@ -194,19 +194,21 @@ pub async fn inspect_blocks_within<'a>(
 }
 
 async fn inspect_one_within(block: &str, deadline: tokio::time::Instant) -> Inspected {
-    // The local framing check stays even once the budget is spent: a block
-    // that is not a key is a refusal, never the advisory.
-    if let Err(source) = pgp::inspect_single_cert(block) {
-        return Inspected::NotArmoured(source);
-    }
+    // The local framing check runs once, inside `uninspected`, on the paths
+    // that cannot ask the helper: a block that is not a key is a refusal even
+    // when the budget is spent.
+    let advisory = |block: &str| match pgp::uninspected(block) {
+        Ok(checked) => Inspected::Checked(checked),
+        Err(source) => Inspected::NotArmoured(source),
+    };
     if tokio::time::Instant::now() >= deadline {
-        return Inspected::Checked(pgp::uninspected(block));
+        return advisory(block);
     }
     match tokio::time::timeout_at(deadline, pgp::public_key_async(block)).await {
         Ok(Ok(checked)) => Inspected::Checked(checked),
         Ok(Err(source)) => Inspected::NotArmoured(source),
         // The budget, not the key: the advisory, never a refusal.
-        Err(_) => Inspected::Checked(pgp::uninspected(block)),
+        Err(_) => advisory(block),
     }
 }
 
@@ -223,7 +225,10 @@ pub fn uninspected_expecting(value: &str, expected: Option<usize>) -> Vec<Inspec
     }
     blocks
         .iter()
-        .map(|block| Inspected::Checked(pgp::uninspected(block)))
+        .map(|block| match pgp::uninspected(block) {
+            Ok(checked) => Inspected::Checked(checked),
+            Err(source) => Inspected::NotArmoured(source),
+        })
         .collect()
 }
 
@@ -347,6 +352,29 @@ mod tests {
         let refused = inspect_async_expecting(CLEAN, Some(2)).await;
         assert_eq!(refused.len(), 1);
         assert!(matches!(&refused[0], Inspected::NotArmoured(_)));
+    }
+
+    /// The no-helper path is not a no-check path: a block the parser cannot
+    /// read is still refused locally, and only a real certificate gets the
+    /// advisory that files.
+    #[test]
+    fn an_uninspected_answer_still_validates_each_block_locally() {
+        let valid = uninspected_expecting(CLEAN, Some(1));
+        assert_eq!(valid.len(), 1);
+        let checked = valid[0]
+            .checked()
+            .expect("a valid certificate gets the advisory");
+        assert!(!checked.fingerprint.is_empty());
+        assert!(valid[0].refusal().is_none());
+
+        let truncated = &CLEAN[..CLEAN.len() / 2];
+        let refused = uninspected_expecting(truncated, Some(1));
+        assert_eq!(refused.len(), 1);
+        assert!(
+            matches!(&refused[0], Inspected::NotArmoured(_)),
+            "{refused:?}"
+        );
+        assert!(refused[0].refusal().is_some());
     }
 
     #[test]

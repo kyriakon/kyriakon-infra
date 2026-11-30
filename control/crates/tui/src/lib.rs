@@ -1081,10 +1081,17 @@ fn application(
                             .map(|_| keycheck::Inspected::not_armoured())
                             .collect(),
                         _ => {
-                            let checked = filing
-                                .check(&value)
-                                .unwrap_or_else(|| pgp::uninspected(&value));
-                            vec![keycheck::Inspected::Checked(checked)]
+                            // A front-end with no portal still checks the
+                            // framing locally: only a certificate gets the
+                            // advisory, and a block it cannot read is refused.
+                            let inspected = match filing.check(&value) {
+                                Some(checked) => keycheck::Inspected::Checked(checked),
+                                None => match pgp::uninspected(&value) {
+                                    Ok(checked) => keycheck::Inspected::Checked(checked),
+                                    Err(source) => keycheck::Inspected::NotArmoured(source),
+                                },
+                            };
+                            vec![inspected]
                         }
                     });
                 let blocks = inspected.as_deref();
@@ -1730,6 +1737,8 @@ mod tests {
         forms: Vec<BTreeMap<String, String>>,
         /// The verdict the scripted handler answers, for the refusal page.
         refusal: Option<&'static str>,
+        /// A front-end with no portal, so the session uses the local advisory.
+        no_portal: bool,
     }
 
     impl Filing for Files {
@@ -1741,6 +1750,9 @@ mod tests {
         /// The scripted portal answers with a verdict; a real check runs in the
         /// handler, and this crate starts no child.
         fn check(&mut self, material: &str) -> Option<pgp::Checked> {
+            if self.no_portal {
+                return None;
+            }
             let block = pgp::blocks(material)
                 .into_iter()
                 .next()
@@ -2242,6 +2254,30 @@ mod tests {
         assert!(files.forms.is_empty(), "the refused key was filed: {seen}");
     }
 
+    /// A terminal with no portal checks the framing locally: a truncated key is
+    /// refused rather than filed under the manual-inspection advisory.
+    #[test]
+    fn a_truncated_key_is_refused_by_a_terminal_with_no_portal() {
+        let rows = rows(None);
+        let at = apply_row();
+        // The armour is complete but its body is not, so the local framing
+        // check must refuse it even though no helper may run.
+        let truncated = "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\n\
+                         -----END PGP PUBLIC KEY BLOCK-----";
+        let mut script = scripts(&person_lines_with(at, truncated, &[]));
+        let mut files = Files {
+            no_portal: true,
+            ..Files::default()
+        };
+        let (_left, seen) =
+            session_with(&rows, Mode::Plain, &mut script, &mut NoStatus, &mut files);
+        assert!(seen.contains("no key material"), "{seen}");
+        assert!(
+            files.forms.is_empty(),
+            "the truncated key was filed: {seen}"
+        );
+    }
+
     /// A paste longer than the capsule's 1024-byte prompt limit is read and
     /// filed here, because SSH has no such request limit.
     #[test]
@@ -2633,8 +2669,10 @@ mod tests {
             // The reading rules are what this test measures, so the key pages
             // get the advisory a portal-less front-end would pass; no helper
             // runs in this crate's tests.
-            let checked = pgp::uninspected(&expected);
-            let inspected = [keycheck::Inspected::Checked(checked)];
+            let inspected = [pgp::uninspected(&expected).map_or_else(
+                |_| keycheck::Inspected::not_armoured(),
+                keycheck::Inspected::Checked,
+            )];
             assert!(
                 flow_problem(
                     &page,

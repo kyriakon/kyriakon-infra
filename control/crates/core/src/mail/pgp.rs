@@ -788,20 +788,20 @@ const UNINSPECTED: &str = "The key could not be inspected automatically, so a pe
      check it against the key on the box. The application can still be filed.";
 
 /// The advisory for a key this process could not inspect: what a front-end with
-/// no portal records, and what ADR 0008 lets file. No helper runs.
-pub fn uninspected(material: &str) -> Checked {
-    match inspect_single_cert(material) {
-        Ok(Cert {
-            material,
-            fingerprint,
-        }) => Checked::reported(material, fingerprint, UNINSPECTED.to_string(), false),
-        Err(_) => Checked::reported(
-            material.trim().to_string(),
-            String::new(),
-            UNINSPECTED.to_string(),
-            false,
-        ),
-    }
+/// no portal records, and what ADR 0008 lets file. No helper runs, but the
+/// local structural check does: only a certificate gets the advisory, and a
+/// block it cannot read is the same refusal the helper path returns.
+pub fn uninspected(material: &str) -> Result<Checked, Error> {
+    let Cert {
+        material,
+        fingerprint,
+    } = inspect_single_cert(material)?;
+    Ok(Checked::reported(
+        material,
+        fingerprint,
+        UNINSPECTED.to_string(),
+        false,
+    ))
 }
 
 /// The User ID and user-attribute packets a key would publish, as warnings

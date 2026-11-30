@@ -207,9 +207,6 @@ impl App {
         material: &str,
     ) -> Result<kyriakon_control_core::mail::pgp::Checked, kyriakon_control_core::mail::Error> {
         use kyriakon_control_core::mail::pgp;
-        // A block that is not one public key is a refusal, not an advisory, and
-        // the error names which shape was wrong.
-        pgp::inspect_single_cert(material)?;
         match self.inspections.clone().try_acquire_owned() {
             Ok(_permit) => {
                 let checked = pgp::public_key_async(material).await?;
@@ -218,8 +215,10 @@ impl App {
                 }
                 Ok(checked)
             }
-            // ADR 0008: a key this busy handler cannot inspect still files.
-            Err(_) => Ok(pgp::uninspected(material)),
+            // ADR 0008: a key this busy handler cannot inspect still files. The
+            // local framing check inside `uninspected` refuses a non-key and
+            // supplies the fingerprint the helper would have reported.
+            Err(_) => Ok(pgp::uninspected(material)?),
         }
     }
 
