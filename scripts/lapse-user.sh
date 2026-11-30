@@ -323,10 +323,9 @@ SH
 					"$1" "$rc" "$(cat "$err")" >&2
 				return 1
 			fi
-			printf 'debug sshd %s (%s bytes):\n%s\n' "$1" \
-				"$(printf '%s' "$out" | wc -c | tr -d ' ')" \
-				"$(printf '%s\n' "$out" | head -5)" >&2
-			printf '%s\n' "$out" | awk -v k="$3" '$1 == k { print $2 }'
+			# OpenBSD's -T dump capitalises the keyword (DisableForwarding) while
+			# the workstation build does not, so compare the name case-folded.
+			printf '%s\n' "$out" | awk -v k="$3" 'tolower($1) == k { print $2 }'
 		}
 		check "active member port 22 keeps forwarding disabled" \
 			"$(policy "$policy_dir/active" 22 disableforwarding)" yes
