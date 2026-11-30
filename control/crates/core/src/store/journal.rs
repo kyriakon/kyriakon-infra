@@ -20,7 +20,10 @@ use crate::store::{CreditProgress, Error, JournalLine, RefundProgress, Store};
 /// The journal's lines, indexed by intent id. The index is behind a lock only
 /// because [`Journal::append`] takes `&self`; it is never held across an await.
 pub struct Journal {
-    index: Mutex<Index>,
+    /// Boxed so the whole index does not sit inline in every future that holds
+    /// a journal; the drain's pass future is already large enough to crowd the
+    /// stack a test runtime gives it. The lock is never held across an await.
+    index: Mutex<Box<Index>>,
 }
 
 #[derive(Default)]
@@ -45,6 +48,10 @@ struct Index {
     credits: HashMap<String, CreditProgress>,
     /// Intent id → the balance its first `applying` refund line recorded.
     refunds: HashMap<String, RefundProgress>,
+    /// Intent id → the account its `applying` deletion line named. A group's
+    /// deletion writes the same kind and is excluded by its domain, so only an
+    /// account's erasure is reachable here.
+    deletes: HashMap<String, String>,
 }
 
 #[derive(Default, Clone)]
@@ -55,6 +62,12 @@ struct Failure {
 }
 
 impl Index {
+    fn applied(&self, id: &str) -> bool {
+        self.outcomes
+            .get(id)
+            .is_some_and(|outcomes| outcomes.contains("applied"))
+    }
+
     fn remember(&mut self, at: usize, line: &JournalLine) {
         self.lines = at + 1;
         self.outcomes
@@ -103,6 +116,16 @@ impl Index {
             if let Some(refund) = line.refund.clone() {
                 self.refunds.entry(line.intent.clone()).or_insert(refund);
             }
+            // A group's deletion writes the same kind; its domain tells the two
+            // apart, and its record stops the group's own sweep from stranding.
+            if line.kind == "delete"
+                && line.application.domain.is_none()
+                && !line.application.username.is_empty()
+            {
+                self.deletes
+                    .entry(line.intent.clone())
+                    .or_insert_with(|| line.application.username.clone());
+            }
         }
         // A decision that has taken effect is single-use, and this is the only
         // record of it the handler cannot write. The first line wins, as the
@@ -143,7 +166,7 @@ impl Journal {
             .jsonl_each(|at, line: &JournalLine| index.remember(at, line))
             .await?;
         Ok(Journal {
-            index: Mutex::new(index),
+            index: Mutex::new(Box::new(index)),
         })
     }
 
@@ -253,7 +276,33 @@ impl Journal {
         self.lock().refunds.get(id).cloned()
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Index> {
+    /// The account deletions that began and never recorded `applied`, as
+    /// (intent id, username). A deletion that removed the account directory but
+    /// failed the publication or the keyring step has no record for a sweep to
+    /// enumerate, so this is what a later pass resumes from (#1074).
+    pub fn pending_deletes(&self) -> Vec<(String, String)> {
+        let index = self.lock();
+        index
+            .deletes
+            .iter()
+            .filter(|(id, _)| !index.applied(id))
+            .map(|(id, username)| (id.clone(), username.clone()))
+            .collect()
+    }
+
+    /// The one pending deletion for `username`, for the retry that reaches
+    /// `delete_account` after the record has gone and has to finish its
+    /// `applied` line. A finished deletion returns nothing.
+    pub fn pending_delete_for(&self, username: &str) -> Option<String> {
+        let index = self.lock();
+        index
+            .deletes
+            .iter()
+            .find(|(id, name)| name.as_str() == username && !index.applied(id))
+            .map(|(id, _)| id.clone())
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Box<Index>> {
         // The index is only ever held for a lookup or one insertion, so a panic
         // poisoning it leaves nothing half-written to protect against.
         self.index
