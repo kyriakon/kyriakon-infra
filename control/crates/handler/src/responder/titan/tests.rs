@@ -4,6 +4,14 @@ use super::super::{App, MAX_TITAN_BODY};
 use super::{proxy_address, titan_answer, titan_params};
 use crate::responder::test_support::*;
 
+use std::future::Future;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+
+use kyriakon_control_core::mail::keycheck;
+use kyriakon_control_core::store::draft;
+use tokio::io::{AsyncRead, ReadBuf};
+
 /// One Titan exchange: the request line (and any PROXY line) and a body, put in
 /// front of the handler together. The leftover count is what the handler did not
 /// read, which is how a refusal proves it left the body alone.
@@ -254,6 +262,118 @@ async fn a_body_draft_takes_one_key_per_mailbox_over_titan() {
     );
     assert_eq!(leftover, body.len(), "the refusal reads no body: {reply}");
     assert_eq!(read_draft(&dir, TOKEN).mail_keys.len(), 2);
+}
+
+/// A body reader that runs a concurrent draft write after the request line has
+/// been read and before it yields the body, which is the moment another upload
+/// could fill the mailbox this one was bound to.
+struct FillsFirstMailbox<'a> {
+    line: &'a [u8],
+    body: &'a [u8],
+    pos: usize,
+    fill: Option<Pin<Box<dyn Future<Output = ()> + 'a>>>,
+}
+
+impl AsyncRead for FillsFirstMailbox<'_> {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        if this.pos < this.line.len() {
+            let rest = &this.line[this.pos..];
+            let take = rest.len().min(buf.remaining());
+            buf.put_slice(&rest[..take]);
+            this.pos += take;
+            return Poll::Ready(Ok(()));
+        }
+        let mut filled = false;
+        if let Some(fill) = this.fill.as_mut() {
+            match fill.as_mut().poll(cx) {
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(()) => filled = true,
+            }
+        }
+        if filled {
+            this.fill = None;
+        }
+        let at = this.pos - this.line.len();
+        let rest = &this.body[at..];
+        let take = rest.len().min(buf.remaining());
+        buf.put_slice(&rest[..take]);
+        this.pos += take;
+        Poll::Ready(Ok(()))
+    }
+}
+
+/// An upload stays bound to the mailbox chosen before its body was read. When
+/// another upload fills that mailbox while the body is in flight, this one asks
+/// the client to retry instead of filing its key under the next mailbox.
+#[tokio::test]
+async fn an_in_flight_upload_keeps_its_mailbox_and_asks_for_a_retry() {
+    let (app, dir) = handler("titan-mailbox-race").await;
+    let mut record = draft::Draft::new(TOKEN.to_string());
+    for (key, value) in [
+        ("whose", "body"),
+        ("body_addresses", "secretary: own\nhall: own"),
+        ("body_account_names", "secretary\nhall"),
+    ] {
+        record.answers.insert(key.to_string(), value.to_string());
+    }
+    draft::save(&app.store, &mut record).await.unwrap();
+
+    // The intervening upload fills the first mailbox the route would choose.
+    let fill = async {
+        app.store
+            .update_draft(TOKEN, |record| {
+                record.mail_keys.push(keycheck::mail_key(
+                    "secretary".to_string(),
+                    "secretary@kyriakon.net",
+                    GOOD_KEY,
+                ));
+                Ok::<_, crate::responder::Error>(((), true))
+            })
+            .await
+            .unwrap();
+    };
+
+    let body = GOOD_KEY.as_bytes();
+    let head = format!(
+        "titan://signup.kyriakon.net:1966/key;size={};token={TOKEN}\r\n",
+        body.len()
+    );
+    let mut reader = FillsFirstMailbox {
+        line: head.as_bytes(),
+        body,
+        pos: 0,
+        fill: Some(Box::pin(fill)),
+    };
+    let (reply, _address) = titan_answer(&mut reader, &app, Some("203.0.113.10"))
+        .await
+        .expect("the request is readable");
+    let reply = String::from_utf8_lossy(&reply.head()).into_owned();
+    assert_eq!(
+        reply,
+        "40 The draft changed while the key was in flight; try again\r\n"
+    );
+
+    let filed = read_draft(&dir, TOKEN);
+    assert_eq!(
+        filed.mail_keys.len(),
+        1,
+        "the upload writes nothing over the intervening key"
+    );
+    assert_eq!(filed.mail_keys[0].mailbox, "secretary");
+    assert_eq!(
+        filed.mail_keys[0].fingerprint,
+        keycheck::mail_key("secretary".to_string(), "secretary@kyriakon.net", GOOD_KEY).fingerprint,
+        "the second mailbox is not filed on a retry"
+    );
+    assert!(
+        !filed.mail_keys.iter().any(|k| k.mailbox == "hall"),
+        "the upload is not retargeted to the other mailbox"
+    );
 }
 
 /// A zero-byte upload is a link being opened, so it answers and files nothing.
