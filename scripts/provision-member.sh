@@ -260,6 +260,42 @@ member_key_body() {
 	authorized_keys_restricted "$member_key_source"
 }
 
+# check_public_key <file>: the file the caller named can become an
+# authorized_keys line. Only bare key lines are accepted. An authorized_keys
+# line may carry options before its key type, and the source must not: the
+# installer writes the one option a member key takes, `restrict`, in front of
+# each line itself, and the port decides whether a session is the sftp upload or
+# the git session, not a forced command. A line that begins with anything but a
+# key type is refused here rather than installed into an account root later
+# authenticates against. A type-only check passes a line whose blob is cut short,
+# and sshd reads the blob's own algorithm and fields rather than the text before
+# it; ssh-keygen parses the whole key, so it is the second gate the drain's check
+# has. Prints the reason and returns non-zero on refusal.
+check_public_key() {
+	typeset file
+	file=$1
+	if [ ! -f "$file" ]; then
+		printf 'no such public key file: %s\n' "$file" >&2
+		return 1
+	fi
+	if [ ! -s "$file" ]; then
+		printf 'public key file is empty: %s\n' "$file" >&2
+		return 1
+	fi
+	if ! awk 'NF && $1 !~ /^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp[0-9]+|sk-[a-z0-9-]+@openssh\.com)$/ { exit 1 }' "$file"; then
+		printf '%s is not a bare SSH public key file: a line begins with something\n' "$file" >&2
+		printf 'other than a key type. The restrict option is added by this script,\n' >&2
+		printf 'so the source carries none.\n' >&2
+		return 1
+	fi
+	if ! ssh-keygen -l -f "$file" >/dev/null 2>&1; then
+		printf '%s is not a key sshd will accept: the key material is truncated\n' "$file" >&2
+		printf 'or does not match the type on its line\n' >&2
+		return 1
+	fi
+	return 0
+}
+
 # --- the member's own address -----------------------------------------------
 #
 # The virtual table is the whole answer for the local dispatcher: a lookup that
@@ -702,6 +738,21 @@ self_test() {
 	check "and the installed key is left as it was" \
 		"$(cat "$key_fixture")" "restrict ssh-ed25519 AAAAexample alice@example"
 
+	# The gate the live run applies before it builds anything. A real key
+	# passes; a blob cut short and a blob of another type are refused.
+	ssh-keygen -q -t ed25519 -N '' -C self-test -f "$tree/ssh-key" >/dev/null 2>&1
+	rc=0
+	( check_public_key "$tree/ssh-key.pub" ) >/dev/null 2>&1 || rc=$?
+	check "a valid ed25519 key passes the gate" "$rc" 0
+	awk '{ print $1, substr($2, 1, 20), $3 }' "$tree/ssh-key.pub" >"$tree/truncated.pub"
+	rc=0
+	( check_public_key "$tree/truncated.pub" ) >/dev/null 2>&1 || rc=$?
+	check "a truncated key is refused before any write" "$rc" 1
+	awk '{ print "ssh-rsa", $2, $3 }' "$tree/ssh-key.pub" >"$tree/mismatched.pub"
+	rc=0
+	( check_public_key "$tree/mismatched.pub" ) >/dev/null 2>&1 || rc=$?
+	check "a key whose type and blob disagree is refused" "$rc" 1
+
 	# ensure_dir's contract, which the changed flag is read from: 1 when the
 	# directory is already right and 0 when it corrected it. The owner and group
 	# are this run's for the same reason put_key's are.
@@ -1101,36 +1152,8 @@ fi
 # the caller asked for it, and building the member without the key they asked
 # about would silently ignore them.
 if [ "$have_key" = yes ]; then
-	if [ ! -f "$key_src" ]; then
-		printf 'no such public key file: %s\n' "$key_src" >&2
-		exit 1
-	fi
-	if [ ! -s "$key_src" ]; then
-		printf 'public key file is empty: %s\n' "$key_src" >&2
-		exit 1
-	fi
-
-	# Only bare key lines, checked before anything is built. An authorized_keys
-	# line may carry options before its key type, and the source must not: the
-	# installer writes the one option a member key takes, `restrict`, in front
-	# of each line itself, and the port decides whether a session is the sftp
-	# upload or the git session, not a forced command. A line that begins with
-	# anything but a key type is refused here rather than installed into an
-	# account root later authenticates against.
-	if ! awk 'NF && $1 !~ /^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp[0-9]+|sk-[a-z0-9-]+@openssh\.com)$/ { exit 1 }' "$key_src"; then
-		printf '%s is not a bare SSH public key file: a line begins with something\n' "$key_src" >&2
-		printf 'other than a key type. The restrict option is added by this script,\n' >&2
-		printf 'so the source carries none.\n' >&2
-		exit 1
-	fi
-	# A type-only check passes a line whose blob is cut short, and sshd reads the
-	# blob's own algorithm and fields rather than the text before it. ssh-keygen
-	# parses the whole key, so this is the second gate the drain's check has.
-	if ! ssh-keygen -l -f "$key_src" >/dev/null 2>&1; then
-		printf '%s is not a key sshd will accept: the key material is truncated\n' "$key_src" >&2
-		printf 'or does not match the type on its line\n' >&2
-		exit 1
-	fi
+	# Checked before anything is built, so a refused key never reaches a path.
+	check_public_key "$key_src" || exit 1
 fi
 
 # --- paths ------------------------------------------------------------------
