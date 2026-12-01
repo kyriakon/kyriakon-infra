@@ -284,7 +284,9 @@ smtpd_running() { rcctl check smtpd >/dev/null 2>&1; }
 
 # mail_activation_mark <address>: record that a row write is about to make this
 # address live. Exit rather than continue unmarked: a table row whose restart is
-# never retried is the defect this marker exists to stop.
+# never retried is the defect this marker exists to stop. Written through
+# write_atomic, so a reader sees the old marker or the whole new one and a
+# killed run never leaves a truncated file.
 mail_activation_mark() {
 	typeset dir=${activation_marker%/*}
 	if [ "$dir" != "$activation_marker" ] && [ ! -d "$dir" ]; then
@@ -293,10 +295,18 @@ mail_activation_mark() {
 			exit 1
 		}
 	fi
-	printf '%s\n' "$1" >"$activation_marker" || {
+	activation_marker_address=$1
+	write_atomic "$activation_marker" "" 0644 activation_marker_body || {
 		printf 'could not record the pending mail restart in %s\n' "$activation_marker" >&2
 		exit 1
 	}
+}
+
+# write_atomic's body contract is no arguments, so the address is handed
+# through this variable.
+activation_marker_address=
+activation_marker_body() {
+	printf '%s\n' "$activation_marker_address"
 }
 
 # mail_from_ensure <address> <account>: add the address to the account's sender
@@ -349,17 +359,17 @@ activate_mail() {
 				"$smtpd_conf" "$dkim_domains_table" >&2
 	fi
 	if [ ! -f "$smtpd_conf" ]; then
-		printf 'note: %s added but there is no %s to check; run the mail deploy\n' \
+		printf 'could not activate %s: there is no %s to check; run the mail deploy\n' \
 			"$address" "$smtpd_conf" >&2
 		return 1
 	fi
 	if ! smtpd_ok; then
-		printf 'note: %s added but smtpd -n rejected %s; the running daemon was left alone, fix the configuration and retry\n' \
+		printf 'could not activate %s: smtpd -n rejected %s; the running daemon was left alone, fix the configuration and retry\n' \
 			"$address" "$smtpd_conf" >&2
 		return 1
 	fi
 	if ! restart_smtpd || ! smtpd_running; then
-		printf 'note: %s added but smtpd could not be restarted; retry provisioning before mail is delivered\n' \
+		printf 'could not restart smtpd for %s; retry provisioning before mail is delivered\n' \
 			"$address" >&2
 		return 1
 	fi
@@ -552,7 +562,9 @@ self_test() {
 	check "and the address row is already written" \
 		"$(grep -c '^frank@kyriakon.net: frank$' "$virtuals")" 1
 	check "and the failure names the retry" \
-		"$(grep -c 'could not be restarted' "$tree/restart-fail.out")" 1
+		"$(grep -c 'retry provisioning' "$tree/restart-fail.out")" 1
+	check "and the fatal line starts with could not" \
+		"$(grep -c '^could not restart smtpd for frank' "$tree/restart-fail.out")" 1
 
 	restart_smtpd() { printf 'rcctl restart smtpd\n' >>"$restarts"; }
 	: >"$restarts"
@@ -592,6 +604,8 @@ self_test() {
 		"$(wc -l < "$restarts" | tr -d ' ')" 0
 	check "and the refusal names the check" \
 		"$(grep -c 'smtpd -n rejected' "$tree/check-fail.out")" 1
+	check "and the fatal line starts with could not" \
+		"$(grep -c '^could not activate grace' "$tree/check-fail.out")" 1
 
 	smtpd_ok() { return 0; }
 	: >"$restarts"
@@ -602,6 +616,28 @@ self_test() {
 		"$(grep -c '^rcctl restart smtpd$' "$restarts")" 1
 	check "and clears the pending marker" \
 		"$([ -e "$activation_marker" ] && printf present || printf gone)" gone
+
+	# The marker is a live file, so a new activation must replace it whole rather
+	# than truncate it: a killed writer must not leave a half address for the
+	# next run to read. A plain redirect keeps the inode; write_atomic renames a
+	# candidate over it.
+	changed=no
+	user=heidi
+	printf 'hello: oliver' > "$virtuals"
+	printf 'oliver: oliver@kyriakon.net' > "$mail_from_table"
+	printf 'old@kyriakon.net\n' > "$activation_marker"
+	marker_inode=$(stat -f '%i' "$activation_marker")
+	: >"$restarts"
+	restart_smtpd() { return 1; }
+	mail_run=0
+	ensure_mail_address > "$tree/marker-atomic.out" 2>&1 || mail_run=$?
+	check "a failed restart leaves the new marker" "$mail_run" 1
+	check "and it names this attempt's address" \
+		"$(cat "$activation_marker")" "heidi@kyriakon.net"
+	check "and the marker was replaced atomically" \
+		"$([ "$(stat -f '%i' "$activation_marker")" != "$marker_inode" ] && printf yes || printf no)" yes
+	restart_smtpd() { printf 'rcctl restart smtpd\n' >>"$restarts"; }
+	rm -f "$activation_marker"
 
 	# The post-condition the run ends with: a path in the shape it wants passes,
 	# and one whose mode has drifted fails. Both run in a subshell because
