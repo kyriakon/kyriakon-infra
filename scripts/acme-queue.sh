@@ -373,6 +373,15 @@ identifiers_resolve() {
 	resolve_ok "www.$1"
 }
 
+# certificate_ready <name> : both halves of the pair relayd reads are present
+# and non-empty. A zero-length fullchain is an interrupted acme-client write,
+# and a fullchain with no private key is the half pair that stops
+# relayd-members from writing the keypair; neither is an issued certificate, so
+# neither is applied or closed as one.
+certificate_ready() {
+	[ -s "$ssl_dir/$1.fullchain.pem" ] && [ -s "$ssl_private/$1.key" ]
+}
+
 # next_attempt <list> [<member_wait> <own_wait>] : the oldest name in the
 # "<mtime> <path>" list whose lane is open and whose records resolve, or nothing
 # when none is. The waits default to 0, so a caller that does not gate gets the
@@ -381,26 +390,28 @@ identifiers_resolve() {
 # and a member name at the burst limit does not hold an own-domain order. A name
 # that does not resolve is skipped too, and the queue moves past one member's
 # missing record rather than stopping on it (see the header). A name whose
-# certificate is already on disk is an activation retry: it is remembered and
-# used only when no name is waiting for a first issue, so one failed apply does
-# not hold the requests behind it. Skipped silently, not announced: a pass that
-# attempts nothing prints nothing, and a name that never resolves is reported by
-# its age through the monitor. Returns 0 either way; the caller reads the
-# printed name.
+# certificate pair is already complete and non-empty is an activation retry: it
+# is remembered and used only when no name is waiting for a first issue, so one
+# failed apply does not hold the requests behind it. A retry needs neither a lane
+# slot nor a record lookup, because it orders nothing: it bypasses both gates so
+# a closed refill window cannot stall an activation. Skipped silently, not
+# announced: a pass that attempts nothing prints nothing, and a name that never
+# resolves is reported by its age through the monitor. Returns 0 either way; the
+# caller reads the printed name.
 next_attempt() {
 	typeset list="$1" member_wait="${2:-0}" own_wait="${3:-0}" retry=''
 	while read -r mtime path; do
 		[ -n "$path" ] || continue
 		name=${path##*/}
+		if certificate_ready "$name"; then
+			[ -n "$retry" ] || retry="$name"
+			continue
+		fi
 		case "$name" in
 		*.kyriakon.net) [ "$member_wait" -eq 0 ] || continue ;;
 		*) [ "$own_wait" -eq 0 ] || continue ;;
 		esac
 		identifiers_resolve "$name" || continue
-		if [ -f "$ssl_dir/$name.fullchain.pem" ]; then
-			[ -n "$retry" ] || retry="$name"
-			continue
-		fi
 		printf '%s' "$name"
 		return 0
 	done <<EOF
@@ -482,24 +493,32 @@ apply_member() {
 # attempt <name> : the one attempt of a pass. Records the attempt whatever happens,
 # closes the request only once the vhost and keypair are applied, and mails the
 # outcome on every path: cron mails a job's output under a subject of its own, so
-# the report is the mail and nothing is printed. A certificate already on disk is
-# the retry of an activation a previous pass could not finish, so it is applied
-# without asking the CA again. On any outcome but success the request is left
-# pending and the run exits 1, because a swallowed refusal is a member who waits
-# for nothing.
+# the report is the mail and nothing is printed. A complete certificate pair
+# already on disk is the retry of an activation a previous pass could not finish,
+# so it is applied without asking the CA again. On any outcome but success the
+# request is left pending and the run exits 1, because a swallowed refusal is a
+# member who waits for nothing.
 attempt() {
 	typeset apply_owner hint
 	name="$1"
 	cert="$ssl_dir/$name.fullchain.pem"
+	key="$ssl_private/$name.key"
 	rc=0
-	if [ -f "$cert" ]; then
-		# The certificate is already there, so the previous pass got as far as
-		# issuance and failed the apply. Acme-client would answer 2 for a current
+	if certificate_ready "$name"; then
+		# The pair is already there, so the previous pass got as far as issuance
+		# and failed the apply. Acme-client would answer 2 for a current
 		# certificate without asking the CA; the same answer is taken here
 		# without running it, so a retry never orders again or spends a slot.
 		rc=2
 		log=''
 	else
+		# A zero-length fullchain is an interrupted acme-client write, and a
+		# fullchain with no key is the half pair the previous code applied and
+		# then closed. Acme-client reads either as a current certificate and
+		# never rewrites the missing half, so remove the orphan and order again.
+		if [ -e "$cert" ] || [ -e "$key" ]; then
+			rm -f "$cert" "$key"
+		fi
 		log=$("$client" "$name" 2>&1) || rc=$?
 		# rc 2 means the certificate was already current, which is a renewal: it
 		# spends none of the registered domain's fifty and no authorization failure,
@@ -510,9 +529,13 @@ attempt() {
 	fi
 	case "$rc" in
 	0 | 2)
-		# 0 issued or renewed; 2 still current. Either way the certificate is in
-		# place and the request's remaining work is the apply.
-		[ -f "$cert" ] || die "$name: acme-client exited $rc but $cert is not there"
+		# 0 issued or renewed; 2 still current. Either way the pair must be in
+		# place and the request's remaining work is the apply. A missing or
+		# empty half is a finding, not an issued certificate: applying it would
+		# skip the relayd keypair and close the request with no renewal to
+		# revisit it.
+		[ -s "$cert" ] || die "$name: acme-client exited $rc but $cert is missing or empty"
+		[ -s "$key" ] || die "$name: acme-client exited $rc but $key is missing or empty"
 		# The certificate is the trigger for the name's two remaining pieces: the
 		# vhost behind the relay and the relayd keypair line. Both are applied
 		# here rather than left for a human, because nothing else runs on a new
@@ -672,9 +695,10 @@ run() {
 	acme_lock_held=$lock
 
 	now=$(date +%s)
-	# Each lane has its own window, and only the lanes decide whether this pass has
-	# anything to do. Both closed is checked before the DNS lookups below, so a
-	# pass that cannot attempt anything costs no resolver traffic.
+	# Each lane has its own window, and next_attempt skips a name whose lane is
+	# closed before its DNS lookup, so a pass that can order nothing costs no
+	# resolver traffic. An activation retry is exempt from both windows: its
+	# certificate is already issued, so it waits on nothing but a pass.
 	# A pass with nothing to do prints nothing. cron mails the output of a job, so
 	# a line here is a line in the operator's inbox every fifteen minutes: this
 	# queue is empty or inside a refill window for almost every pass it makes.
@@ -683,10 +707,6 @@ run() {
 	# running commentary.
 	member_wait=$(minutes_until_member_slot "$now")
 	own_wait=$(minutes_until_own_slot "$now")
-	if [ "$member_wait" -gt 0 ] && [ "$own_wait" -gt 0 ]; then
-		release_acme_lock
-		return 0
-	fi
 
 	list=$(pending_oldest_first)
 	if [ -z "$list" ]; then
@@ -869,7 +889,7 @@ STUB
 #!/bin/sh
 # args: -t A <name>
 case "$3" in
-ok.kyriakon.net | a.kyriakon.net | parish.example | www.both.example | both.example) exit 0 ;;
+ok.kyriakon.net | a.kyriakon.net | parish.example | www.both.example | both.example | empty-retry.kyriakon.net | keyless-retry.kyriakon.net) exit 0 ;;
 *) exit 1 ;;
 esac
 STUB
@@ -908,18 +928,21 @@ STUB
 	# step from the hook fails here. The client and both drain scripts are stubs,
 	# and the certificate lands in a throwaway ssl directory.
 	ssl_dir="$work/ssl"
+	ssl_private="$work/ssl-private"
 	ACME_TEST_SSL="$ssl_dir"
-	export ACME_TEST_SSL
+	ACME_TEST_SSL_PRIVATE="$ssl_private"
+	export ACME_TEST_SSL ACME_TEST_SSL_PRIVATE
 	member_log="$work/attempts.kyriakon.net"
 	own_log="$work/attempts.own-domain"
 	: > "$member_log"
 	: > "$own_log"
 	pending_dir="$work/apply-pending"
 	drain_scripts="$work/drain"
-	mkdir -p "$ssl_dir" "$pending_dir" "$drain_scripts"
+	mkdir -p "$ssl_dir" "$ssl_private" "$pending_dir" "$drain_scripts"
 	cat > "$work/bin/acme-client" <<STUB
 #!/bin/sh
-: > "\$ACME_TEST_SSL/\$1.fullchain.pem"
+printf 'certificate\n' > "\$ACME_TEST_SSL/\$1.fullchain.pem"
+printf 'key\n' > "\$ACME_TEST_SSL_PRIVATE/\$1.key"
 STUB
 	cat > "$drain_scripts/provision-member-web.sh" <<STUB
 #!/bin/sh
@@ -936,6 +959,20 @@ STUB
 	chmod 0700 "$work/bin/acme-client" "$drain_scripts/provision-member-web.sh" \
 		"$drain_scripts/provision-group-web.sh" "$drain_scripts/cron-apply.sh"
 	client="$work/bin/acme-client"
+	# A retry needs both halves: an empty or keyless fullchain is still a first
+	# issue, and a complete pair bypasses a closed lane because it orders nothing.
+	: > "$ssl_dir/empty-retry.kyriakon.net.fullchain.pem"
+	check "an empty fullchain is not an activation retry" \
+		"$(next_attempt "10 $pending_dir/empty-retry.kyriakon.net
+20 $pending_dir/ok.kyriakon.net")" "empty-retry.kyriakon.net"
+	printf 'certificate\n' > "$ssl_dir/keyless-retry.kyriakon.net.fullchain.pem"
+	check "a fullchain with no key is not an activation retry" \
+		"$(next_attempt "10 $pending_dir/keyless-retry.kyriakon.net
+20 $pending_dir/ok.kyriakon.net")" "keyless-retry.kyriakon.net"
+	printf 'certificate\n' > "$ssl_dir/retry.kyriakon.net.fullchain.pem"
+	printf 'key\n' > "$ssl_private/retry.kyriakon.net.key"
+	check "a complete pair is retried though its lane is closed" \
+		"$(next_attempt "10 $pending_dir/retry.kyriakon.net" 120 120)" "retry.kyriakon.net"
 	: > "$pending_dir/alice.kyriakon.net"
 	mode=run
 	attempt alice.kyriakon.net > "$work/attempt.out" 2>&1
@@ -991,7 +1028,8 @@ apply --web"
 	# the burst count reads.
 	cat > "$work/bin/acme-current" <<STUB
 #!/bin/sh
-: > "\$ACME_TEST_SSL/\$1.fullchain.pem"
+printf 'certificate\n' > "\$ACME_TEST_SSL/\$1.fullchain.pem"
+printf 'key\n' > "\$ACME_TEST_SSL_PRIVATE/\$1.key"
 exit 2
 STUB
 	chmod 0700 "$work/bin/acme-current"
@@ -1003,6 +1041,41 @@ STUB
 		"$([ -e "$pending_dir/carol.kyriakon.net" ] && printf yes || printf no)" no
 	check "and is not counted as a member attempt" \
 		"$(wc -l < "$member_log" | tr -d ' ')" "$member_before"
+	client="$work/bin/acme-client"
+
+	# An empty fullchain is an interrupted acme-client write, and a fullchain
+	# with no key is the half pair that must be reissued rather than applied and
+	# closed. Both are orphans: the client is called and writes the full pair,
+	# so a pass that treats either as already issued fails the call count.
+	: > "$work/pair-calls"
+	cat > "$work/bin/acme-pair" <<STUB
+#!/bin/sh
+printf 'client %s\n' "\$1" >> '$work/pair-calls'
+printf 'certificate\n' > "\$ACME_TEST_SSL/\$1.fullchain.pem"
+printf 'key\n' > "\$ACME_TEST_SSL_PRIVATE/\$1.key"
+STUB
+	chmod 0700 "$work/bin/acme-pair"
+	client="$work/bin/acme-pair"
+	: > "$pending_dir/empty.kyriakon.net"
+	: > "$ssl_dir/empty.kyriakon.net.fullchain.pem"
+	: > "$ssl_dir/empty.kyriakon.net.key"
+	attempt empty.kyriakon.net > "$work/empty.out" 2>&1
+	check "an empty fullchain is not treated as issued" \
+		"$(wc -l < "$work/pair-calls" | tr -d ' ')" 1
+	check "and the client's pair closes its request" \
+		"$([ -e "$pending_dir/empty.kyriakon.net" ] && printf yes || printf no)" no
+	check "and the fullchain is non-empty after the order" \
+		"$([ -s "$ssl_dir/empty.kyriakon.net.fullchain.pem" ] && printf yes || printf no)" yes
+	: > "$pending_dir/keyless.kyriakon.net"
+	printf 'certificate\n' > "$ssl_dir/keyless.kyriakon.net.fullchain.pem"
+	rm -f "$ssl_private/keyless.kyriakon.net.key"
+	attempt keyless.kyriakon.net > "$work/keyless.out" 2>&1
+	check "a fullchain with no key is reissued, not applied" \
+		"$(wc -l < "$work/pair-calls" | tr -d ' ')" 2
+	check "and the client's key closes its request" \
+		"$([ -e "$pending_dir/keyless.kyriakon.net" ] && printf yes || printf no)" no
+	check "and the missing key is written" \
+		"$([ -s "$ssl_private/keyless.kyriakon.net.key" ] && printf yes || printf no)" yes
 	client="$work/bin/acme-client"
 
 	# A transient apply failure must not close the request. The first pass issues
@@ -1019,7 +1092,8 @@ printf 'client %s\n' "\$1" >> '$work/client-calls'
 if [ -f "\$ACME_TEST_SSL/\$1.fullchain.pem" ]; then
 	exit 2
 fi
-: > "\$ACME_TEST_SSL/\$1.fullchain.pem"
+printf 'certificate\n' > "\$ACME_TEST_SSL/\$1.fullchain.pem"
+printf 'key\n' > "\$ACME_TEST_SSL_PRIVATE/\$1.key"
 STUB
 	cat > "$drain_scripts/cron-apply.sh" <<STUB
 #!/bin/sh
@@ -1036,9 +1110,11 @@ STUB
 	member_log="$queue_dir/attempts.kyriakon.net"
 	own_log="$queue_dir/attempts.own-domain"
 	ssl_dir="$work/ssl-retry"
+	ssl_private="$work/ssl-retry-private"
 	ACME_TEST_SSL="$ssl_dir"
-	export ACME_TEST_SSL
-	mkdir -p "$pending_dir" "$ssl_dir"
+	ACME_TEST_SSL_PRIVATE="$ssl_private"
+	export ACME_TEST_SSL ACME_TEST_SSL_PRIVATE
+	mkdir -p "$pending_dir" "$ssl_dir" "$ssl_private"
 	: > "$pending_dir/ok.kyriakon.net"
 	code=0
 	# self_test_begin replaced the script's lock-release trap with its cleanup,
@@ -1093,9 +1169,11 @@ apply --web"
 	member_log="$run_queue/attempts.kyriakon.net"
 	own_log="$run_queue/attempts.own-domain"
 	ssl_dir="$work/ssl-run-member-closed"
+	ssl_private="$work/ssl-run-member-closed-private"
 	ACME_TEST_SSL="$ssl_dir"
-	export ACME_TEST_SSL
-	mkdir -p "$pending_dir" "$ssl_dir"
+	ACME_TEST_SSL_PRIVATE="$ssl_private"
+	export ACME_TEST_SSL ACME_TEST_SSL_PRIVATE
+	mkdir -p "$pending_dir" "$ssl_dir" "$ssl_private"
 	i=0
 	while [ "$i" -lt 40 ]; do
 		printf '%s\n' "$now" >> "$member_log"
@@ -1120,9 +1198,11 @@ apply --web"
 	member_log="$run_queue/attempts.kyriakon.net"
 	own_log="$run_queue/attempts.own-domain"
 	ssl_dir="$work/ssl-run-own-closed"
+	ssl_private="$work/ssl-run-own-closed-private"
 	ACME_TEST_SSL="$ssl_dir"
-	export ACME_TEST_SSL
-	mkdir -p "$pending_dir" "$ssl_dir"
+	ACME_TEST_SSL_PRIVATE="$ssl_private"
+	export ACME_TEST_SSL ACME_TEST_SSL_PRIVATE
+	mkdir -p "$pending_dir" "$ssl_dir" "$ssl_private"
 	: > "$member_log"
 	printf '%s\n' "$now" > "$own_log"
 	printf 'parish-secretary\n' > "$pending_dir/both.example"
@@ -1143,9 +1223,11 @@ apply --web"
 	member_log="$run_queue/attempts.kyriakon.net"
 	own_log="$run_queue/attempts.own-domain"
 	ssl_dir="$work/ssl-run-both-closed"
+	ssl_private="$work/ssl-run-both-closed-private"
 	ACME_TEST_SSL="$ssl_dir"
-	export ACME_TEST_SSL
-	mkdir -p "$pending_dir" "$ssl_dir"
+	ACME_TEST_SSL_PRIVATE="$ssl_private"
+	export ACME_TEST_SSL ACME_TEST_SSL_PRIVATE
+	mkdir -p "$pending_dir" "$ssl_dir" "$ssl_private"
 	i=0
 	while [ "$i" -lt 40 ]; do
 		printf '%s\n' "$now" >> "$member_log"
@@ -1162,10 +1244,45 @@ apply --web"
 	check "and no own-domain name" \
 		"$([ -f "$ssl_dir/both.example.fullchain.pem" ] && printf yes || printf no)" no
 
+	# An activation retry does not spend a refill slot, so both closed windows must
+	# not stop it: the pair is already issued and only the apply is left.
+	run_queue="$work/run-retry-closed"
+	queue_dir="$run_queue"
+	pending_dir="$run_queue/pending"
+	member_log="$run_queue/attempts.kyriakon.net"
+	own_log="$run_queue/attempts.own-domain"
+	ssl_dir="$work/ssl-run-retry-closed"
+	ssl_private="$work/ssl-run-retry-closed-private"
+	ACME_TEST_SSL="$ssl_dir"
+	ACME_TEST_SSL_PRIVATE="$ssl_private"
+	export ACME_TEST_SSL ACME_TEST_SSL_PRIVATE
+	mkdir -p "$pending_dir" "$ssl_dir" "$ssl_private"
+	i=0
+	while [ "$i" -lt 40 ]; do
+		printf '%s\n' "$now" >> "$member_log"
+		i=$(( i + 1 ))
+	done
+	printf '%s\n' "$now" > "$own_log"
+	printf 'certificate\n' > "$ssl_dir/ok.kyriakon.net.fullchain.pem"
+	printf 'key\n' > "$ssl_private/ok.kyriakon.net.key"
+	: > "$pending_dir/ok.kyriakon.net"
+	: > "$work/client-calls"
+	rm -f "$work/calls"
+	( run ) > "$work/run-retry-closed.out" 2>&1
+	check "a retry with an issued pair ignores both closed windows" \
+		"$([ -e "$pending_dir/ok.kyriakon.net" ] && printf yes || printf no)" no
+	check "and applies the vhost and the keypair region" \
+		"$(cat "$work/calls")" "web ok
+apply --web"
+	check "and orders nothing" \
+		"$(wc -l < "$work/client-calls" | tr -d ' ')" 0
+
 	# Back to the apply fixture's store for the remaining checks.
 	ssl_dir="$work/ssl"
+	ssl_private="$work/ssl-private"
 	ACME_TEST_SSL="$ssl_dir"
-	export ACME_TEST_SSL
+	ACME_TEST_SSL_PRIVATE="$ssl_private"
+	export ACME_TEST_SSL ACME_TEST_SSL_PRIVATE
 	member_log="$work/attempts.kyriakon.net"
 	own_log="$work/attempts.own-domain"
 	pending_dir="$work/apply-pending"
