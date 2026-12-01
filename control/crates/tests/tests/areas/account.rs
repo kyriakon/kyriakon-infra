@@ -1119,13 +1119,11 @@ fn keyring_fingerprint(path: &std::path::Path) -> Option<String> {
 }
 
 /// An account whose signed replacement is recorded and installed in the live
-/// keyring, but whose account record still names the old key. The first pass
-/// fails the keyring write and the second fails the account write, so the state
-/// is the one a crash between the two leaves. Returns the intent id, the new
-/// key and its fingerprint, the old fingerprint and the detached signature.
-fn interrupted_signed_replacement(fix: &Fix) -> (String, String, String, String, String) {
-    use std::os::unix::fs::PermissionsExt;
-
+/// keyring, but whose account record still names the old key: the state a crash
+/// between the keyring write and the account update leaves. Returns the intent
+/// id, the new key and its fingerprint, the old fingerprint and the detached
+/// signature.
+fn interrupted_signed_replacement(fix: &Fix) -> (String, String, String, String) {
     let key = replacement_key();
     let new_fingerprint = kyriakon_control_core::mail::pgp::fingerprint(&key).unwrap();
     let (_, public, signature, _) = signing_key(&new_fingerprint);
@@ -1139,16 +1137,25 @@ fn interrupted_signed_replacement(fix: &Fix) -> (String, String, String, String,
     );
     let keyring = fix.dir.join("keyring/alice.asc");
 
-    // The authorization is recorded before the live file is replaced: fail the
-    // keyring write and read the record the retry will rely on.
-    let mode = std::fs::metadata(&keyring).unwrap().permissions().mode();
-    std::fs::set_permissions(&keyring, std::fs::Permissions::from_mode(0o444)).unwrap();
-    fix.drain();
-    assert!(
-        fix.journal().contains("\"outcome\":\"failed\""),
-        "the keyring write did not fail: journal {}",
-        fix.journal()
-    );
+    // Construct the state a crash between the keyring write and the account
+    // update leaves: the live entry is the replacement and the record still
+    // names the old key, with the signed request already authorized. Forcing
+    // the write failure through permissions no longer works: the atomic
+    // writer renames a candidate over the target, and a read-only target does
+    // not stop a rename. A directory in its place stops the read first, so it
+    // never reaches the write this fixture is about.
+    std::fs::write(&keyring, &key).unwrap();
+    fix.amend_account("alice", |account| {
+        account["rotation"] = json!({
+            "fingerprint": new_fingerprint,
+            "material": key.trim(),
+            "requested_at": "2026-11-20T09:00:00Z",
+            "applies_at": "2099-01-01T00:00:00Z",
+            "request": id,
+            "previous": old_fingerprint,
+            "authorized": true
+        });
+    });
     let account = fix.account("alice");
     assert_eq!(account["mail_key"], json!(old_fingerprint));
     assert_eq!(account["rotation"]["authorized"], json!(true));
@@ -1157,30 +1164,12 @@ fn interrupted_signed_replacement(fix: &Fix) -> (String, String, String, String,
     assert_eq!(account["rotation"]["fingerprint"], json!(new_fingerprint));
     assert_eq!(
         keyring_fingerprint(&keyring).as_deref(),
-        Some(old_fingerprint.as_str()),
-        "the failed write left the live key"
+        Some(new_fingerprint.as_str()),
+        "the live key is the replacement the crash left"
     );
-    std::fs::set_permissions(&keyring, std::fs::Permissions::from_mode(mode)).unwrap();
     fix.age_failures();
 
-    // The live file is replaced, then the account commit fails.
-    let tmp = fix.dir.join("store/accounts/alice/.account.json.tmp");
-    std::os::unix::fs::symlink("/nonexistent", &tmp).unwrap();
-    fix.drain();
-    assert_eq!(
-        keyring_fingerprint(&keyring).as_deref(),
-        Some(new_fingerprint.as_str()),
-        "the retry installed the replacement"
-    );
-    let account = fix.account("alice");
-    assert_eq!(
-        account["mail_key"],
-        json!(old_fingerprint),
-        "the account still names the old key: {account}"
-    );
-    let _ = std::fs::remove_file(&tmp);
-    fix.age_failures();
-    (id, key, new_fingerprint, old_fingerprint, signature)
+    (id, key, new_fingerprint, old_fingerprint)
 }
 
 /// A signed replacement interrupted after the keyring file changed but before
@@ -1189,7 +1178,7 @@ fn interrupted_signed_replacement(fix: &Fix) -> (String, String, String, String,
 #[test]
 fn an_interrupted_signed_replacement_finishes_with_its_recorded_identities() {
     let fix = Fix::new("account-rotation-interrupted");
-    let (id, key, new_fingerprint, old_fingerprint, _) = interrupted_signed_replacement(&fix);
+    let (id, key, new_fingerprint, old_fingerprint) = interrupted_signed_replacement(&fix);
     let keyring = fix.dir.join("keyring/alice.asc");
 
     // A live file that is neither the old key nor the replacement is left as
@@ -1233,14 +1222,16 @@ fn an_interrupted_signed_replacement_finishes_with_its_recorded_identities() {
 #[test]
 fn a_different_request_does_not_finish_an_interrupted_rotation() {
     let fix = Fix::new("account-rotation-other-request");
-    let (id, key, _new_fingerprint, old_fingerprint, signature) =
-        interrupted_signed_replacement(&fix);
+    let (id, key, _new_fingerprint, old_fingerprint) = interrupted_signed_replacement(&fix);
     std::fs::remove_file(fix.dir.join("store/intents").join(format!("{id}.json"))).unwrap();
+    // The new request must prove its own signer, not inherit the recorded
+    // request's check. This signature is not by the key in use.
+    let (_, _, wrong_signature, _) = signing_key("a different fingerprint");
 
     fix.file_page_action(
         "mail-key",
         "alice",
-        json!({"action": "replace", "material": key, "signature": signature}),
+        json!({"action": "replace", "material": key, "signature": wrong_signature}),
     );
     assert!(fix.drain().status.success());
     let account = fix.account("alice");

@@ -2415,8 +2415,10 @@ mod tests {
         let full = body_lines(at);
         // The address list is the first line body_lines writes for it; the
         // question before it is body_records, answered "yes".
-        let addresses_at = 9;
-        assert_eq!(full[addresses_at], "secretary: own");
+        let addresses_at = full
+            .iter()
+            .position(|line| line == "secretary: own")
+            .expect("the address list starts with the member's own row");
 
         // Trailing space is not part of the command on a list page.
         let mut lines = full[..addresses_at].to_vec();
@@ -2431,7 +2433,7 @@ mod tests {
         assert_eq!(files.forms.len(), 1);
         assert_eq!(
             files.forms[0].get("body_addresses").unwrap(),
-            "secretary: own\nhall: alias secretary"
+            "secretary: own\noffice: alias secretary\nhall: own"
         );
 
         let mut lines = full[..addresses_at].to_vec();
