@@ -223,7 +223,8 @@ pub async fn stripe_webhooks(
                     continue;
                 }
             }
-            match settle_event(cfg, store, journal, kind, &event).await {
+            let created = event.get("created").and_then(Value::as_i64);
+            match settle_event(cfg, store, journal, kind, &event, created).await {
                 Ok(Settled::Applied) => {
                     let line = serde_json::json!({
                         "at": util::filed_at(),
@@ -621,6 +622,7 @@ static EMPTY: store::StripeBilling = store::StripeBilling {
     next_payment_attempt: None,
     failed_attempts: 0,
     last_invoice: None,
+    last_event_at: None,
 };
 
 /// A target named by an application or a subscription.
@@ -723,6 +725,7 @@ async fn settle_event(
     journal: &Journal,
     kind: &str,
     event: &Value,
+    created: Option<i64>,
 ) -> Result<Settled, Transitions> {
     let object = event
         .pointer("/data/object")
@@ -741,6 +744,7 @@ async fn settle_event(
                 journal,
                 object,
                 kind == "customer.subscription.deleted",
+                created,
             )
             .await
         }
@@ -948,6 +952,15 @@ async fn attach_subscription(
     customer: Option<&str>,
 ) -> Result<(), Transitions> {
     let stripe = billing.stripe_mut();
+    if stripe.subscription.as_deref() != Some(subscription) {
+        // A replacement subscription starts clean: the old one's terminal
+        // status and flags must not gate the new one's updates.
+        stripe.status = None;
+        stripe.cancel_at_period_end = false;
+        stripe.current_period_end = None;
+        stripe.last_event_at = None;
+        stripe.last_invoice = None;
+    }
     stripe.subscription = Some(subscription.to_string());
     stripe.customer = customer.map(str::to_string);
     billing.save(store, false).await
@@ -1454,6 +1467,7 @@ async fn subscription_changed(
     journal: &Journal,
     object: &Value,
     deleted: bool,
+    created: Option<i64>,
 ) -> Result<Settled, Transitions> {
     let Some(subscription) = object.get("id").and_then(Value::as_str) else {
         return Ok(Settled::Ignored);
@@ -1464,14 +1478,30 @@ async fn subscription_changed(
     let Some(mut billing) = load_target(store, &target).await? else {
         return Ok(Settled::Ignored);
     };
+    let stripe = billing.stripe_mut();
+    // Stripe does not promise delivery order. A snapshot older than the newest
+    // one already applied is history, not the current state.
+    if let (Some(created), Some(last)) = (created, stripe.last_event_at) {
+        if created < last {
+            return Ok(Settled::Ignored);
+        }
+    }
+    // A canceled subscription is terminal in Stripe; no update reopens it. The
+    // guard covers a late event that carries no usable `created`.
+    if !deleted && stripe.status.as_deref() == Some("canceled") {
+        return Ok(Settled::Ignored);
+    }
     let status = if deleted {
         "canceled"
     } else {
         object.get("status").and_then(Value::as_str).unwrap_or("")
     };
-    let stripe = billing.stripe_mut();
     stripe.status = Some(status.to_string());
-    stripe.current_period_end = period_end(object);
+    // An event that omits the period end is another fact about the same
+    // subscription, not a reason to forget the date.
+    if let Some(end) = period_end(object) {
+        stripe.current_period_end = Some(end);
+    }
     // The flag comes from the event: `updated` carries the member's choice, a
     // `deleted` subscription renews nothing, and an event that omits it is
     // another fact about the same subscription rather than a resumption.
@@ -1482,6 +1512,9 @@ async fn subscription_changed(
             .unwrap_or(stripe.cancel_at_period_end);
     if let Some(customer) = object.get("customer").and_then(Value::as_str) {
         stripe.customer = Some(customer.to_string());
+    }
+    if let Some(created) = created {
+        stripe.last_event_at = Some(created);
     }
     billing.save(store, false).await?;
     Ok(Settled::Applied)
