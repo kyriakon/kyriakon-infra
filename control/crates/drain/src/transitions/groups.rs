@@ -1036,8 +1036,15 @@ pub async fn group_address(
             // A new mailbox in a body whose window has closed would be made
             // active and never join the lapse or a later restoration. Refuse
             // before add-user.sh or any table is written; an address added to
-            // an existing mailbox changes no standing and stays allowed.
-            if !in_group(&intent.mailbox) && group_lapsed(&group) {
+            // an existing mailbox changes no standing and stays allowed. The
+            // account record, not the group's list, says whether a mailbox
+            // exists: a failed first pass can push the list entry before it
+            // writes the record, and a retry must still refuse.
+            let exists = store
+                .account(&intent.mailbox)
+                .await?
+                .is_some_and(|a| a.group.as_deref() == Some(intent.domain.as_str()));
+            if !exists && group_lapsed(&group) {
                 return Ok(Settlement::refused(format!(
                     "{} has lapsed, so {} cannot be added; restore the body's payment first",
                     intent.domain, intent.mailbox
@@ -1078,8 +1085,13 @@ pub async fn group_address(
             // An upgrade that makes a new mailbox is the same new account as
             // add-mailbox, so a lapsed body refuses it too. An upgrade aimed at
             // an existing lapsed mailbox changes tables, not the standing, and
-            // the account write keeps that standing.
-            if !in_group(&intent.mailbox) && group_lapsed(&group) {
+            // the account write keeps that standing. As above, the account
+            // record decides existence, not the group's list.
+            let exists = store
+                .account(&intent.mailbox)
+                .await?
+                .is_some_and(|a| a.group.as_deref() == Some(intent.domain.as_str()));
+            if !exists && group_lapsed(&group) {
                 return Ok(Settlement::refused(format!(
                     "{} has lapsed, so {} cannot be added; restore the body's payment first",
                     intent.domain, intent.mailbox

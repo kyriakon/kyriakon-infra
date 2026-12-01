@@ -5340,3 +5340,68 @@ fn a_free_group_still_adds_a_mailbox() {
         fix.table("virtuals")
     );
 }
+
+/// A first pass can push a mailbox into the group's list before it writes the
+/// account record. A retry after the group lapses must judge the mailbox by the
+/// record, not the list, or the retry creates an active account in a lapsed
+/// body.
+#[test]
+fn a_lapsed_group_refuses_a_listed_mailbox_with_no_account() {
+    let fix = Fix::new("group-lapsed-listed-accountless");
+    fix.file_group(
+        "parish.example",
+        "parish-secretary",
+        &[
+            ("secretary", "parish-secretary"),
+            ("warden", "parish-warden"),
+        ],
+        &["parish-secretary", "parish-warden"],
+        None,
+    );
+    assert!(fix.drain().status.success());
+    // The failed first pass: the group lists the mailbox, but no record says
+    // the mailbox exists.
+    std::fs::remove_dir_all(fix.dir.join("store/accounts/parish-warden")).unwrap();
+    let path = fix.dir.join("store/groups/parish.example/group.json");
+    let mut group: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    group["payment"]["window"]["closes_at"] = json!("2020-01-01T00:00:00Z");
+    std::fs::write(&path, serde_json::to_vec_pretty(&group).unwrap()).unwrap();
+    assert!(fix.drain().status.success());
+    assert_eq!(fix.account("parish-secretary")["state"], json!("lapsed"));
+    assert!(!fix
+        .dir
+        .join("store/accounts/parish-warden/account.json")
+        .exists());
+
+    for action in ["add-mailbox", "upgrade"] {
+        let id = fix.file_address(
+            "parish.example",
+            action,
+            "warden",
+            "parish-warden",
+            Some(GOOD_KEY),
+            None,
+        );
+        let out = fix.drain();
+        assert!(out.status.success(), "{action}: {}", body(&out));
+        assert!(
+            fix.journal()
+                .contains("parish.example has lapsed, so parish-warden cannot be added"),
+            "{action}: {}",
+            fix.journal()
+        );
+        assert!(
+            !fix.dir
+                .join("store/accounts/parish-warden/account.json")
+                .exists(),
+            "{action}: the refused change wrote an account"
+        );
+        assert!(
+            !fix.dir
+                .join("store/intents")
+                .join(format!("{id}.json"))
+                .exists(),
+            "{action}: the settled refusal left its intent"
+        );
+    }
+}
