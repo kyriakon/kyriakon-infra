@@ -88,6 +88,7 @@ lib/manifest.sh	drain	-		control	-	active
 lib/paths.sh	drain	-		control	-	active
 add-user.sh	drain	-		control	-	active
 provision-member.sh	drain	-		control	-	active
+handover-site.sh	drain	-		control	-	active
 delete-user.sh	drain	-		control	-	active
 lapse-user.sh	drain	-		control	-	active
 quota-apply.sh	drain	-		control	-	active
