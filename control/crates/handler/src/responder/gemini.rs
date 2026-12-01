@@ -3,7 +3,7 @@
 use super::*;
 
 use super::account::{group_recipe, group_state};
-use super::flow::{build_record, file_application};
+use super::flow::build_record;
 use super::reply::{respond, too_many, unavailable, Which};
 use super::route::Call;
 use super::status::{card_link, live_application};
@@ -455,7 +455,15 @@ pub(super) async fn capsule_file(app: &App, token: &str) -> Reply {
                 "capsule",
                 flow_mail_keys(&record, body),
             );
-            file_application(app, &application).await?;
+            // `complete_draft` drew this before the closure ran, so a replay
+            // resumes the filing it may already have committed.
+            let filing_id = record
+                .filing_id
+                .as_deref()
+                .expect("complete_draft assigned a filing identity");
+            app.store
+                .file_application_as(&application, filing_id)
+                .await?;
             let link = format!("gemini://{HOST}/status/{}", record.token);
             Ok(Reply::gemini(20, "text/gemini", capsule::filed(&link)))
         })

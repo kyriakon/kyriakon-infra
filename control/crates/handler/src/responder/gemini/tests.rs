@@ -832,6 +832,204 @@ async fn two_capsule_drafts_do_not_write_to_each_other() {
     assert!(!read_draft(&dir, &second).answers.contains_key("username"));
 }
 
+/// A complete body draft ready for its last page, saved in the store.
+async fn complete_draft_record(
+    app: &crate::responder::App,
+    token: &str,
+) -> kyriakon_control_core::store::draft::Draft {
+    let answers: BTreeMap<String, String> = body_answers()
+        .into_iter()
+        .map(|(id, value)| (id.to_string(), value.to_string()))
+        .collect();
+    let mut record = kyriakon_control_core::store::draft::Draft::new(token.to_string());
+    record.answers = answers;
+    record
+        .mail_keys
+        .push(kyriakon_control_core::mail::keycheck::mail_key(
+            "secretary".to_string(),
+            "secretary@example.invalid",
+            GOOD_KEY,
+        ));
+    record.cursor = flow_path(&app.questions, &record.answers).len();
+    kyriakon_control_core::store::draft::save(&app.store, &mut record)
+        .await
+        .unwrap();
+    record
+}
+
+/// A replay after both writes leaves the committed application and its one
+/// intent alone, and only finishes the draft cleanup the crash interrupted.
+#[tokio::test]
+async fn a_replayed_final_page_keeps_the_committed_filing() {
+    let (app, dir) = handler("capsule-replay-committed").await;
+    let mut draft = complete_draft_record(&app, TOKEN).await;
+
+    let (code, page) = ask(&app, &gmid_get(&format!("apply/{TOKEN}/1"), "")).await;
+    assert_eq!(code, 20, "{page}");
+    let application_path = dir.join("applications").join(format!("{TOKEN}.json"));
+    let filed = std::fs::read(&application_path).unwrap();
+    let intents = intent_files(&dir);
+    assert_eq!(intents.len(), 1, "{intents:?}");
+
+    // The draft a crash leaves behind carries the identity the first attempt
+    // drew. Replaying it must not file a second review or replace the record.
+    draft.filing_id = Some(
+        intents[0]
+            .file_stem()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string(),
+    );
+    kyriakon_control_core::store::draft::save(&app.store, &mut draft)
+        .await
+        .unwrap();
+
+    let (code, page) = ask(&app, &gmid_get(&format!("apply/{TOKEN}/1"), "")).await;
+    assert_eq!(code, 20, "{page}");
+    assert_eq!(
+        std::fs::read(&application_path).unwrap(),
+        filed,
+        "the replay replaced the filed application"
+    );
+    assert_eq!(
+        intent_files(&dir).len(),
+        1,
+        "the replay enqueued a second review intent"
+    );
+    assert!(!dir.join("drafts").join(format!("{TOKEN}.json")).exists());
+}
+
+/// A draft written before this release carries no filing id. The application
+/// and intent still name the same status token, so the replay recognises the
+/// filed intent rather than writing a second one.
+#[tokio::test]
+async fn a_replay_from_a_draft_without_an_identity_keeps_the_filed_intent() {
+    let (app, dir) = handler("capsule-replay-lost-identity").await;
+    let mut draft = complete_draft_record(&app, TOKEN).await;
+
+    let (code, page) = ask(&app, &gmid_get(&format!("apply/{TOKEN}/1"), "")).await;
+    assert_eq!(code, 20, "{page}");
+    let application_path = dir.join("applications").join(format!("{TOKEN}.json"));
+    let filed = std::fs::read(&application_path).unwrap();
+    assert_eq!(intent_files(&dir).len(), 1);
+
+    draft.filing_id = None;
+    kyriakon_control_core::store::draft::save(&app.store, &mut draft)
+        .await
+        .unwrap();
+
+    let (code, page) = ask(&app, &gmid_get(&format!("apply/{TOKEN}/1"), "")).await;
+    assert_eq!(code, 20, "{page}");
+    assert_eq!(
+        std::fs::read(&application_path).unwrap(),
+        filed,
+        "the replay replaced the filed application"
+    );
+    assert_eq!(
+        intent_files(&dir).len(),
+        1,
+        "the replay enqueued a second review intent"
+    );
+}
+
+/// A crash after only the application write leaves the record without its
+/// intent. The replay files that intent from the record on disk and keeps it,
+/// rather than rebuilding the application under a new filing time.
+#[tokio::test]
+async fn a_replay_after_only_the_application_write_files_the_intent() {
+    let (app, dir) = handler("capsule-replay-app-only").await;
+    stage_application(&dir, &decided("received", None, None));
+    let application_path = dir.join("applications").join(format!("{TOKEN}.json"));
+    let filed = std::fs::read(&application_path).unwrap();
+
+    complete_draft_record(&app, TOKEN).await;
+    let (code, page) = ask(&app, &gmid_get(&format!("apply/{TOKEN}/1"), "")).await;
+    assert_eq!(code, 20, "{page}");
+    assert_eq!(
+        std::fs::read(&application_path).unwrap(),
+        filed,
+        "the replay replaced the application instead of completing it"
+    );
+    assert_eq!(intent_files(&dir).len(), 1);
+    assert!(!dir.join("drafts").join(format!("{TOKEN}.json")).exists());
+}
+
+/// A consumed first intent is not proof the filing never happened: the drain
+/// removed it after settling. A decided application proves the commit, so the
+/// replay keeps the stage, filing time, password link and single review.
+#[tokio::test]
+async fn a_replay_after_a_consumed_intent_preserves_the_decision() {
+    let (app, dir) = handler("capsule-replay-consumed").await;
+    let mut draft = complete_draft_record(&app, TOKEN).await;
+
+    let (code, page) = ask(&app, &gmid_get(&format!("apply/{TOKEN}/1"), "")).await;
+    assert_eq!(code, 20, "{page}");
+    let intents = intent_files(&dir);
+    assert_eq!(intents.len(), 1, "{intents:?}");
+    let intent_id = intents[0]
+        .file_stem()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    // The drain consumes the intent, then decides the application.
+    std::fs::remove_file(&intents[0]).unwrap();
+    let application_path = dir.join("applications").join(format!("{TOKEN}.json"));
+    let mut filed: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&application_path).unwrap()).unwrap();
+    filed["stage"] = serde_json::json!("approved: an account was made");
+    filed["decided_at"] = serde_json::json!("2026-10-20T09:00:00Z");
+    filed["status_link_until"] = serde_json::json!("2026-10-27T09:00:00Z");
+    filed["password_link"] = serde_json::json!("https://kyriakon.net/password/example");
+    std::fs::write(
+        &application_path,
+        serde_json::to_vec_pretty(&filed).unwrap(),
+    )
+    .unwrap();
+    let decided = std::fs::read(&application_path).unwrap();
+
+    draft.filing_id = Some(intent_id);
+    kyriakon_control_core::store::draft::save(&app.store, &mut draft)
+        .await
+        .unwrap();
+
+    let (code, page) = ask(&app, &gmid_get(&format!("apply/{TOKEN}/1"), "")).await;
+    assert_eq!(code, 20, "{page}");
+    assert_eq!(
+        std::fs::read(&application_path).unwrap(),
+        decided,
+        "the replay rewrote a decided application"
+    );
+    assert!(
+        intent_files(&dir).is_empty(),
+        "the replay enqueued a review for a consumed intent"
+    );
+    assert!(!dir.join("drafts").join(format!("{TOKEN}.json")).exists());
+}
+
+/// A recovery intent that cannot be written leaves the application that was
+/// already filed in place: it is durable, and the next attempt still needs it.
+#[tokio::test]
+async fn a_failed_recovery_intent_keeps_the_existing_application() {
+    let (app, dir) = handler("capsule-replay-intent-failure").await;
+    stage_application(&dir, &decided("received", None, None));
+    let application_path = dir.join("applications").join(format!("{TOKEN}.json"));
+    let filed = std::fs::read(&application_path).unwrap();
+    complete_draft_record(&app, TOKEN).await;
+
+    std::fs::remove_dir_all(dir.join("intents")).unwrap();
+    std::fs::write(dir.join("intents"), b"not a directory").unwrap();
+
+    let (code, page) = ask(&app, &gmid_get(&format!("apply/{TOKEN}/1"), "")).await;
+    assert_eq!(code, 40, "{page}");
+    assert_eq!(
+        std::fs::read(&application_path).unwrap(),
+        filed,
+        "a failed replay rolled back the application it was recovering"
+    );
+}
+
 #[tokio::test]
 async fn a_complete_capsule_draft_files_the_application() {
     let (app, dir) = handler("capsule-file").await;
