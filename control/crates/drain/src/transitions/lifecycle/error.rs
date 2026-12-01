@@ -124,6 +124,14 @@ pub enum Error {
     DeclinedNoUsername { name: String },
     /// An abandoned application's username is not usable, so it is skipped.
     ApplicationNoUsername { name: String },
+    /// A reviewed snapshot's name is not a status token, so it is skipped.
+    ReviewNotStatusToken { name: String },
+    /// A reviewed snapshot's name is not the token the record holds, so it is
+    /// skipped.
+    ReviewNamesAnotherToken { name: String },
+    /// A file under `reviewed/` was not written by root, so the sweep leaves it
+    /// for the operator.
+    ReviewNotRootWritten { name: String },
 }
 
 impl fmt::Display for Error {
@@ -264,6 +272,18 @@ impl fmt::Display for Error {
             }
             Error::ApplicationNoUsername { name } => {
                 write!(f, "application {name} has no usable username; skipped")
+            }
+            Error::ReviewNotStatusToken { name } => {
+                write!(f, "reviewed record {name} is not a status token; skipped")
+            }
+            Error::ReviewNamesAnotherToken { name } => {
+                write!(f, "reviewed record {name} names another token; skipped")
+            }
+            Error::ReviewNotRootWritten { name } => {
+                write!(
+                    f,
+                    "reviewed record {name} was not written by root; left for the operator"
+                )
             }
         }
     }

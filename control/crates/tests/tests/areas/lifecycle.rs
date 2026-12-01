@@ -2002,6 +2002,222 @@ fn an_abandoned_application_purges_after_ninety_days_and_releases_the_username()
     assert_eq!(fix.journal().matches(&line).count(), 2, "{}", fix.journal());
 }
 
+/// A declined purge interrupted between its two removals must keep the
+/// application file, the name the next pass enumerates, until the answers in
+/// `reviewed/` are gone. The retry finishes without releasing the username a
+/// second time.
+#[test]
+fn a_declined_purge_keeps_the_application_until_the_reviewed_copy_is_gone() {
+    let fix = Fix::new("purge-decline-anchor");
+    let mut record = fix.filed(
+        "secretary",
+        "cash",
+        &[("rail", "cash"), ("cannot_pay", "I have no money")],
+    );
+    record["stage"] = json!("declined: no reason given");
+    record["decided_at"] = json!(kyriakon_control_core::util::after_days(-8));
+    record["filed_at"] = json!(kyriakon_control_core::util::after_days(-100));
+    fix.rewrite_record(&record);
+    let application = fix.dir.join(format!("store/applications/{TOKEN}.json"));
+    let reviewed = fix.dir.join(format!("store/reviewed/{TOKEN}.json"));
+    std::fs::create_dir_all(reviewed.parent().unwrap()).unwrap();
+    // A directory at the snapshot's name fails the unlink after the journal
+    // line and the release, as an interrupted second removal would.
+    std::fs::create_dir(&reviewed).unwrap();
+
+    let out = fix.drain();
+    assert!(
+        !out.status.success(),
+        "the interrupted pass reported success"
+    );
+    assert!(
+        application.exists(),
+        "the application file went before the reviewed copy was gone"
+    );
+    assert_eq!(
+        fix.scripts_log()
+            .matches("delete-user.sh secretary")
+            .count(),
+        1,
+        "{}",
+        fix.scripts_log()
+    );
+
+    std::fs::remove_dir(&reviewed).unwrap();
+    std::fs::write(&reviewed, serde_json::to_vec_pretty(&record).unwrap()).unwrap();
+    let out = fix.drain();
+    assert!(out.status.success(), "{}", body(&out));
+    assert!(!reviewed.exists(), "the answers were left in reviewed/");
+    assert!(
+        !application.exists(),
+        "the application file was left behind"
+    );
+    assert_eq!(
+        fix.scripts_log()
+            .matches("delete-user.sh secretary")
+            .count(),
+        1,
+        "the retry released the username a second time: {}",
+        fix.scripts_log()
+    );
+    let line = format!("\"intent\":\"purge-{TOKEN}\"");
+    assert_eq!(fix.journal().matches(&line).count(), 2, "{}", fix.journal());
+}
+
+/// The same anchor for an abandoned application: the token record stays until
+/// the reviewed copy is gone, and the retry releases the name once.
+#[test]
+fn an_abandoned_purge_keeps_the_application_until_the_reviewed_copy_is_gone() {
+    let fix = Fix::new("purge-abandoned-anchor");
+    let record = fix.filed_with("secretary", "cash", &[("rail", "cash")], None, None);
+    age_filed_at(&fix, &format!("applications/{TOKEN}.json"), 100);
+    let application = fix.dir.join(format!("store/applications/{TOKEN}.json"));
+    let reviewed = fix.dir.join(format!("store/reviewed/{TOKEN}.json"));
+    std::fs::create_dir_all(reviewed.parent().unwrap()).unwrap();
+    std::fs::create_dir(&reviewed).unwrap();
+
+    let out = fix.drain();
+    assert!(
+        !out.status.success(),
+        "the interrupted pass reported success"
+    );
+    assert!(
+        application.exists(),
+        "the abandoned record went before the reviewed copy was gone"
+    );
+    assert_eq!(
+        fix.scripts_log()
+            .matches("delete-user.sh secretary")
+            .count(),
+        1,
+        "{}",
+        fix.scripts_log()
+    );
+
+    std::fs::remove_dir(&reviewed).unwrap();
+    std::fs::write(&reviewed, serde_json::to_vec_pretty(&record).unwrap()).unwrap();
+    let out = fix.drain();
+    assert!(out.status.success(), "{}", body(&out));
+    assert!(!reviewed.exists(), "the answers were left in reviewed/");
+    assert!(
+        !application.exists(),
+        "the abandoned record was left behind"
+    );
+    assert_eq!(
+        fix.scripts_log()
+            .matches("delete-user.sh secretary")
+            .count(),
+        1,
+        "the retry released the username a second time: {}",
+        fix.scripts_log()
+    );
+}
+
+/// An earlier release can leave a reviewed snapshot with no application file:
+/// the pass journalled and removed the record, then failed on the review copy.
+/// The next pass must finish it, but a snapshot whose payment window is still
+/// open is the card join, not garbage: it keeps the join and loses only the
+/// answers, and a payment through the link still credits the account.
+#[test]
+fn an_orphaned_reviewed_snapshot_keeps_a_live_payment_join() {
+    let fix = Fix::new("purge-review-orphan-window");
+    let record = fix.filed(
+        "secretary",
+        "card",
+        &[("rail", "card"), ("cannot_pay", "I have no money")],
+    );
+    fix.file_application(&record);
+    assert!(fix.drain().status.success());
+    fix.decide("approve", "secretary");
+    let out = fix.drain();
+    assert!(out.status.success(), "{}", body(&out));
+    let token_ref = fix.account("secretary")["payment"]["token_ref"]
+        .as_str()
+        .expect("a paid approval draws a token")
+        .to_string();
+    age_filed_at(&fix, &format!("reviewed/{TOKEN}.json"), 100);
+    // The earlier pass removed the application and its mailbox copy, and left
+    // the root snapshot: the post-first-unlink state with an open window.
+    std::fs::remove_file(fix.dir.join(format!("store/applications/{TOKEN}.json"))).unwrap();
+    std::fs::remove_file(fix.dir.join("store/accounts/secretary/application.json")).unwrap();
+
+    let out = fix.drain();
+    assert!(out.status.success(), "{}", body(&out));
+    let snapshot = fix.read(&format!("reviewed/{TOKEN}.json"));
+    assert!(
+        snapshot.contains(&token_ref),
+        "the live payment join went with the snapshot: {snapshot}"
+    );
+    assert!(
+        !snapshot.contains("cannot_pay") && !snapshot.contains("I have no money"),
+        "the answers survived the ninety days: {snapshot}"
+    );
+
+    fix.stripe_session_repair(TOKEN);
+    fix.webhook("evt_orphan_paid", "invoice.paid", invoice("in_orphan_paid"));
+    let out = fix.drain();
+    assert!(out.status.success(), "{}", body(&out));
+    assert!(
+        fix.account("secretary")["payment"]["paid_until"].is_string(),
+        "the payment after the purge pass did not credit the account"
+    );
+    assert_eq!(payment_lines(&fix).len(), 1, "{:?}", payment_lines(&fix));
+}
+
+/// A reviewed snapshot an earlier release left behind has no application file
+/// to enumerate it. Once ADR 0005's ninety days are up it goes, without
+/// releasing a name; a younger snapshot and a file whose name is not the token
+/// stay, so the sweep is not a bulk delete of `reviewed/`.
+#[test]
+fn a_reviewed_snapshot_with_no_application_file_purges_after_ninety_days() {
+    let fix = Fix::new("purge-review-orphan");
+    let mut record = fix.filed(
+        "secretary",
+        "cash",
+        &[("rail", "cash"), ("cannot_pay", "I have no money")],
+    );
+    record["stage"] = json!("declined: no reason given");
+    record["decided_at"] = json!(kyriakon_control_core::util::after_days(-8));
+    record["filed_at"] = json!(kyriakon_control_core::util::after_days(-100));
+    fix.rewrite_record(&record);
+    let reviewed_dir = fix.dir.join("store/reviewed");
+    std::fs::create_dir_all(&reviewed_dir).unwrap();
+    let reviewed = reviewed_dir.join(format!("{TOKEN}.json"));
+    std::fs::write(&reviewed, serde_json::to_vec_pretty(&record).unwrap()).unwrap();
+
+    let mut young = record.clone();
+    young["status_token"] = json!(OTHER_TOKEN);
+    young["filed_at"] = json!(kyriakon_control_core::util::after_days(-10));
+    let young_path = reviewed_dir.join(format!("{OTHER_TOKEN}.json"));
+    std::fs::write(&young_path, serde_json::to_vec_pretty(&young).unwrap()).unwrap();
+
+    // A file the sweep cannot prove is a snapshot of this token: its name is
+    // not a status token.
+    let planted = reviewed_dir.join("evil.json");
+    std::fs::write(&planted, serde_json::to_vec_pretty(&record).unwrap()).unwrap();
+
+    // The post-first-unlink state: the application file an earlier pass
+    // enumerated has gone.
+    std::fs::remove_file(fix.dir.join(format!("store/applications/{TOKEN}.json"))).unwrap();
+
+    let out = fix.drain();
+    assert!(out.status.success(), "{}", body(&out));
+    assert!(!reviewed.exists(), "the orphaned snapshot kept the answers");
+    assert!(
+        young_path.exists(),
+        "a snapshot inside the ninety days was swept"
+    );
+    assert!(
+        planted.exists(),
+        "a file whose name is not a status token was swept"
+    );
+    assert!(
+        !fix.scripts_log().contains("delete-user.sh"),
+        "an orphaned snapshot released a name: {}",
+        fix.scripts_log()
+    );
+}
+
 /// A decided application whose mailbox copy is gone (the account was deleted
 /// before the window) is purged from the token directory too, without releasing
 /// its name: a release is the abandoned record's. A decided record inside the
