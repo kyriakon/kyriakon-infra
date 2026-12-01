@@ -229,17 +229,22 @@ pub fn label(form: &BTreeMap<String, String>) -> Result<&'static str, Error> {
     }
 }
 
-/// The body's addresses against its account names: the same number of lines, at
-/// most ten, and each address line `localpart: own` or `localpart: alias
-/// localpart`, which is the form the spec's community-block table gives.
+/// The body's addresses against its account names: one name per owning row, at
+/// most ten address lines, and each address line `localpart: own` or
+/// `localpart: alias localpart`, which is the form the spec's community-block
+/// table gives. An alias shares the mailbox its target names, so it asks for no
+/// name and no key of its own; it still counts against the address cap.
 pub fn body_cross_checks(form: &BTreeMap<String, String>, errors: &mut Vec<String>) {
     let addresses = form.get("body_addresses").map(String::as_str).unwrap_or("");
-    let a = addresses.lines().filter(|l| !l.trim().is_empty()).count();
+    let mailboxes = validate::address_rows(addresses)
+        .iter()
+        .filter(|row| row.alias.is_none())
+        .count();
     match questions::account_names(form) {
         Ok(names) => {
-            if a != names.len() {
+            if mailboxes != names.len() {
                 errors.push(format!(
-                    "The addresses, one per line: {a} addresses and {} account names; there is one account name per address",
+                    "The addresses, one per line: {mailboxes} mailboxes and {} account names; there is one account name per mailbox",
                     names.len()
                 ));
             }

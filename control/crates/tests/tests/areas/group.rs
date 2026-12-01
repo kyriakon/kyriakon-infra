@@ -966,8 +966,9 @@ fn one_bad_group_record_does_not_stop_the_sweep() {
     );
 }
 
-/// An application the form accepts can be approved: the alias line names its own
-/// account, and the address shares the mailbox its `own` target names.
+/// A record filed before the form asked for a name only per owning mailbox
+/// still approves: the alias line's extra name was never used, and the address
+/// shares the mailbox its `own` target names.
 #[test]
 fn a_body_alias_may_name_itself_and_shares_the_mailbox() {
     let fix = Fix::new("group-alias-name");
@@ -993,6 +994,83 @@ fn a_body_alias_may_name_itself_and_shares_the_mailbox() {
         !fix.passwd_file().contains("parish-office:"),
         "the alias names no account: {}",
         fix.passwd_file()
+    );
+}
+
+/// Two mailboxes with an alias between them take one name and one key each:
+/// the alias routes to its target but is given no account and no key of its
+/// own.
+#[test]
+fn an_alias_between_two_mailboxes_shares_a_route_but_not_a_key() {
+    let fix = Fix::new("group-alias-between");
+    let mut record = fix.filed_body("warden");
+    record["answers"]["body_addresses"] =
+        json!("secretary: own\noffice: alias secretary\nwarden: own");
+    record["answers"]["body_account_names"] = json!("parish-secretary\nparish-warden");
+    let key = |mailbox: &str, fingerprint: &str| {
+        json!({
+            "mailbox": mailbox,
+            "fingerprint": fingerprint,
+            "material": GOOD_KEY,
+            "verdict": "works",
+        })
+    };
+    record["mail_keys"] = json!([
+        key("parish-secretary", "1111 2222 3333 4444"),
+        key("parish-warden", "5555 6666 7777 8888"),
+    ]);
+    fix.rewrite_record(&record);
+    fix.file_application(&record);
+    assert!(fix.drain().status.success());
+    fix.decide("approve", "warden");
+    let out = fix.drain();
+    assert!(out.status.success(), "{}", body(&out));
+    assert!(
+        !fix.journal().contains("\"failed\""),
+        "an aliased body was refused: {}",
+        fix.journal()
+    );
+
+    let virtuals = fix.table("virtuals");
+    for (address, mailbox) in [
+        ("secretary", "parish-secretary"),
+        ("office", "parish-secretary"),
+        ("warden", "parish-warden"),
+    ] {
+        assert!(
+            virtuals.contains(&format!("{address}@parish.example: {mailbox}")),
+            "{virtuals}"
+        );
+    }
+    assert_eq!(
+        fix.account("parish-secretary")["mail_key"],
+        json!("1111 2222 3333 4444")
+    );
+    assert_eq!(
+        fix.account("parish-warden")["mail_key"],
+        json!("5555 6666 7777 8888")
+    );
+    for mailbox in ["parish-secretary", "parish-warden"] {
+        let installed = std::fs::read_to_string(fix.dir.join(format!("keyring/{mailbox}.asc")))
+            .unwrap_or_default();
+        assert!(
+            installed.contains("BEGIN PGP PUBLIC KEY BLOCK"),
+            "no key was installed for {mailbox}: {installed}"
+        );
+    }
+    assert!(
+        !fix.dir.join("keyring/office.asc").exists(),
+        "the alias was given a key"
+    );
+    assert!(
+        !fix.passwd_file().contains("office:"),
+        "the alias was given an account: {}",
+        fix.passwd_file()
+    );
+    assert!(
+        !fix.names("accounts").iter().any(|n| n.as_str() == "office"),
+        "the alias was given a store record: {:?}",
+        fix.names("accounts")
     );
 }
 
@@ -1107,7 +1185,8 @@ fn a_body_whose_addresses_do_not_form_a_table_is_refused_before_the_journal() {
     let fix = Fix::new("group-bad-table");
     let mut record = fix.filed_body("warden");
     record["answers"]["body_addresses"] = json!("office: alias nobody");
-    record["answers"]["body_account_names"] = json!("parish-secretary");
+    // No owning row means no mailbox name; the alias target is the fault.
+    record["answers"]["body_account_names"] = json!("");
     fix.rewrite_record(&record);
     fix.file_application(&record);
     assert!(fix.drain().status.success());
