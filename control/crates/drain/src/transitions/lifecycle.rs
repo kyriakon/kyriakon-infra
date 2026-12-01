@@ -5888,22 +5888,13 @@ mod tests {
         repquota_stub(dir, body);
     }
 
-    /// A throwaway public key with no private half anywhere: the rotation only
-    /// needs something the parser reads as one key.
-    const ROTATION_TEST_KEY: &str = "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\n\
-mDMEauZdXxYJKwYBBAHaRw8BAQdAUI2d9ahgJ7dCRCpMCpZuXkyAO3ODPjDTuo70\n\
-294GsJW0Mkt5cmlha29uIEV4cG9ydCBUZXN0IDxleHBvcnQtdGVzdEBleGFtcGxl\n\
-LmludmFsaWQ+iK8EExYKAFcWIQRH5ksicdvER5HUFAZXZl05+hflaQUCauZdXxsU\n\
-gAAAAAAEAA5tYW51MiwyLjUrMS4xMiwwLDMCGwMFCwkIBwICIgIGFQoJCAsCBBYC\n\
-AwECHgcCF4AACgkQV2ZdOfoX5WnvWwD+NSPNa/x07eUrmHEGFxGDON640u6H2orN\n\
-oRfI1xBRF5oBAJiCWilPhDSebpBJsCtnASBIEBjkPv4Vp1Ig3tCTdXcHuDgEauZd\n\
-XxIKKwYBBAGXVQEFAQEHQG8QQfkxLxrqCRhEzb70PZ5PlCo/ACtG/e0KVlpqHvxV\n\
-AwEIB4iUBBgWCgA8FiEER+ZLInHbxEeR1BQGV2ZdOfoX5WkFAmrmXV8bFIAAAAAA\n\
-BAAObWFudTIsMi41KzEuMTIsMCwzAhsMAAoJEFdmXTn6F+VpZBMA/i8hNEEptZ3x\n\
-7q2OocvPeqicHB1aU/KqbDczZmlJYNJiAP0WKxBIoc9yaXgdqrBfPfovf/utdpsm\n\
-C1OLsuAPT41dCg==\n\
-=EW+s\n\
------END PGP PUBLIC KEY BLOCK-----\n";
+    /// A key the production check accepts, so this test proves the notice
+    /// retry and not the host's deployed helper path. The old inline block
+    /// advertised AEAD: with /usr/local/libexec/keygen-check installed the
+    /// rotation was refused before the notice, and without it the helper was
+    /// uninspected, so the test changed verdict with the host.
+    const ROTATION_TEST_KEY: &str =
+        include_str!("../../../../../keygen/fixtures/generated-clean.asc");
 
     /// The enqueuer the rotation tests drive: the first message for the outside
     /// address fails as a temporary sendmail failure does, and every message it
