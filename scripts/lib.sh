@@ -376,11 +376,13 @@ key_problems() {
 	# GnuPG reports the preferences of the self-signature it uses for each User
 	# ID, not every signature the file carries. A key re-signed without AEAD
 	# keeps the older advert in its packet list, and reading that refused a key
-	# approval had already accepted (#1057). `show-pref` prints `A<n>` for an
-	# AEAD algorithm in the preference list and `[aead]` for its feature bit.
+	# approval had already accepted (#1057). `show-pref` prints the preference
+	# list as an indented line under the User ID: `A<n>` for an AEAD algorithm
+	# and `[aead]` for its feature bit. Only that line is the advert; the User ID
+	# above it is free text, and one reading `Lab A1` must not match `A1` (#1115).
 	prefs=$(LC_ALL=C gpg --batch --list-options show-pref --show-keys "$key_file" 2>/dev/null)
 	if printf '%s\n' "$prefs" |
-		grep -Eq '(^|[[:space:]])\[aead\]([[:space:]]|$)|(^|[[:space:]])A[0-9]+([[:space:]]|$)'; then
+		grep -Eq '^[[:space:]]+.*(\[aead\]|[[:space:]]A[0-9]+([[:space:]]|$))'; then
 		printf 'it advertises AEAD, so delivery would use a packet a client with MDC alone cannot read (fix on the workstation holding it: scripts/rekey-mail-key.sh)\n'
 	fi
 	# A revoked or cert-only key is accepted by the checks above and then
@@ -963,6 +965,29 @@ SETPREF
 		fi
 	else
 		printf 'skip: this gpg writes no AEAD advert, so there is nothing to refuse\n'
+	fi
+
+	# A User ID is free text, so one that reads like an algorithm token must not
+	# be mistaken for the preference-list line (#1115). This key carries no AEAD.
+	gpg --batch --pinentry-mode loopback --passphrase '' \
+		--quick-generate-key 'Lab A1 <lab@example.invalid>' ed25519 sign 0 \
+		>/dev/null 2>&1
+	lab_fpr=$(gpg --batch --with-colons --list-keys 'lab@example.invalid' 2>/dev/null |
+		awk -F: '$1 == "fpr" { print $10; exit }')
+	gpg --batch --pinentry-mode loopback --passphrase '' \
+		--quick-add-key "$lab_fpr" cv25519 encr 0 >/dev/null 2>&1
+	gpg --batch --yes --pinentry-mode loopback --passphrase '' --command-fd 0 \
+		--edit-key 'lab@example.invalid' >/dev/null 2>&1 <<'SETPREF'
+setpref AES256 AES192 AES SHA512 SHA384 SHA256 ZLIB BZIP2 ZIP Uncompressed
+y
+save
+SETPREF
+	gpg --batch --armor --export 'lab@example.invalid' >"$tree/a1-uid.asc" 2>/dev/null
+	if gpg --list-packets "$tree/a1-uid.asc" 2>/dev/null | grep -q 'pref-aead-algos'; then
+		printf 'skip: this gpg kept AEAD in the A1-named fixture\n'
+	else
+		check "a User ID that looks like an algorithm token is not an AEAD advert" \
+			"$(key_problems "$tree/a1-uid.asc")" ''
 	fi
 
 	self_test_end
