@@ -517,6 +517,10 @@ queue_missing() {
 reconcile() {
 	typeset conf recover_name recover_user recover_owner
 	[ -d "$acme_d" ] || die "no generated ACME configuration at $acme_d, so there is no block to recover a name from. Restore /etc/acme-client.d or run the provisioning lanes."
+	# The account predicates read the store's JSON with jq. Without it they fail
+	# closed like a non-serving account, so reconcile would exit 0 having filed
+	# nothing; say why instead.
+	command -v jq >/dev/null || die "jq is not on PATH (pkg_add jq)"
 	install -d -m 0700 "$queue_dir" "$pending_dir"
 	for conf in "$acme_d"/*.conf; do
 		[ -f "$conf" ] || continue
@@ -1498,6 +1502,11 @@ apply --web"
 		"$store_root/accounts/bob" "$store_root/accounts/carol" \
 		"$store_root/groups/parish.example"
 
+	# These account records are synthetic: an unprivileged self-test has no
+	# control store to take a drain-written record from. They pin only the fields
+	# the serving predicate reads (state, upload_keys, site_served), so this
+	# proves the reconciler reads those fields, not that the drain still writes
+	# them; the Rust Account type owns that shape.
 	write_account() {
 		typeset a_user="$1" a_state="$2" a_tail="${3:-}"
 		printf '{\n  "version": 1,\n  "username": "%s",\n  "state": "%s",\n  "upload_keys": [{"fingerprint": "SHA256:fixture", "added_at": "2026-10-01T09:00:00Z"}]%s\n}\n' \
@@ -1538,6 +1547,21 @@ apply --web"
 	bob_age=$(stat -f '%m' "$pending_dir/bob.kyriakon.net")
 	printf 'certificate\n' > "$ssl_dir/carol.kyriakon.net.fullchain.pem"
 	printf 'key\n' > "$ssl_private/carol.kyriakon.net.key"
+
+	# A missing jq must not read as "no account is serving": that path exits 0
+	# having filed nothing, which is the silent recovery hole again. The empty
+	# bin keeps printf (die's own external here) so the message can be written.
+	mkdir -p "$work/no-jq-bin"
+	ln -s "$(command -v printf)" "$work/no-jq-bin/printf"
+	no_jq_path=$PATH
+	# shellcheck disable=SC2123 # deliberately search a PATH with no jq
+	PATH="$work/no-jq-bin"
+	code=0
+	( reconcile ) > "$work/no-jq.out" 2>&1 || code=$?
+	PATH=$no_jq_path
+	check "a missing jq fails the reconcile" "$code" 1
+	check "and names the package to install" \
+		"$(grep -cF 'jq is not on PATH (pkg_add jq)' "$work/no-jq.out")" 1
 
 	reconcile > "$reconcile_work/first.out" 2>&1
 	check "the active member's missing pair is filed" \
