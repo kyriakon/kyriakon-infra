@@ -584,8 +584,11 @@ self_test() {
 	static_base=$(git -C "$repo" rev-parse HEAD~1)
 	plan "$repo" "$static_base"
 	check 'the static unit plans deploy-control' "$(plan_order)" 'deploy-control.sh'
-	check 'and the static-unit range records' \
-		"$(if gate; then printf yes; else printf no; fi)" yes
+	# Driving classify itself, not the marker gate: gate() passes on any range
+	# with no manual step, so it would not notice a removed arm.
+	reset_plan
+	classify 'openbsd/etc/rc.d/kyriakon_control_static'
+	check 'the static unit is classified for the control deploy' "$needs_control" yes
 
 	# A range refused for an unknown path is refused before any record: the
 	# marker keeps the commit it held.
