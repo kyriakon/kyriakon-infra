@@ -5,12 +5,13 @@
 # Usage:
 #   doas ksh acme-queue.sh --add <name> [<site-owner>]
 #                                          file one request (the signup path does this)
+#   doas ksh acme-queue.sh --reconcile     refile names a restore left without a pair or request
 #   doas ksh acme-queue.sh --status        pending requests, oldest first, with ages; no attempt
 #   doas ksh acme-queue.sh --run           attempt at most one name this pass
 #        ksh acme-queue.sh --self-test     exercise the ordering and spacing unprivileged
 #
-# Runs ON the box. --add and --run need root (they write the store, and --run runs
-# acme-client and touches /etc/ssl); --status only reads.
+# Runs ON the box. --add, --reconcile and --run need root (they write the store,
+# and --run runs acme-client and touches /etc/ssl); --status only reads.
 #
 # Why a queue. A member's name is issued its own certificate by HTTP-01, and a new
 # certificate spends the registered domain's budget of 50 per seven days, which
@@ -126,9 +127,27 @@
 # output: read the queue with --status, and a request that has waited too long
 # arrives as an age alert rather than as a line every fifteen minutes.
 #
+# What --reconcile is for. The backup deliberately leaves the ACME pairs out
+# (scripts/backup.sh): acme-client mints a missing key again, so the pair is not
+# data. The generated blocks and this store are backed up, so a clean restore can
+# hold a block for a name whose request had already closed and whose pair is
+# therefore absent: nothing in renew-acme.sh renews a block with no certificate,
+# and nothing in --run refiles a name with no request. --reconcile closes that
+# hole. It reads the names from the generated blocks, confirms from the restored
+# control store that the site is still meant to be published, and queues a name
+# only when its pair is incomplete (one half missing is not a pair relayd can
+# serve) and no request is pending. A pending request is left in place, so its
+# mtime and the age the monitor reads are untouched; the attempt logs are not
+# written, so no issuance budget is spent; and the ordinary --run pass issues the
+# refiled names under the same burst and refill gates. The capsule pair is never
+# touched: it is a pinned self-signed certificate, is in the backup, and no
+# acme-client block names it. The mode is idempotent and silent when it has
+# nothing to file, so a second run after a restore prints nothing.
+#
 # Depends on: /etc/acme-client.conf including /etc/acme-client.d/index.conf (the
 # generated index scripts/cron-apply.sh --web rewrites), the acme-client binary,
-# a resolver command (host(1) from base), and lib.sh installed beside this file,
+# a resolver command (host(1) from base), jq (openbsd/packages.tsv) for reading
+# the control store's account records, and lib.sh installed beside this file,
 # which is where notify_operator comes from. The apply step above needs the drain
 # scripts, installed by scripts/deploy-control.sh.
 
@@ -162,6 +181,10 @@ trap 'release_acme_lock' EXIT
 
 queue_dir="${ACME_QUEUE_DIR:-/var/db/kyriakon-acme-queue}"
 pending_dir="$queue_dir/pending"
+# The generated acme-client blocks, one per member and one per own-domain body.
+# Recovery reads these rather than the TLS directory: a filename there is not a
+# fact about what the platform means to serve.
+acme_d="${ACME_D:-/etc/acme-client.d}"
 # The attempt logs: one epoch line per attempt, pruned to the seven-day window
 # whenever an attempt is recorded. Member attempts and own-domain attempts are
 # kept apart so neither lane waits on the other's refill (see the header).
@@ -223,7 +246,7 @@ BURST_LIMIT=40
 BURST_WINDOW_SECONDS=$(( 7 * 24 * 60 * 60 ))
 
 usage() {
-	printf 'usage: doas ksh %s --add <name> [<site-owner>] | --status | --run\n       ksh %s --self-test\n' \
+	printf 'usage: doas ksh %s --add <name> [<site-owner>] | --reconcile | --status | --run\n       ksh %s --self-test\n' \
 		"$0" "$0" >&2
 	exit 2
 }
@@ -377,7 +400,9 @@ identifiers_resolve() {
 # and non-empty. A zero-length fullchain is an interrupted acme-client write,
 # and a fullchain with no private key is the half pair that stops
 # relayd-members from writing the keypair; neither is an issued certificate, so
-# neither is applied or closed as one.
+# neither is applied or closed as one. These are the two files
+# scripts/relayd-members.sh calls a pair, so one half is a name the relay
+# cannot serve.
 certificate_ready() {
 	[ -s "$ssl_dir/$1.fullchain.pem" ] && [ -s "$ssl_private/$1.key" ]
 }
@@ -436,6 +461,86 @@ group_site_owner() {
 	owner=$(awk -F'"' '$2 == "site_owner" { print $4; found = 1; exit } END { exit !found }' "$record") || return 1
 	valid_localpart "$owner" || return 1
 	printf '%s' "$owner"
+}
+
+# generated_name <conf> : the domain a generated block names, one line, or nothing
+# when the file holds no block (the index that lists the other files does not).
+# A comment is skipped like every other config parser here: the prose in these
+# files names the settings it explains.
+generated_name() {
+	awk '
+		/^[ \t]*#/ { next }
+		/^domain[ \t]/ { print $2; exit }
+	' "$1"
+}
+
+# member_site_configured <username> : the restored account says its own site is
+# published. An unrecorded lane on an account with an upload key is on, the same
+# derivation Kyriakon's Account::serving makes, and a suspension or hold masks it
+# off. A lapsed or closing account keeps its site until the deletion pass, so it
+# is still a name whose certificate has to exist.
+member_site_configured() {
+	typeset record="$store_root/accounts/$1/account.json"
+	[ -r "$record" ] || return 1
+	jq -e '((.state // "") != "suspended" and (.state // "") != "held")
+		and ((.upload_keys // []) | length > 0)
+		and (.site_served != false)' "$record" >/dev/null 2>&1
+}
+
+# owner_account_live <username> : the account that roots an own-domain site is
+# still there and not under the operator's takedown. The group's own site is not
+# one of the account's two serving toggles, so the owner's site_served is not
+# consulted; the group block exists only after its upload key did.
+owner_account_live() {
+	typeset record="$store_root/accounts/$1/account.json"
+	[ -r "$record" ] || return 1
+	jq -e '(.state // "") != "suspended" and (.state // "") != "held"' \
+		"$record" >/dev/null 2>&1
+}
+
+# queue_missing <name> [<site-owner>] : file the request only when this recovery
+# is the thing that is missing. A complete pair is left alone, and a pending
+# request keeps its file and its mtime so its age and place in the queue do not
+# move. add_request is idempotent, but calling it for a pending name would still
+# print, and a second reconcile must be silent.
+queue_missing() {
+	typeset missing_name="$1" missing_owner="${2:-}"
+	certificate_ready "$missing_name" && return 0
+	[ -e "$pending_dir/$missing_name" ] && return 0
+	add_request "$missing_name" "$missing_owner"
+}
+
+# reconcile : refile the names a restore left with a generated block but neither
+# a complete pair nor a pending request. The names come from the blocks, and the
+# store decides whether the site is still published, so a TLS directory left
+# over from an account that is gone queues nothing. See the header.
+reconcile() {
+	typeset conf recover_name recover_user recover_owner
+	[ -d "$acme_d" ] || die "no generated ACME configuration at $acme_d, so there is no block to recover a name from. Restore /etc/acme-client.d or run the provisioning lanes."
+	# The account predicates read the store's JSON with jq. Without it they fail
+	# closed like a non-serving account, so reconcile would exit 0 having filed
+	# nothing; say why instead.
+	command -v jq >/dev/null || die "jq is not on PATH (pkg_add jq)"
+	install -d -m 0700 "$queue_dir" "$pending_dir"
+	for conf in "$acme_d"/*.conf; do
+		[ -f "$conf" ] || continue
+		recover_name=$(generated_name "$conf")
+		[ -n "$recover_name" ] || continue
+		name_ok "$recover_name" || die "the generated block $conf names $recover_name, which is not a certificate name"
+		case "$recover_name" in
+		*.kyriakon.net)
+			recover_user="${recover_name%.kyriakon.net}"
+			member_site_configured "$recover_user" || continue
+			queue_missing "$recover_name"
+			;;
+		*)
+			[ -r "$store_root/groups/$recover_name/group.json" ] || continue
+			recover_owner=$(group_site_owner "$recover_name") || continue
+			owner_account_live "$recover_owner" || continue
+			queue_missing "$recover_name" "$recover_owner"
+			;;
+		esac
+	done
 }
 
 # apply_member <name> : the two steps a new certificate makes due, run from the
@@ -1376,6 +1481,127 @@ apply --web"
 	check "and a missing file reads as nothing" \
 		"$(store_root_of "$work/absent.toml"; printf x)" x
 
+	# Recovery (#1151): the backup leaves the ACME pairs out, so a restored box
+	# can hold a generated block for a name whose request has already closed.
+	# The fixtures are the managed blocks and the restored store, never files
+	# dropped into a TLS directory. A disabled site, an already-pending request
+	# and a complete pair must all be left alone, and a second run must file
+	# nothing.
+	reconcile_work="$work/reconcile"
+	acme_d="$reconcile_work/acme-client.d"
+	ssl_dir="$reconcile_work/ssl"
+	ssl_private="$ssl_dir/private"
+	store_root="$reconcile_work/store"
+	queue_dir="$reconcile_work/queue"
+	pending_dir="$queue_dir/pending"
+	member_log="$queue_dir/attempts.kyriakon.net"
+	own_log="$queue_dir/attempts.own-domain"
+	install -d -m 0755 "$acme_d" "$ssl_private" "$queue_dir" "$pending_dir"
+	install -d -m 0755 "$store_root/accounts/alice" \
+		"$store_root/accounts/parish-secretary" "$store_root/accounts/dave" \
+		"$store_root/accounts/bob" "$store_root/accounts/carol" \
+		"$store_root/groups/parish.example"
+
+	# These account records are synthetic: an unprivileged self-test has no
+	# control store to take a drain-written record from. They pin only the fields
+	# the serving predicate reads (state, upload_keys, site_served), so this
+	# proves the reconciler reads those fields, not that the drain still writes
+	# them; the Rust Account type owns that shape.
+	write_account() {
+		typeset a_user="$1" a_state="$2" a_tail="${3:-}"
+		printf '{\n  "version": 1,\n  "username": "%s",\n  "state": "%s",\n  "upload_keys": [{"fingerprint": "SHA256:fixture", "added_at": "2026-10-01T09:00:00Z"}]%s\n}\n' \
+			"$a_user" "$a_state" "$a_tail" \
+			> "$store_root/accounts/$a_user/account.json"
+	}
+	write_conf() {
+		printf 'domain %s {\n\tdomain key "%s/%s.key"\n\tdomain full chain certificate "%s/%s.fullchain.pem"\n\tsign with letsencrypt\n}\n' \
+			"$1" "$ssl_private" "$1" "$ssl_dir" "$1" > "$acme_d/$1.conf"
+	}
+
+	# An active hosting member, and the site owner of an own-domain body.
+	write_account alice active
+	write_account parish-secretary active
+	# A member whose site toggle is off: the block and key stay for a renewal,
+	# but nothing here is meant to be published.
+	write_account dave active ', "site_served": false'
+	# A request that was waiting when the snapshot was taken.
+	write_account bob active
+	# A pair that came back complete.
+	write_account carol active
+	printf '{\n  "version": 1,\n  "domain": "parish.example",\n  "name": "Parish",\n  "kind": "community",\n  "accounts": ["parish-secretary"],\n  "site_owner": "parish-secretary"\n}\n' \
+		> "$store_root/groups/parish.example/group.json"
+
+	for recover_fixture in alice.kyriakon.net dave.kyriakon.net bob.kyriakon.net \
+		carol.kyriakon.net parish.example orphan.kyriakon.net; do
+		write_conf "$recover_fixture"
+	done
+	# The index the include parses first names no domain and must be ignored.
+	printf '# generated by scripts/cron-apply.sh --web\n' > "$acme_d/index.conf"
+	# Files in the TLS directory are not a reason to queue anything.
+	: > "$ssl_dir/unmanaged.example.fullchain.pem"
+	: > "$ssl_private/unmanaged.example.key"
+
+	now=$(date +%s)
+	: > "$pending_dir/bob.kyriakon.net"
+	touch -t "$(date -r $(( now - 900 )) '+%Y%m%d%H%M.%S')" "$pending_dir/bob.kyriakon.net"
+	bob_age=$(stat -f '%m' "$pending_dir/bob.kyriakon.net")
+	printf 'certificate\n' > "$ssl_dir/carol.kyriakon.net.fullchain.pem"
+	printf 'key\n' > "$ssl_private/carol.kyriakon.net.key"
+
+	# A missing jq must not read as "no account is serving": that path exits 0
+	# having filed nothing, which is the silent recovery hole again. The empty
+	# bin keeps printf (die's own external here) so the message can be written.
+	mkdir -p "$work/no-jq-bin"
+	ln -s "$(command -v printf)" "$work/no-jq-bin/printf"
+	no_jq_path=$PATH
+	# shellcheck disable=SC2123 # deliberately search a PATH with no jq
+	PATH="$work/no-jq-bin"
+	code=0
+	( reconcile ) > "$work/no-jq.out" 2>&1 || code=$?
+	PATH=$no_jq_path
+	check "a missing jq fails the reconcile" "$code" 1
+	check "and names the package to install" \
+		"$(grep -cF 'jq is not on PATH (pkg_add jq)' "$work/no-jq.out")" 1
+
+	reconcile > "$reconcile_work/first.out" 2>&1
+	check "the active member's missing pair is filed" \
+		"$([ -f "$pending_dir/alice.kyriakon.net" ] && printf yes || printf no)" yes
+	check "the own-domain body's missing pair is filed" \
+		"$([ -f "$pending_dir/parish.example" ] && printf yes || printf no)" yes
+	check "and records the site owner from the restored group record" \
+		"$(cat "$pending_dir/parish.example")" parish-secretary
+	check "a disabled site is not filed" \
+		"$([ -e "$pending_dir/dave.kyriakon.net" ] && printf yes || printf no)" no
+	check "an already-pending name is not refiled" \
+		"$(grep -c 'bob.kyriakon.net' "$reconcile_work/first.out" || true)" 0
+	check "a complete pair is not filed" \
+		"$([ -e "$pending_dir/carol.kyriakon.net" ] && printf yes || printf no)" no
+	check "a block with no account record is not filed" \
+		"$([ -e "$pending_dir/orphan.kyriakon.net" ] && printf yes || printf no)" no
+	check "a TLS file with no block is not filed" \
+		"$([ -e "$pending_dir/unmanaged.example" ] && printf yes || printf no)" no
+	check "only the two missing eligible names are filed" \
+		"$(grep -c '^queued: ' "$reconcile_work/first.out")" 2
+
+	reconcile > "$reconcile_work/second.out" 2>&1
+	check "a second reconciliation files nothing" \
+		"$(wc -c < "$reconcile_work/second.out" | tr -d ' ')" 0
+	check "and leaves the three requests as they were" \
+		"$(find "$pending_dir" -type f | wc -l | tr -d ' ')" 3
+	check "including the pending request's age" \
+		"$(stat -f '%m' "$pending_dir/bob.kyriakon.net")" "$bob_age"
+
+	# Once the ordinary lane has issued, the pair is complete and stays put.
+	rm -f "$pending_dir/alice.kyriakon.net"
+	printf 'certificate\n' > "$ssl_dir/alice.kyriakon.net.fullchain.pem"
+	printf 'key\n' > "$ssl_private/alice.kyriakon.net.key"
+	reconcile > "$reconcile_work/issued.out" 2>&1
+	check "an issued pair is not filed again" \
+		"$(grep -c 'alice.kyriakon.net' "$reconcile_work/issued.out" || true)" 0
+	link_cert "$ssl_dir" "$ssl_private" alice.kyriakon.net >/dev/null
+	check "and relayd's link names the issued full chain" \
+		"$(readlink "$ssl_dir/alice.kyriakon.net.crt")" alice.kyriakon.net.fullchain.pem
+
 	self_test_end
 }
 
@@ -1396,6 +1622,7 @@ while [ "$#" -gt 0 ]; do
 			shift
 		fi
 		;;
+	--reconcile) mode=reconcile; shift ;;
 	--status) mode=status; shift ;;
 	--run) mode=run; shift ;;
 	--self-test) mode=self-test; shift ;;
@@ -1408,12 +1635,13 @@ if [ "$mode" = self-test ]; then
 	self_test
 fi
 
-if [ "$mode" = add ] || [ "$mode" = run ]; then
-	[ "$(id -u)" -eq 0 ] || die "run --add and --run as root (doas ksh $0)"
+if [ "$mode" = add ] || [ "$mode" = reconcile ] || [ "$mode" = run ]; then
+	[ "$(id -u)" -eq 0 ] || die "run --add, --reconcile and --run as root (doas ksh $0)"
 fi
 
 case "$mode" in
 add) add_request "$name" "$owner" ;;
+reconcile) reconcile ;;
 status) status ;;
 run) run ;;
 esac
