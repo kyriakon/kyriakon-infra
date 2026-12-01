@@ -78,6 +78,9 @@ pub struct AccountPage {
     /// The reason a suspended account gives, and the day a closing one ends.
     pub suspended: Option<String>,
     pub closing_until: Option<String>,
+    /// Whether the page offers the cancel form. A closure a refund paid out is
+    /// refused by the handler (#871), so the control would only fail.
+    pub can_cancel_close: bool,
     /// Whether the page offers the close form. False on the login page, which
     /// is not an account page at all.
     pub can_close: bool,
@@ -448,6 +451,9 @@ pub fn member_page(
             account.state == kyriakon_control_core::account::state::Standing::Suspended
         }),
         closing_until: account.closing_until.clone(),
+        can_cancel_close: account.state == kyriakon_control_core::account::state::Standing::Closing
+            && account.closing_until.is_some()
+            && !account.closing_refunded,
         can_close: true,
         dns,
         payment,
