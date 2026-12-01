@@ -908,7 +908,10 @@ impl Store {
             if !name.ends_with(".json") {
                 continue;
             }
-            let Some(text) = self.intent_text(&name).await? else {
+            // An intent this process cannot read is no evidence this filing
+            // committed; skipping it lets the replay finish. The filing's own
+            // id is read above and still errors rather than being missed.
+            let Ok(Some(text)) = self.intent_text(&name).await else {
                 continue;
             };
             let Ok(intent) = serde_json::from_str::<serde_json::Value>(&text) else {
@@ -4275,6 +4278,53 @@ mod tests {
             .unwrap()
             .expect("the draft was still there");
         assert_eq!(replayed, first, "the replay drew another identity");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// An intent the replay cannot read is skipped, not fatal: the surviving
+    /// draft's filing still completes instead of the status route answering
+    /// Temporary failure forever (#1173). A directory is an unreadable entry
+    /// whatever the test runs as, unlike a 0000 mode a root test ignores.
+    #[tokio::test]
+    async fn an_unreadable_intent_does_not_block_filing_recovery() {
+        let dir =
+            std::env::temp_dir().join(format!("control-unreadable-intent-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::new(dir.to_str().unwrap());
+        let token = status_token().await.unwrap();
+        let record: Record = serde_json::from_value(serde_json::json!({
+            "username": "secretary",
+            "status_token": token,
+            "filed_at": "2026-10-01T09:00:00Z",
+            "front_end": "web",
+            "stage": "received",
+            "answers": {},
+            "mail_keys": [],
+            "rail": "cash",
+            "no_charge": false,
+            "acceptances": [],
+            "question_list": "v1"
+        }))
+        .unwrap();
+        // The application survived a first filing; its intent did not.
+        store
+            .write_filed_application(&token, &serde_json::to_vec(&record).unwrap())
+            .await
+            .unwrap();
+        std::fs::create_dir_all(dir.join("intents/01UNREADABLE.json")).unwrap();
+
+        store
+            .file_application_as(&record, "01H00000000000000000000000")
+            .await
+            .expect("an unreadable intent blocked the replay");
+
+        let text = store
+            .intent_text("01H00000000000000000000000.json")
+            .await
+            .unwrap()
+            .expect("the replay did not finish the filing");
+        let intent: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(intent["application"]["status_token"], token);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
