@@ -873,7 +873,7 @@ Renewal runs daily from cron.
 
 	doas ksh /root/bin/renew-acme.sh
 
-The script renews `mail.kyriakon.net` for Dovecot, smtpd and relayd, `kyriakon.net` and `oliver.kyriakon.net` for relayd, and `kyriakon.com` for relayd. relayd terminates TLS for every web name and presents the mail host's pair as an SNI keypair, so a mail renewal restarts it too. The capsules are not in this lane: gmid presents the capsule pair, which is self-signed, lasts ten years and is never renewed, so a renewal cannot change what a reader's client has pinned. It restarts only the daemons whose certificate changed, and it prints `still current` for a certificate that is not near expiry. It exits non-zero when a renewal fails, and cron mails that to root.
+The script renews `mail.kyriakon.net` for Dovecot, smtpd and relayd, `kyriakon.net` and `oliver.kyriakon.net` for relayd, and `kyriakon.com` for relayd. relayd terminates TLS for every web name and presents the mail host's pair as an SNI keypair, so a mail renewal restarts it too. The capsules are not in this lane: gmid presents the capsule pair, which is self-signed, lasts ten years and is never renewed, so a renewal cannot change what a reader's client has pinned. It restarts only the daemons whose certificate changed, and it prints `still current` for a certificate that is not near expiry. It exits non-zero when a renewal fails, and cron mails that to root. A restart that fails is also written to `/var/db/kyriakon-acme-activation`, and the next run retries those daemons before it asks the CA, because `acme-client` exits 2 for a certificate that is already current. The record is removed once every listed daemon has restarted.
 
 When it fails:
 
