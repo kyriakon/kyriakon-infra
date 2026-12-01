@@ -171,6 +171,63 @@ STUB
 	check "the hash never reached a process argument" \
 		"$(grep -F -c -- "$hash" "$mkdb_log")" 0
 	unset MASTER_PASSWD VIPW VIPW_LOG
+
+	# The membership gate: the Maildir is the fact, not the name. A
+	# Maildir-less home is refused before set_hash, and a single-label name
+	# with a Maildir reaches it (#439's regression).
+	mkdir -p "$tree/home/bob/Maildir" "$tree/home/carol"
+	check "a home with a Maildir is a member" \
+		"$(is_member "$tree/home/bob" && printf yes || printf no)" yes
+	check "a home without one is not" \
+		"$(is_member "$tree/home/carol" && printf yes || printf no)" no
+
+	gate_master=$tree/gate-master.passwd
+	printf 'bob:%s:1000:1000::0:0:Bob:/home/bob:/bin/ksh\n' "$old" >"$gate_master"
+	mkdir -p "$tree/bin"
+	cat >"$tree/bin/id" <<'STUB'
+#!/bin/sh
+[ "$1" = -u ] && printf '1000\n'
+exit 0
+STUB
+	cat >"$tree/bin/getent" <<STUB
+#!/bin/sh
+case "\$2" in
+bob) printf 'bob:x:1000:1000::$tree/home/bob:/bin/ksh\n' ;;
+carol) printf 'carol:x:1001:1001::$tree/home/carol:/bin/ksh\n' ;;
+*) exit 1 ;;
+esac
+STUB
+	chmod 0700 "$tree/bin/id" "$tree/bin/getent"
+	: >"$tree/gate-vipw.log"
+	gate_out=$tree/gate.out
+	if printf '%s\n' "$new" |
+		PATH="$tree/bin:$PATH" MASTER_PASSWD="$gate_master" \
+			VIPW="$tree/vipw" VIPW_LOG="$tree/gate-vipw.log" \
+			ksh "$0" bob >"$gate_out" 2>&1; then
+		gate_rc=0
+	else
+		gate_rc=$?
+	fi
+	check "a single-label name with a Maildir reaches set_hash" "$gate_rc" 0
+	check "and its hash reaches the fixture master" \
+		"$(awk -F: '$1 == "bob" { print $2 }' "$gate_master")" "$new"
+	check "the gate wrote through vipw once" \
+		"$(grep -c 'EDITOR=.*mail-password-editor' "$tree/gate-vipw.log")" 1
+
+	: >"$tree/gate-vipw.log"
+	if printf '%s\n' "$new" |
+		PATH="$tree/bin:$PATH" MASTER_PASSWD="$gate_master" \
+			VIPW="$tree/vipw" VIPW_LOG="$tree/gate-vipw.log" \
+			ksh "$0" carol >"$tree/gate-refused.out" 2>&1; then
+		refused_rc=0
+	else
+		refused_rc=$?
+	fi
+	check "a Maildir-less home is refused" "$refused_rc" 1
+	check "with the message that names the Maildir" \
+		"$(grep -c 'has no Maildir, so it is not a member account name' "$tree/gate-refused.out")" 1
+	check "and the refusal writes no password database" \
+		"$(wc -c <"$tree/gate-vipw.log" | tr -d ' ')" 0
 	self_test_end
 }
 
