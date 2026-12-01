@@ -451,3 +451,66 @@ fn repeated_copies_of_a_revoked_subkey_are_not_a_replacement() {
         );
     }
 }
+
+/// A re-signed key keeps the older self-signature in its packet list, so the
+/// check must read only the newest one. Re-signing without AEAD after an AEAD
+/// signature must clear it (#1057); re-signing with AEAD must still refuse.
+#[cfg(feature = "generate")]
+#[test]
+fn a_superseded_aead_self_signature_does_not_win() {
+    use pgp::composed::{Deserializable, SignedSecretKey};
+    use pgp::crypto::hash::HashAlgorithm;
+    use pgp::packet::{Features, SignatureConfig, SignatureType, Subpacket, SubpacketData};
+    use pgp::types::{KeyDetails, Password, Tag, Timestamp};
+
+    let generated = keygen::generate_key("ed25519", keygen::DEFAULT_USER_ID, None).unwrap();
+    let (secret, _) =
+        SignedSecretKey::from_armor_single(generated.secret_armor.as_bytes()).unwrap();
+    let signer = &secret.primary_key;
+    let password = Password::empty();
+    let start = Timestamp::now().as_secs() + 1;
+    let now = u64::from(start + 10);
+
+    let certify = |cert: &mut pgp::composed::SignedPublicKey, created: u32, features: u8| {
+        let mut cfg = SignatureConfig::v4(
+            SignatureType::CertPositive,
+            signer.algorithm(),
+            HashAlgorithm::Sha256,
+        );
+        cfg.hashed_subpackets.push(
+            Subpacket::regular(SubpacketData::SignatureCreationTime(Timestamp::from_secs(
+                created,
+            )))
+            .unwrap(),
+        );
+        cfg.hashed_subpackets.push(
+            Subpacket::regular(SubpacketData::Features(Features::from(&[features][..]))).unwrap(),
+        );
+        let user = &mut cert.details.users[0];
+        user.signatures.push(
+            cfg.sign_certification(signer, &cert.primary_key, &password, Tag::UserId, &user.id)
+                .unwrap(),
+        );
+    };
+
+    // Older AEAD, newer clean: the current self-signature is the clean one.
+    let mut cert = secret.to_public_key();
+    certify(&mut cert, start, 0x02);
+    certify(&mut cert, start + 1, 0x01);
+    let armor = cert.to_armored_string(Default::default()).unwrap();
+    let findings = check_public_key(&armor, now).unwrap();
+    assert!(findings.is_empty(), "{findings:?}");
+
+    // Older clean, newer AEAD: the current self-signature still advertises it.
+    let mut cert = secret.to_public_key();
+    certify(&mut cert, start, 0x01);
+    certify(&mut cert, start + 1, 0x02);
+    let armor = cert.to_armored_string(Default::default()).unwrap();
+    let findings = check_public_key(&armor, now).unwrap();
+    assert!(
+        findings
+            .iter()
+            .any(|f| matches!(f, Finding::Aead(items) if items.contains(&Aead::Ocb))),
+        "{findings:?}"
+    );
+}
