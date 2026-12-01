@@ -281,6 +281,13 @@ member_key_body() {
 # too, because the member is made after the last deploy and is refused at MAIL
 # FROM until the next one. The same table lock the table helpers take keeps a
 # deploy's regeneration and this append from losing each other's lines.
+#
+# The restart is the step that makes either row live, and it is the one that can
+# fail. A marker is written before the first row is touched and removed only
+# after smtpd has accepted the file and come back up, so a retry after a failed
+# check or restart finds the marker even though both rows already match and
+# tries the activation again rather than reporting success. A run with no marker
+# and no changed row leaves a healthy daemon alone.
 virtuals=${VIRTUALS:-/etc/mail/virtuals}
 mail_domains_table=${MAIL_DOMAINS:-/etc/mail/mail_domains}
 mail_from_table=${MAIL_FROM:-/etc/mail/mail_from}
@@ -288,6 +295,40 @@ smtpd_conf=${SMTPD_CONF:-/etc/mail/smtpd.conf}
 smtpd_template=${SMTPD_TEMPLATE:-/etc/mail/smtpd.conf.template}
 dkim_domains_table=${DKIM_DOMAINS:-/etc/mail/dkim_domains}
 queue_key_file=${QUEUE_KEY:-/etc/mail/queue.key}
+activation_marker=${ACTIVATION_MARKER:-/var/db/kyriakon/mail-activation-pending}
+
+# The three commands the self-test replaces, so a failure can be staged without
+# root or a live daemon.
+smtpd_ok() { smtpd -n -f "$smtpd_conf"; }
+restart_smtpd() { rcctl restart smtpd >/dev/null; }
+smtpd_running() { rcctl check smtpd >/dev/null 2>&1; }
+
+# mail_activation_mark <address>: record that a row write is about to make this
+# address live. Exit rather than continue unmarked: a table row whose restart is
+# never retried is the defect this marker exists to stop. Written through
+# write_atomic, so a reader sees the old marker or the whole new one and a
+# killed run never leaves a truncated file.
+mail_activation_mark() {
+	typeset dir=${activation_marker%/*}
+	if [ "$dir" != "$activation_marker" ] && [ ! -d "$dir" ]; then
+		mkdir -p "$dir" || {
+			printf 'could not create %s to record a pending mail restart\n' "$dir" >&2
+			exit 1
+		}
+	fi
+	activation_marker_address=$1
+	write_atomic "$activation_marker" "" 0644 activation_marker_body || {
+		printf 'could not record the pending mail restart in %s\n' "$activation_marker" >&2
+		exit 1
+	}
+}
+
+# write_atomic's body contract is no arguments, so the address is handed
+# through this variable.
+activation_marker_address=
+activation_marker_body() {
+	printf '%s\n' "$activation_marker_address"
+}
 
 # mail_from_ensure <address> <account>: add the address to the account's sender
 # list, saying so when it was not there. A box that has not run the mail deploy
@@ -300,6 +341,9 @@ mail_from_ensure() {
 			"$mail_from_table" "$address" >&2
 		return 0
 	fi
+	# Marked before the write for the crash case; the caller removes it again
+	# when the write turns out to be a no-op.
+	mail_activation_mark "$address"
 	mail_table map-add "$mail_from_table" "$account" "$address" || rc=$?
 	case $rc in
 	0)
@@ -315,10 +359,49 @@ mail_from_ensure() {
 	esac
 }
 
+# activate_mail <address>: render the configuration, check it, restart smtpd and
+# confirm the daemon is running. Any refusal returns 1 and leaves the pending
+# marker, so an unchanged retry takes the same path. The marker is removed only
+# after the restart has succeeded: smtpd and the From filter it starts both read
+# their tables at process start, so a matching file on disk is not proof the
+# running pair can see the address.
+activate_mail() {
+	typeset address="$1"
+	# The render runs only on the path that checks and restarts, so a config this
+	# script installs is always checked with smtpd -n. The filter's -d list is
+	# spliced at deploy time, so a body's domain appended to the table is only
+	# signed after a re-render. A render that fails is a note, not a refusal: the
+	# member's address is on the platform's own domain, which the deployed list
+	# already carries.
+	if [ -f "$smtpd_template" ] && [ -f "$dkim_domains_table" ] && [ -f "$queue_key_file" ]; then
+		install_smtpd_conf "$smtpd_template" "$dkim_domains_table" \
+			"$queue_key_file" "$smtpd_conf" smtpd \
+			|| printf 'note: %s could not be re-expanded from %s; restart smtpd after fixing it\n' \
+				"$smtpd_conf" "$dkim_domains_table" >&2
+	fi
+	if [ ! -f "$smtpd_conf" ]; then
+		printf 'could not activate %s: there is no %s to check; run the mail deploy\n' \
+			"$address" "$smtpd_conf" >&2
+		return 1
+	fi
+	if ! smtpd_ok; then
+		printf 'could not activate %s: smtpd -n rejected %s; the running daemon was left alone, fix the configuration and retry\n' \
+			"$address" "$smtpd_conf" >&2
+		return 1
+	fi
+	if ! restart_smtpd || ! smtpd_running; then
+		printf 'could not restart smtpd for %s; retry provisioning before mail is delivered\n' \
+			"$address" >&2
+		return 1
+	fi
+	rm -f "$activation_marker"
+	printf 'restarted smtpd, which reads the table at start\n'
+}
+
 # ensure_mail_address: the address line, and the smtpd restart that makes it
 # live. A function so the self-test drives the same body against a fixture tree.
 ensure_mail_address() {
-	typeset domain key current verdict mail_changed=no
+	typeset domain key current verdict mail_changed=no pending=no
 	if [ ! -f "$virtuals" ]; then
 		printf 'note: no %s yet, so %s has no address until the mail deploy runs\n' \
 			"$virtuals" "$user" >&2
@@ -331,6 +414,9 @@ ensure_mail_address() {
 	fi
 	domain=$(mail_domains_first "$mail_domains_table")
 	key="$user@$domain"
+	# A marker from a run that stopped before its restart is the whole reason an
+	# unchanged retry still activates.
+	[ -e "$activation_marker" ] && pending=yes
 	# The writer's parse, not a colon-only read: a hand-edited line may separate
 	# the columns with spaces, and set would repoint it.
 	verdict=$(mail_table check "$virtuals" "$key: $user")
@@ -346,6 +432,7 @@ ensure_mail_address() {
 		fi
 		;;
 	*)
+		mail_activation_mark "$key"
 		mail_table set "$virtuals" "$key: $user" >/dev/null
 		[ "$(mail_table check "$virtuals" "$key: $user")" = same ] \
 			|| { printf 'could not add %s to %s\n' "$key" "$virtuals" >&2; exit 1; }
@@ -355,34 +442,13 @@ ensure_mail_address() {
 		;;
 	esac
 	mail_from_ensure "$key" "$user"
-	# smtpd reads the table when it starts, so a line is not live until it is
-	# restarted: /etc/rc.d/smtpd defines no reload verb, and delete-user.sh restarts
-	# it for the same reason. The configuration is checked first, so a table smtpd
-	# would refuse leaves the running daemon alone, and the restart happens only
-	# when a line was actually added, so a run that finds the line already present
-	# restarts nothing.
-	#
-	# The render runs only on the path that checks and restarts, so a config this
-	# script installs is always checked with smtpd -n. The filter's -d list is
-	# spliced at deploy time, so a body's domain appended to the table is only
-	# signed after a re-render. A render that fails is a note, not a refusal: the
-	# member's address is on the platform's own domain, which the deployed list
-	# already carries.
-	if [ "$mail_changed" = yes ]; then
-		if [ -f "$smtpd_template" ] && [ -f "$dkim_domains_table" ] && [ -f "$queue_key_file" ]; then
-			install_smtpd_conf "$smtpd_template" "$dkim_domains_table" \
-				"$queue_key_file" "$smtpd_conf" smtpd \
-				|| printf 'note: %s could not be re-expanded from %s; restart smtpd after fixing it\n' \
-					"$smtpd_conf" "$dkim_domains_table" >&2
-		fi
-		if [ -f "$smtpd_conf" ] && smtpd -n -f "$smtpd_conf"; then
-			rcctl restart smtpd >/dev/null
-			printf 'restarted smtpd, which reads the table at start\n'
-		else
-			printf 'note: %s added but smtpd was not restarted; restart it before mail is delivered\n' \
-				"$key" >&2
-		fi
+	# mail_from_ensure marks before its write; an unchanged sender line is not a
+	# change and must not leave the daemon looking stale.
+	if [ "$mail_changed" = no ] && [ "$pending" = no ]; then
+		rm -f "$activation_marker"
+		return 0
 	fi
+	activate_mail "$key"
 }
 
 # The mail writes against a fixture tree, on a table whose last line has no
@@ -419,6 +485,14 @@ self_test() {
 	# The tracked template, placeholders and all, as deploy-mail.sh installs it.
 	repo_dir=$(cd "$script_dir/.." && pwd)
 	cp "$repo_dir/openbsd/etc/smtpd.conf" "$smtpd_template"
+	activation_marker="$tree/mail-activation-pending"
+	restarts="$tree/restarts"
+	: >"$restarts"
+	# The daemon commands are recorded rather than run; a test sets the check or
+	# the restart to fail to drive the retry path.
+	smtpd_ok() { return 0; }
+	restart_smtpd() { printf 'rcctl restart smtpd\n' >>"$restarts"; }
+	smtpd_running() { return 0; }
 
 	ensure_mail_address > "$tree/first.out" 2>&1
 	check "the member's address is added" \
@@ -439,10 +513,16 @@ self_test() {
 	check "the body's domain is in the filter's -d list" \
 		"$(grep -c '^filter \"dkimsign\" proc-exec \"filter-dkimsign -d kyriakon.net -d parish.example' "$smtpd_conf")" 1
 	check "with no placeholder left" "$(grep -c REPLACE_ME "$smtpd_conf")" 0
+	check "the changed address restarts smtpd" \
+		"$(grep -c '^rcctl restart smtpd$' "$restarts")" 1
+	check "and clears the pending marker" \
+		"$([ -e "$activation_marker" ] && printf present || printf gone)" gone
 
 	changed=no
 	ensure_mail_address > "$tree/second.out" 2>&1
 	check "a second run writes nothing" "$(wc -c < "$tree/second.out" | tr -d ' ')" 0
+	check "and a healthy daemon is not restarted" \
+		"$(grep -c '^rcctl restart smtpd$' "$restarts")" 1
 
 	# The renderer refuses a table whose first line is malformed, because the
 	# filter falls back to its first -d and skipping that line moves the fallback
@@ -484,6 +564,101 @@ self_test() {
 		"$(grep -c '^  alice@kyriakon.net alice$' "$virtuals")" 1
 	check "and the run adds nothing" \
 		"$(grep -c '^virtual alice@kyriakon.net added$' "$tree/space-same.out")" 0
+
+	# A restart that fails must not let the run report success. The rows are
+	# already written, so the retry finds them unchanged; the marker is what
+	# makes it take the activation path again rather than skip it.
+	changed=no
+	user=frank
+	printf 'hello: oliver' > "$virtuals"
+	printf 'oliver: oliver@kyriakon.net' > "$mail_from_table"
+	rm -f "$activation_marker"
+	: >"$restarts"
+	restart_smtpd() { return 1; }
+	mail_run=0
+	ensure_mail_address > "$tree/restart-fail.out" 2>&1 || mail_run=$?
+	check "a failed restart fails the run" "$mail_run" 1
+	check "and leaves the activation pending" \
+		"$([ -e "$activation_marker" ] && printf yes || printf no)" yes
+	check "and the address row is already written" \
+		"$(grep -c '^frank@kyriakon.net: frank$' "$virtuals")" 1
+	check "and the failure names the retry" \
+		"$(grep -c 'retry provisioning' "$tree/restart-fail.out")" 1
+	check "and the fatal line starts with could not" \
+		"$(grep -c '^could not restart smtpd for frank' "$tree/restart-fail.out")" 1
+
+	restart_smtpd() { printf 'rcctl restart smtpd\n' >>"$restarts"; }
+	: >"$restarts"
+	mail_run=0
+	ensure_mail_address > "$tree/restart-retry.out" 2>&1 || mail_run=$?
+	check "an unchanged retry activates the address" "$mail_run" 0
+	check "and restarts smtpd" \
+		"$(grep -c '^rcctl restart smtpd$' "$restarts")" 1
+	check "and clears the pending marker" \
+		"$([ -e "$activation_marker" ] && printf present || printf gone)" gone
+	check "and does not add the rows again" \
+		"$(grep -c '^virtual frank@kyriakon.net added$' "$tree/restart-retry.out")" 0
+
+	: >"$restarts"
+	ensure_mail_address > "$tree/restart-clean.out" 2>&1
+	check "a later no-op provision does not restart smtpd" \
+		"$(wc -l < "$restarts" | tr -d ' ')" 0
+	check "and says nothing" \
+		"$(wc -c < "$tree/restart-clean.out" | tr -d ' ')" 0
+
+	# The configuration check runs before the restart, so a rejected config
+	# leaves the running daemon alone and, like a failed restart, keeps the run
+	# from reporting success until an unchanged retry passes.
+	changed=no
+	user=grace
+	printf 'hello: oliver' > "$virtuals"
+	printf 'oliver: oliver@kyriakon.net' > "$mail_from_table"
+	rm -f "$activation_marker"
+	: >"$restarts"
+	smtpd_ok() { return 1; }
+	mail_run=0
+	ensure_mail_address > "$tree/check-fail.out" 2>&1 || mail_run=$?
+	check "a rejected config fails the run" "$mail_run" 1
+	check "and leaves the activation pending" \
+		"$([ -e "$activation_marker" ] && printf yes || printf no)" yes
+	check "and restarts nothing" \
+		"$(wc -l < "$restarts" | tr -d ' ')" 0
+	check "and the refusal names the check" \
+		"$(grep -c 'smtpd -n rejected' "$tree/check-fail.out")" 1
+	check "and the fatal line starts with could not" \
+		"$(grep -c '^could not activate grace' "$tree/check-fail.out")" 1
+
+	smtpd_ok() { return 0; }
+	: >"$restarts"
+	mail_run=0
+	ensure_mail_address > "$tree/check-retry.out" 2>&1 || mail_run=$?
+	check "the unchanged retry passes the check and restarts" "$mail_run" 0
+	check "and restarts it once" \
+		"$(grep -c '^rcctl restart smtpd$' "$restarts")" 1
+	check "and clears the pending marker" \
+		"$([ -e "$activation_marker" ] && printf present || printf gone)" gone
+
+	# The marker is a live file, so a new activation must replace it whole rather
+	# than truncate it: a killed writer must not leave a half address for the
+	# next run to read. A plain redirect keeps the inode; write_atomic renames a
+	# candidate over it.
+	changed=no
+	user=heidi
+	printf 'hello: oliver' > "$virtuals"
+	printf 'oliver: oliver@kyriakon.net' > "$mail_from_table"
+	printf 'old@kyriakon.net\n' > "$activation_marker"
+	marker_inode=$(stat -f '%i' "$activation_marker")
+	: >"$restarts"
+	restart_smtpd() { return 1; }
+	mail_run=0
+	ensure_mail_address > "$tree/marker-atomic.out" 2>&1 || mail_run=$?
+	check "a failed restart leaves the new marker" "$mail_run" 1
+	check "and it names this attempt's address" \
+		"$(cat "$activation_marker")" "heidi@kyriakon.net"
+	check "and the marker was replaced atomically" \
+		"$([ "$(stat -f '%i' "$activation_marker")" != "$marker_inode" ] && printf yes || printf no)" yes
+	restart_smtpd() { printf 'rcctl restart smtpd\n' >>"$restarts"; }
+	rm -f "$activation_marker"
 
 	# The post-condition the run ends with: a path in the shape it wants passes,
 	# and one whose mode has drifted fails. Both run in a subshell because
