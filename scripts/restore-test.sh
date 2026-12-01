@@ -66,7 +66,13 @@ die() {
 # fails the first test, and one with no armor fails the second.
 maildir_ciphertext_ok() {
 	head -n 1 "$1" | grep -q '^Content-Type: multipart/encrypted;' || return 1
-	LC_ALL=C tr -d '\r' < "$1" | grep -qx -- '-----BEGIN PGP MESSAGE-----' || return 1
+	# One awk process opens the file itself and reads it to EOF: no writer that
+	# can take SIGPIPE when the matcher stops early. Comparing the whole line,
+	# with an optional trailing CR, keeps the exact-line and CRLF behavior.
+	LC_ALL=C awk -v cr="$(printf '\r')" -v marker='-----BEGIN PGP MESSAGE-----' '
+		$0 == marker || $0 == marker cr { found = 1 }
+		END { exit !found }
+	' "$1" || return 1
 	return 0
 }
 
@@ -143,6 +149,18 @@ self_test() {
 	( check_maildir_ciphertext "$tree" ) >/dev/null 2>&1 || code=$?
 	check "CRLF armor passes" "$code" 0
 	rm "$tree/home/alice/Maildir/cur/crlf"
+	# A real message carries the armor early and the ciphertext after it. The
+	# armor check used to pipe into `grep -q`, which exits at the match; with
+	# pipefail, the writer's SIGPIPE failing on the unread tail rejected an
+	# intact message. The tail is far past any pipe buffer.
+	{
+		printf 'Content-Type: multipart/encrypted; protocol="application/pgp-encrypted";\r\n\r\n-----BEGIN PGP MESSAGE-----\r\n\r\n'
+		dd if=/dev/zero bs=1024 count=1024 2>/dev/null | tr '\0' 'A'
+	} > "$tree/home/alice/Maildir/cur/large"
+	code=0
+	( check_maildir_ciphertext "$tree" ) >/dev/null 2>&1 || code=$?
+	check "a large CRLF-armored message passes" "$code" 0
+	rm "$tree/home/alice/Maildir/cur/large"
 	printf 'From: sender@example.invalid\nSubject: hi\n\nplain body\n' \
 		> "$tree/home/alice/Maildir/.Admin/cur/plain"
 	code=0
