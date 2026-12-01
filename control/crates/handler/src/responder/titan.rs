@@ -207,8 +207,11 @@ pub(super) async fn titan_answer<R: tokio::io::AsyncRead + Unpin>(
     }
     // The mailbox this upload would fill. When every mailbox in the draft holds
     // a key, there is nothing left to fill and the refusal is the draft's own
-    // state, not the request's.
-    if titan_mailbox(app, &record).is_none() {
+    // state, not the request's. The name is kept: the body takes time to read
+    // and inspect, and another upload may fill this mailbox meanwhile. The
+    // upload stays bound to it rather than moving to whichever mailbox is free
+    // by the time the lock is taken.
+    let Some(mailbox) = titan_mailbox(app, &record) else {
         return Ok((
             Reply::gemini(
                 59,
@@ -217,7 +220,7 @@ pub(super) async fn titan_answer<R: tokio::io::AsyncRead + Unpin>(
             ),
             address,
         ));
-    }
+    };
 
     let mut body = vec![0u8; size];
     if reader.read_exact(&mut body).await.is_err() {
@@ -230,7 +233,8 @@ pub(super) async fn titan_answer<R: tokio::io::AsyncRead + Unpin>(
     let blocks = pgp::blocks(&String::from_utf8_lossy(&body));
     // The key is inspected before the draft lock is taken: the helper may run
     // for ten seconds, and every other applicant's draft write waits on this
-    // one. The locked read still decides which mailbox the upload fills.
+    // one. The locked read only confirms the bound mailbox is still free; it
+    // never picks a different one.
     let inspected = match blocks.as_slice() {
         [block] => app.inspect_key(block, Some(1)).await.into_iter().next(),
         _ => None,
@@ -238,9 +242,12 @@ pub(super) async fn titan_answer<R: tokio::io::AsyncRead + Unpin>(
     let outcome = match app
         .store
         .update_draft(token, |record| {
-            let Some(mailbox) = titan_mailbox(app, record) else {
-                return Ok((Upload::Full, false));
-            };
+            // The upload is bound to the mailbox chosen before its body was
+            // read. If another upload filled it while this body was in flight,
+            // ask the client to retry rather than filing under a different one.
+            if titan_mailbox(app, record).as_deref() != Some(mailbox.as_str()) {
+                return Ok((Upload::Retry, false));
+            }
             if blocks.len() != 1 {
                 return Ok((Upload::NotOneBlock, false));
             }
@@ -286,7 +293,7 @@ pub(super) async fn titan_answer<R: tokio::io::AsyncRead + Unpin>(
                 &identity,
                 checked,
             ));
-            Ok::<_, Error>((Upload::Filled(mailbox), true))
+            Ok::<_, Error>((Upload::Filled(mailbox.clone()), true))
         })
         .await
     {
@@ -299,11 +306,11 @@ pub(super) async fn titan_answer<R: tokio::io::AsyncRead + Unpin>(
     };
     let mailbox = match outcome {
         Upload::Filled(mailbox) => mailbox,
-        Upload::Full => {
+        Upload::Retry => {
             return Ok((
                 Reply::gemini(
-                    59,
-                    "Every mailbox in this draft already has a key",
+                    40,
+                    "The draft changed while the key was in flight; try again",
                     String::new(),
                 ),
                 address,
@@ -333,7 +340,9 @@ pub(super) async fn titan_answer<R: tokio::io::AsyncRead + Unpin>(
 /// What one upload decided, once the draft is out of the closure.
 enum Upload {
     Filled(String),
-    Full,
+    /// Another upload filled the mailbox this one was bound to while its body
+    /// was in flight. Nothing is written and the client is asked to retry.
+    Retry,
     /// The body held no key block, or more than one.
     NotOneBlock,
     /// The core key check's own words, which name the property not met.
