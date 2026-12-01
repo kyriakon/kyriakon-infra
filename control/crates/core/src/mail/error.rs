@@ -31,6 +31,9 @@ pub enum Error {
     UploadKeyNoMaterial,
     /// The upload key's blob is not base64.
     UploadKeyNotDecodable,
+    /// The blob is not a whole key of the type the line names: a field is
+    /// missing, wrongly sized, or the embedded algorithm disagrees.
+    UploadKeyMalformed { kind: &'static str },
 
     // ---- the enqueuer ----
     /// The configured enqueuer could not be started.
@@ -220,6 +223,10 @@ impl fmt::Display for Error {
             Error::UploadKeyNotDecodable => {
                 f.write_str("the upload key's material does not decode")
             }
+            Error::UploadKeyMalformed { kind } => write!(
+                f,
+                "the upload key's material is not a complete {kind} key; paste the line ssh-keygen printed"
+            ),
             Error::StartEnqueuer { program, source } => {
                 write!(f, "cannot start {program}: {source}")
             }

@@ -228,7 +228,7 @@ file_approval() {
 		stage: "received",
 		answers: {},
 		mail_keys: [{mailbox: "", fingerprint: "", material: $key, verdict: "works"}],
-		upload_key: {mailbox: "", fingerprint: "SHA256:fixture", material: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIexample alice@example", verdict: "unchecked"},
+		upload_key: {mailbox: "", fingerprint: "SHA256:fixture", material: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEneyKlmR58gWNLesodiRodRAss6LnzTWOXQZDDTwgqE alice@example", verdict: "unchecked"},
 		rail: "",
 		no_charge: true,
 		# The applicant asked us to start now, so the approval supplies the

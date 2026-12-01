@@ -892,7 +892,7 @@ async fn the_password_form_requires_the_current_password_and_files_one_intent() 
 /// are both refused before anything is filed.
 #[tokio::test]
 async fn the_upload_key_forms_add_and_remove_the_one_key() {
-    const UPLOAD: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIexample secretary@example";
+    const UPLOAD: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEneyKlmR58gWNLesodiRodRAss6LnzTWOXQZDDTwgqE secretary@example";
     const PASS: &str = "password=right%20horse%20battery";
     let (mut app, dir) = handler("account-upload-key").await;
     file_account(&dir);
@@ -979,7 +979,7 @@ async fn the_upload_key_forms_add_and_remove_the_one_key() {
 /// forms. Without it nothing is filed.
 #[tokio::test]
 async fn an_upload_key_change_without_the_mail_password_files_nothing() {
-    const UPLOAD: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIexample secretary@example";
+    const UPLOAD: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEneyKlmR58gWNLesodiRodRAss6LnzTWOXQZDDTwgqE secretary@example";
     let (mut app, dir) = handler("account-upload-key-password").await;
     file_account(&dir);
     app.auth = session::Authenticator {

@@ -32,42 +32,142 @@ pub fn keyring_file(dir: &str, localpart: &str) -> PathBuf {
     Path::new(dir).join(format!("{localpart}.asc"))
 }
 
+/// The OpenSSH key types `scripts/provision-member.sh` writes into
+/// `authorized_keys`. The script names the same list so the two can be read
+/// against each other.
+#[derive(Clone, Copy)]
+enum Kind {
+    Ed25519,
+    Rsa,
+    Ecdsa {
+        name: &'static str,
+        curve: &'static str,
+        size: usize,
+    },
+    SkEd25519,
+    SkEcdsa,
+}
+
+impl Kind {
+    fn parse(text: &str) -> Option<Kind> {
+        Some(match text {
+            "ssh-ed25519" => Kind::Ed25519,
+            "ssh-rsa" => Kind::Rsa,
+            "ecdsa-sha2-nistp256" => Kind::Ecdsa {
+                name: "ecdsa-sha2-nistp256",
+                curve: "nistp256",
+                size: 32,
+            },
+            "ecdsa-sha2-nistp384" => Kind::Ecdsa {
+                name: "ecdsa-sha2-nistp384",
+                curve: "nistp384",
+                size: 48,
+            },
+            "ecdsa-sha2-nistp521" => Kind::Ecdsa {
+                name: "ecdsa-sha2-nistp521",
+                curve: "nistp521",
+                size: 66,
+            },
+            "sk-ssh-ed25519@openssh.com" => Kind::SkEd25519,
+            "sk-ecdsa-sha2-nistp256@openssh.com" => Kind::SkEcdsa,
+            _ => return None,
+        })
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Kind::Ed25519 => "ssh-ed25519",
+            Kind::Rsa => "ssh-rsa",
+            Kind::Ecdsa { name, .. } => name,
+            Kind::SkEd25519 => "sk-ssh-ed25519@openssh.com",
+            Kind::SkEcdsa => "sk-ecdsa-sha2-nistp256@openssh.com",
+        }
+    }
+}
+
+/// A cursor over the length-prefixed fields of an OpenSSH key blob. Every read
+/// is a `u32` big-endian length and that many bytes, refusing a length the blob
+/// cannot hold.
+struct Blob<'a> {
+    raw: &'a [u8],
+    at: usize,
+}
+
+impl<'a> Blob<'a> {
+    fn string(&mut self) -> Option<&'a [u8]> {
+        let start = self.at + 4;
+        let len = u32::from_be_bytes(self.raw.get(self.at..start)?.try_into().ok()?) as usize;
+        let end = start.checked_add(len)?;
+        let field = self.raw.get(start..end)?;
+        self.at = end;
+        Some(field)
+    }
+}
+
+/// An ssh `mpint`: non-empty, positive and minimally encoded, which is what
+/// `sshbuf_get_bignum2` requires. RSA's exponent and modulus are the only two.
+fn mpint(value: &[u8]) -> bool {
+    match value {
+        [] => false,
+        [0, rest @ ..] => rest.first().is_some_and(|b| b & 0x80 != 0),
+        [first, ..] => first & 0x80 == 0,
+    }
+}
+
+/// An uncompressed ECDSA point: `0x04` and two coordinates of the curve's size.
+fn point(value: &[u8], size: usize) -> bool {
+    value.len() == 1 + 2 * size && value[0] == 0x04
+}
+
+/// Read the blob's fields for `kind`, and refuse anything left over.
+fn wire_fields(kind: Kind, raw: &[u8]) -> bool {
+    let mut blob = Blob { raw, at: 0 };
+    if blob.string() != Some(kind.name().as_bytes()) {
+        return false;
+    }
+    let fields_ok = match kind {
+        Kind::Ed25519 => blob.string().is_some_and(|key| key.len() == 32),
+        Kind::Rsa => blob.string().is_some_and(mpint) && blob.string().is_some_and(mpint),
+        Kind::Ecdsa { curve, size, .. } => {
+            blob.string() == Some(curve.as_bytes()) && blob.string().is_some_and(|q| point(q, size))
+        }
+        Kind::SkEd25519 => {
+            blob.string().is_some_and(|key| key.len() == 32)
+                && blob.string().is_some_and(|app| !app.is_empty())
+        }
+        Kind::SkEcdsa => {
+            blob.string() == Some(b"nistp256".as_slice())
+                && blob.string().is_some_and(|q| point(q, 32))
+                && blob.string().is_some_and(|app| !app.is_empty())
+        }
+    };
+    fields_ok && blob.at == raw.len()
+}
+
 /// Inspect an OpenSSH public key: the shape sftp and git will accept. A shape
 /// check only; the mail check does not apply to an upload key.
 ///
-/// The four forms are the ones `scripts/provision-member.sh` writes into
-/// `authorized_keys`, named here in the same shape so the two lists can be read
-/// against each other. They were two different rules: this one took any kind
-/// beginning `ssh-`, so a line the box refuses at provisioning time passed the
-/// form, and the approval was half applied, leaving an account with no sftp and
-/// no git.
+/// The textual type names one of the forms `scripts/provision-member.sh` writes
+/// into `authorized_keys`, and the base64 after it must be a whole key of that
+/// type on the OpenSSH wire: every length-prefixed field present, the embedded
+/// algorithm equal to the textual type, keys and points the right size, and no
+/// trailing bytes. A truncated paste used to pass on the type alone, and the
+/// approval was half applied: an account with no sftp and no git.
 pub fn openssh_public_key(value: &str) -> Result<(), Error> {
     let value = value.trim();
     if value.is_empty() {
         return Err(Error::UploadKeyMissing);
     }
     let mut parts = value.split_whitespace();
-    let kind = parts.next().unwrap_or("");
-    let known = kind == "ssh-ed25519"
-        || kind == "ssh-rsa"
-        || kind
-            .strip_prefix("ecdsa-sha2-nistp")
-            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-        || kind
-            .strip_prefix("sk-")
-            .and_then(|rest| rest.strip_suffix("@openssh.com"))
-            .is_some_and(|middle| {
-                !middle.is_empty()
-                    && middle
-                        .bytes()
-                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-            });
-    if !known {
-        return Err(Error::NotOpenSshKey);
-    }
+    let text = parts.next().unwrap_or("");
+    let kind = Kind::parse(text).ok_or(Error::NotOpenSshKey)?;
     let blob = parts.next().ok_or(Error::UploadKeyNoMaterial)?;
-    if pgp::base64_decode(blob).is_none_or(|b| b.is_empty()) {
-        return Err(Error::UploadKeyNotDecodable);
+    let raw = pgp::base64_decode(blob).ok_or(Error::UploadKeyNotDecodable)?;
+    if raw.is_empty() {
+        return Err(Error::UploadKeyNoMaterial);
+    }
+    if !wire_fields(kind, &raw) {
+        return Err(Error::UploadKeyMalformed { kind: kind.name() });
     }
     Ok(())
 }
@@ -399,28 +499,99 @@ mod tests {
         assert_eq!(mail_key(String::new(), "", CLEAN).verdict, "works");
     }
 
+    /// A genuinely usable ed25519 key, the one `ssh-keygen -lf` names in the
+    /// fingerprint test below.
+    const ED25519: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEneyKlmR58gWNLesodiRodRAss6LnzTWOXQZDDTwgqE test@example";
+    /// A 3072-bit RSA key, generated with `ssh-keygen -t rsa -b 3072`.
+    const RSA: &str = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQDV3ouzQlpF4K8WdWc504cSKFP/84u27YX4/CGx51c+0zoadFYoI4xUspIh1I3WH795aIZv8/EsgG/yA1drrc3QQuK/nGfZNFPhfB+mkL2XSJIgR+tik7MW3RC/LIHs7gvV9WJMuLQr/43MbfqjP+v6qJHg4H7OxspNy4iTWOjzCBQ9T8DQ8CU+Bi48cJg9/+1h0AafcKp7+PUnXqMUEg2p2KCAZf7xznb0xvPUk9wG7sCwQhZwFL4a6ak2irLOpSDhX/JM273MN5GDnCpQ8KT9/ILpNHnFtuxP0zOoBlgJI+51vx41em2iblkMQ5syfsQ6X2J7B+eIAYr8K8NjkaL52ozFuflveUyi73tGfERCuofvHfLTW/6svxl/scIFtRXZwPpydTmzviuqRL2c3ZbVV8qHrPIOmBQhdJ8RUFyklqalOpyg3b9gKKrhHNWG1au2p0T3pRq9xd8D83LP/J/TbAU8kX99caofVROPChsUvDbJSnhBY7nq1GUF1D/Sv1k= test@example";
+    /// A P-256 ECDSA key, generated with `ssh-keygen -t ecdsa -b 256`.
+    const ECDSA: &str = "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBBPaeuCROcG30bUS/0uW6sg7JLPDYx8X8YZnRZnWevBBRCepUvtdjcz+O8fYcvMFoIUqgXTcnAGeWYzrFf+W8+8= test@example";
+
+    fn blob(line: &str) -> Vec<u8> {
+        pgp::base64_decode(line.split_whitespace().nth(1).expect("a key blob"))
+            .expect("the fixture decodes")
+    }
+
+    /// The blob's length-prefixed fields, which are what the key is made of.
+    fn fields(raw: &[u8]) -> Vec<&[u8]> {
+        let mut out = Vec::new();
+        let mut at = 0;
+        while at < raw.len() {
+            let len = u32::from_be_bytes(raw[at..at + 4].try_into().unwrap()) as usize;
+            at += 4;
+            out.push(&raw[at..at + len]);
+            at += len;
+        }
+        out
+    }
+
+    /// A wire blob from its length-prefixed fields, for the sk forms no
+    /// software key can be generated for.
+    fn wire(fields: &[&[u8]]) -> Vec<u8> {
+        let mut raw = Vec::new();
+        for field in fields {
+            raw.extend_from_slice(&(field.len() as u32).to_be_bytes());
+            raw.extend_from_slice(field);
+        }
+        raw
+    }
+
+    fn line(kind: &str, raw: &[u8]) -> String {
+        format!("{kind} {} test@example", pgp::base64_encode(raw))
+    }
+
+    /// A usable sk-ed25519 line: the real ed25519 key bytes with an
+    /// application, which is the extra field sshd reads for a resident key.
+    fn sk_ed25519(application: &str) -> String {
+        let key = blob(ED25519);
+        let key = fields(&key)[1];
+        line(
+            "sk-ssh-ed25519@openssh.com",
+            &wire(&[b"sk-ssh-ed25519@openssh.com", key, application.as_bytes()]),
+        )
+    }
+
+    /// A usable sk-ecdsa line: the real P-256 point above, which is on the
+    /// curve, in the resident key's framing.
+    fn sk_ecdsa(q: &[u8], application: &str) -> String {
+        line(
+            "sk-ecdsa-sha2-nistp256@openssh.com",
+            &wire(&[
+                b"sk-ecdsa-sha2-nistp256@openssh.com",
+                b"nistp256",
+                q,
+                application.as_bytes(),
+            ]),
+        )
+    }
+
     #[test]
     fn an_openssh_key_is_checked_for_shape() {
-        assert!(openssh_public_key("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAA user@host").is_ok());
+        assert!(openssh_public_key(ED25519).is_ok());
+        assert!(openssh_public_key(RSA).is_ok());
+        assert!(openssh_public_key(ECDSA).is_ok());
         assert!(openssh_public_key("-----BEGIN PGP PUBLIC KEY BLOCK-----").is_err());
         assert!(openssh_public_key("ssh-ed25519 notbase64!!!").is_err());
     }
 
-    /// The four forms are the ones `scripts/provision-member.sh` writes into
+    /// The accepted types are the ones `scripts/provision-member.sh` writes into
     /// `authorized_keys`, and this list and that one are meant to be read against
     /// each other. The crate used to take any kind beginning `ssh-`, so a line the
     /// box refuses at provisioning time passed the form, and the approval was half
     /// applied: an account with no sftp and no git.
     #[test]
-    fn the_upload_key_forms_are_the_four_the_box_accepts() {
+    fn the_upload_key_forms_are_the_ones_the_box_accepts() {
+        let q = blob(ECDSA);
+        let q = fields(&q)[2];
         for good in [
-            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAA user@host",
-            "ssh-rsa AAAAC3NzaC1yc2EAAAA user@host",
-            "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAA user@host",
-            "sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29tAAA user@host",
+            ED25519.to_string(),
+            RSA.to_string(),
+            ECDSA.to_string(),
+            sk_ed25519("ssh:test"),
+            sk_ecdsa(q, "ssh:test"),
         ] {
             assert!(
-                openssh_public_key(good).is_ok(),
+                openssh_public_key(&good).is_ok(),
                 "{good} should be accepted"
             );
         }
@@ -435,6 +606,48 @@ mod tests {
         ] {
             assert!(openssh_public_key(bad).is_err(), "{bad} should be refused");
         }
+    }
+
+    /// A blob cut short still decodes, so the old type-only check recorded a
+    /// fingerprint for a key sshd never accepts.
+    #[test]
+    fn a_truncated_upload_key_is_refused() {
+        let raw = blob(ED25519);
+        let cut = line("ssh-ed25519", &raw[..raw.len() - 1]);
+        let error = openssh_public_key(&cut).expect_err("a truncated key");
+        assert!(
+            error.to_string().contains("ssh-ed25519"),
+            "the refusal names the key type: {error}"
+        );
+    }
+
+    /// The embedded algorithm is what sshd reads; the textual type is only the
+    /// first word of the paste.
+    #[test]
+    fn an_upload_key_whose_algorithm_disagrees_is_refused() {
+        let rsa_under_ed25519 = line("ssh-ed25519", &blob(RSA));
+        assert!(openssh_public_key(&rsa_under_ed25519).is_err());
+        let ed25519_under_rsa = line("ssh-rsa", &blob(ED25519));
+        assert!(openssh_public_key(&ed25519_under_rsa).is_err());
+    }
+
+    /// Bytes after the last field are not part of the key sshd parses, and a
+    /// field of the wrong size means the paste lost part of the line.
+    #[test]
+    fn trailing_bytes_and_wrong_sized_fields_are_refused() {
+        let mut extra = blob(ED25519);
+        extra.push(0);
+        assert!(openssh_public_key(&line("ssh-ed25519", &extra)).is_err());
+
+        let short = blob(ED25519);
+        let key = fields(&short)[1];
+        let short = wire(&[b"ssh-ed25519", &key[..31]]);
+        assert!(openssh_public_key(&line("ssh-ed25519", &short)).is_err());
+
+        let q = blob(ECDSA);
+        let q = fields(&q)[2];
+        let mismatched_curve = wire(&[b"ecdsa-sha2-nistp256", b"nistp384", q]);
+        assert!(openssh_public_key(&line("ecdsa-sha2-nistp256", &mismatched_curve)).is_err());
     }
 
     #[test]
