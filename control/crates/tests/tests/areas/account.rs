@@ -1458,3 +1458,151 @@ fn a_suspended_account_cannot_turn_a_published_lane_on() {
         "the refused intent changed the record: {account}"
     );
 }
+
+/// Cancelling a card closure restores the renewal the closure stopped, and a
+/// second cancellation attempt sends nothing. The stored flag is cleared only
+/// after the processor answers.
+#[test]
+fn cancelling_a_card_closure_restores_the_renewal() {
+    let fix = Fix::new("cancel-close-renewal");
+    fix.card_account("alice", Some("2027-10-02"));
+    logging_script(&fix, "stripe-api.sh");
+
+    fix.file_close("alice");
+    assert!(fix.drain().status.success());
+    assert_eq!(
+        fix.scripts_log()
+            .matches("stripe-api.sh cancel sub_example")
+            .count(),
+        1,
+        "{}",
+        fix.scripts_log()
+    );
+    assert_eq!(
+        fix.account("alice")["closing_stopped_renewal"],
+        json!(true),
+        "the closure did not record that it stopped the renewal: {}",
+        fix.account("alice")
+    );
+
+    fix.file_page_action("cancel-close", "alice", json!({}));
+    assert!(fix.drain().status.success());
+    assert_eq!(
+        fix.scripts_log()
+            .matches("stripe-api.sh resume sub_example")
+            .count(),
+        1,
+        "{}",
+        fix.scripts_log()
+    );
+    let account = fix.account("alice");
+    assert_eq!(account["state"], json!("active"), "{account}");
+    assert_eq!(
+        account["payment"]["stripe"]["cancel_at_period_end"],
+        json!(false),
+        "{account}"
+    );
+    assert!(
+        account.get("closing_stopped_renewal").is_none(),
+        "the closure marker stayed: {account}"
+    );
+
+    // A cancel-close with no closure to cancel makes no processor call.
+    fix.file_page_action("cancel-close", "alice", json!({}));
+    assert!(fix.drain().status.success());
+    assert_eq!(
+        fix.scripts_log()
+            .matches("stripe-api.sh resume sub_example")
+            .count(),
+        1,
+        "a second cancellation resumed twice: {}",
+        fix.scripts_log()
+    );
+}
+
+/// A renewal the member stopped before closing stays stopped: the closure was
+/// not the call that stopped it, so cancelling the closure does not resume it.
+#[test]
+fn cancelling_a_closure_does_not_resume_a_renewal_stopped_earlier() {
+    let fix = Fix::new("cancel-close-renewal-prior");
+    fix.card_account("alice", Some("2027-10-02"));
+    fix.amend_account("alice", |account| {
+        account["payment"]["stripe"]["cancel_at_period_end"] = json!(true);
+    });
+    logging_script(&fix, "stripe-api.sh");
+
+    fix.file_close("alice");
+    assert!(fix.drain().status.success());
+    assert!(
+        !fix.scripts_log()
+            .contains("stripe-api.sh cancel sub_example"),
+        "the closure stopped an already stopped renewal: {}",
+        fix.scripts_log()
+    );
+    assert!(
+        fix.account("alice")
+            .get("closing_stopped_renewal")
+            .is_none(),
+        "{}",
+        fix.account("alice")
+    );
+
+    fix.file_page_action("cancel-close", "alice", json!({}));
+    assert!(fix.drain().status.success());
+    assert!(
+        !fix.scripts_log()
+            .contains("stripe-api.sh resume sub_example"),
+        "the cancellation resumed a renewal the member stopped: {}",
+        fix.scripts_log()
+    );
+    assert_eq!(
+        fix.account("alice")["payment"]["stripe"]["cancel_at_period_end"],
+        json!(true),
+        "{}",
+        fix.account("alice")
+    );
+}
+
+/// A failed resume leaves the closure in place, so the retry repeats it; a
+/// successful retry restores the account and clears the flag.
+#[test]
+fn a_failed_resume_leaves_the_closure_retryable() {
+    let fix = Fix::new("cancel-close-renewal-fail");
+    fix.card_account("alice", Some("2027-10-02"));
+    let log = fix.path("scripts.log");
+    fix.script(
+        "stripe-api.sh",
+        &format!(
+            "#!/bin/sh\n\
+             printf 'stripe-api.sh %s\\n' \"$*\" >> '{log}'\n\
+             [ \"$1\" = resume ] && {{ echo 'the processor is down' >&2; exit 1; }}\n\
+             exit 0\n"
+        ),
+    );
+
+    fix.file_close("alice");
+    assert!(fix.drain().status.success());
+    fix.file_page_action("cancel-close", "alice", json!({}));
+    assert!(fix.drain().status.success());
+    assert_eq!(fix.account("alice")["state"], json!("closing"));
+    assert_eq!(fix.intents().len(), 1, "{:?}", fix.intents());
+    assert!(
+        fix.failed_note().contains("the processor is down"),
+        "{}",
+        fix.failed_note()
+    );
+    assert_eq!(
+        fix.account("alice")["payment"]["stripe"]["cancel_at_period_end"],
+        json!(true),
+        "the flag was cleared without the processor answering"
+    );
+
+    logging_script(&fix, "stripe-api.sh");
+    fix.age_failures();
+    assert!(fix.drain().status.success());
+    assert_eq!(fix.account("alice")["state"], json!("active"));
+    assert_eq!(
+        fix.account("alice")["payment"]["stripe"]["cancel_at_period_end"],
+        json!(false)
+    );
+}

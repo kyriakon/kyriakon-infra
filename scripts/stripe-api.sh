@@ -1,5 +1,6 @@
 #!/bin/ksh
-# stripe-api.sh: read one Stripe object, and stop one subscription's renewal.
+# stripe-api.sh: read one Stripe object, and stop or restore one subscription's
+# renewal.
 #
 # The drain settles a card payment only after retrieving the subscription and
 # seeing it is active, because a paid invoice does not prove one. It also reads
@@ -7,16 +8,18 @@
 # `checkout.session.completed` is repaired: the session carries the account's
 # reference.
 #
-# The one write is the member's own "stop the yearly renewal", which sets
-# `cancel_at_period_end` on the subscription they already hold. It creates no
-# session, charges nothing, refunds nothing and cancels no subscription
-# outright: the subscription runs to the end of the period paid for, and the
-# paid-until date on the box is what decides access.
+# The writes are the member's own "stop the yearly renewal" and the restoration
+# of that renewal when a closure is cancelled. Both set `cancel_at_period_end`
+# on the subscription they already hold. Neither creates a session, charges
+# anything, refunds anything or cancels a subscription outright: the
+# subscription runs to the end of the period paid for, and the paid-until date
+# on the box is what decides access.
 #
 # Usage:
 #   doas ksh scripts/stripe-api.sh subscription <subscription-id> <key-file>
 #   doas ksh scripts/stripe-api.sh session <subscription-id> <key-file>
 #   doas ksh scripts/stripe-api.sh cancel <subscription-id> <key-file>
+#   doas ksh scripts/stripe-api.sh resume <subscription-id> <key-file>
 #   ksh scripts/stripe-api.sh --self-test
 #
 #   <subscription-id>  the `sub_...` id an invoice or checkout named
@@ -25,8 +28,9 @@
 # The JSON object is written to stdout and nothing else is. The key goes into a
 # curl config file, never an argument, so it is not in the process table and not
 # in any error message. The key needs read access to subscriptions and checkout
-# sessions, and write access to subscriptions for `cancel`; the script refuses to
-# run without a 0600 file, and as root without a root-owned one.
+# sessions, and write access to subscriptions for `cancel` and `resume`; the
+# script refuses to run without a 0600 file, and as root without a root-owned
+# one.
 #
 # `session` prints the first Checkout Session for the subscription, which the
 # list filter `?subscription=<id>&limit=1` returns. An empty list exits 1: the
@@ -37,9 +41,11 @@
 #       arguments or the credential are unusable, which is a configuration to
 #       fix.
 #
-# `cancel` POSTs the one field and prints the subscription Stripe answers with,
-# so the drain can record what the processor now holds. The body is passed
-# literally: there is no other field and no escalation to a full cancellation.
+# `cancel` POSTs `cancel_at_period_end=true`; `resume` POSTs `false`, which
+# restores a renewal a closure stopped. Both print the subscription Stripe
+# answers with, so the drain can record what the processor now holds. The body
+# is passed literally: there is no other field and no escalation to a full
+# cancellation.
 
 set -euo pipefail
 umask 077
@@ -51,9 +57,10 @@ usage() {
 usage: stripe-api.sh subscription <subscription-id> <key-file>
        stripe-api.sh session <subscription-id> <key-file>
        stripe-api.sh cancel <subscription-id> <key-file>
+       stripe-api.sh resume <subscription-id> <key-file>
        stripe-api.sh --self-test
 
-  <subscription-id>  the sub_... id to retrieve or to stop renewing
+  <subscription-id>  the sub_... id to retrieve, stop or restore renewing
   <key-file>         the root-only restricted Stripe API key
 
 The header of this script documents the mechanism and the exit codes.
@@ -171,18 +178,17 @@ session() {
 	esac
 }
 
-# cancel <id> <key-file>: POST /v1/subscriptions/<id> with
-# `cancel_at_period_end=true`, and print the object Stripe answers with. This is
-# the member's own stop-the-renewal, and it is the one write this script makes:
-# the subscription runs to the end of the paid period, so nothing shortens and
-# nothing needs a refund.
-cancel() {
+# set_renewal <id> <true|false> <key-file> <purpose>: POST the one flag and print
+# the object Stripe answers with. The subscription runs to the end of the paid
+# period, so nothing shortens and nothing needs a refund.
+set_renewal() {
 	id=$1
+	value=$2
 	subscription_id "$id"
-	credential "$2"
+	credential "$3"
 
 	code=$(curl -K "$curlrc" -X POST -o "$resp" -w '%{http_code}' \
-		-d 'cancel_at_period_end=true' \
+		-d "cancel_at_period_end=$value" \
 		"$api_base/v1/subscriptions/$id") ||
 		fail "curl could not reach $api_base"
 	case "$code" in
@@ -191,7 +197,7 @@ cancel() {
 		cat "$resp"
 		;;
 	401 | 403)
-		die "the key cannot write subscriptions (HTTP $code); it needs write access to them for a member to stop a renewal"
+		die "the key cannot write subscriptions (HTTP $code); it needs write access to them for $4"
 		;;
 	404)
 		fail "Stripe has no subscription $id"
@@ -200,6 +206,16 @@ cancel() {
 		fail "$api_base answered HTTP $code for subscription $id"
 		;;
 	esac
+}
+
+# cancel <id> <key-file>: the member's own stop-the-renewal.
+cancel() {
+	set_renewal "$1" true "$2" "a member to stop a renewal"
+}
+
+# resume <id> <key-file>: restore the renewal a closure stopped.
+resume() {
+	set_renewal "$1" false "$2" "a cancelled closure to restore a renewal"
 }
 
 # --- self-test: the decisions, against a stub API -----------------------------
@@ -403,10 +419,22 @@ EOF
 	assert_has 'the call is a POST' 'POST https://api.stripe.com/v1/subscriptions/sub_123' "$(cat "$SELFTEST_LOG")"
 	assert_has 'the body is the one field' 'cancel_at_period_end=true' "$(cat "$SELFTEST_LOG")"
 
+	printf '%s\n' '--- restoring a renewal is one POST of the other value'
+	SELFTEST_MODE=cancel
+	run resume sub_123 "$fix/key"
+	assert_eq 'resume exit' 0 "$rc"
+	assert_has 'the subscription comes back' '"cancel_at_period_end":false' "$out"
+	assert_has 'the call is a POST' 'POST https://api.stripe.com/v1/subscriptions/sub_123' "$(cat "$SELFTEST_LOG")"
+	assert_has 'the body is the one field' 'cancel_at_period_end=false' "$(cat "$SELFTEST_LOG")"
+
 	printf '%s\n' '--- a key that cannot write subscriptions is a configuration to fix'
 	SELFTEST_MODE=denied
 	run cancel sub_123 "$fix/key"
 	assert_eq 'cancel denied exit' 2 "$rc"
+	assert_has 'the refusal names write access' 'write access' "$out"
+	assert_has 'and the scope' 'subscriptions' "$out"
+	run resume sub_123 "$fix/key"
+	assert_eq 'resume denied exit' 2 "$rc"
 	assert_has 'the refusal names write access' 'write access' "$out"
 	assert_has 'and the scope' 'subscriptions' "$out"
 
@@ -466,7 +494,7 @@ case "${1:-}" in
 	usage
 	exit 0
 	;;
-subscription | session | cancel)
+subscription | session | cancel | resume)
 	[ "$#" -eq 3 ] || {
 		usage >&2
 		exit 2

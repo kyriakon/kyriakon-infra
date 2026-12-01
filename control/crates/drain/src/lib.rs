@@ -655,7 +655,7 @@ pub async fn apply(
                 transitions::lifecycle::close_account(cfg, store, intent).await
             }
             Intent::CancelClose(intent) => {
-                transitions::lifecycle::cancel_close(store, intent).await
+                transitions::lifecycle::cancel_close(cfg, store, intent).await
             }
             Intent::Resend(intent) => transitions::review::resend(cfg, store, intent).await,
             Intent::Credit(intent) => {
