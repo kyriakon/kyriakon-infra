@@ -299,6 +299,13 @@ login_check() {
 	printf '%s\n' "$token"
 }
 
+# One login as its own process. The shell is the caller's choice as
+# SELF_TEST_KSH, the same override self-test-all.sh uses: the box runs pdksh,
+# which is oksh, and a hardcoded ksh would ignore SELF_TEST_KSH=oksh.
+login_worker() {
+	"${SELF_TEST_KSH:-ksh}" "$0" --self-test-login "$@"
+}
+
 self_test() {
 	self_test_begin
 	# shellcheck disable=SC2154 # set by self_test_begin in lib.sh
@@ -499,7 +506,7 @@ self_test() {
 	while [ "$i" -lt 10 ]; do
 		(
 			status=0
-			ksh "$0" --self-test-login "$work" '198.51.100.7' \
+			login_worker "$work" '198.51.100.7' \
 				>/dev/null 2>>"$burst_err" || status=$?
 			printf '%s\n' "$status" >>"$burst_status"
 		) &
@@ -561,13 +568,13 @@ self_test() {
 		while [ "$i" -lt 3 ]; do
 			(
 				status=0
-				ksh "$0" --self-test-login "$work" '198.51.100.7' \
+				login_worker "$work" '198.51.100.7' \
 					>/dev/null 2>>"$concurrent_err" || status=$?
 				printf '%s\n' "$status" >>"$concurrent_status"
 			) &
 			(
 				status=0
-				ksh "$0" --self-test-login "$work" '203.0.113.9' \
+				login_worker "$work" '203.0.113.9' \
 					>/dev/null 2>>"$concurrent_err" || status=$?
 				printf '%s\n' "$status" >>"$concurrent_status"
 			) &
@@ -635,6 +642,22 @@ self_test() {
 	( login_check theophilus-1 "$work" 'not an address' ) >/dev/null 2>&1 || true
 	check "a source that is not an address shares the unknown key" \
 		"$(attempts_count "$record" '-')" "1"
+
+	# The concurrent logins above must run under the shell SELF_TEST_KSH names,
+	# not a hardcoded ksh; otherwise the OpenBSD run proves the wrong shell.
+	worker_log="$work/worker-shell-calls"
+	worker_shell="$work/worker-shell"
+	real_ksh=$(command -v ksh) || real_ksh=$0
+	cat >"$worker_shell" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" >>'$worker_log'
+exec '$real_ksh' "\$@"
+EOF
+	chmod +x "$worker_shell"
+	( SELF_TEST_KSH="$worker_shell" login_worker "$work" '192.0.2.50' ) \
+		>/dev/null 2>&1 || true
+	check "a worker login runs under SELF_TEST_KSH" \
+		"$([ -s "$worker_log" ] && printf yes || printf no)" yes
 	self_test_end
 }
 

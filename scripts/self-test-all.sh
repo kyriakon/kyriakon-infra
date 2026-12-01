@@ -84,6 +84,12 @@ self_test() {
 		printf 'self-test: SELF_TEST_ONLY should refuse a path\n' >&2
 		exit 1
 	fi
+	# CI hands a workflow_dispatch value over as an environment variable, so
+	# shell syntax in it is data. Parsed as code, this one would succeed.
+	if SELF_TEST_ONLY='true; exit 0' SELF_TEST_ALL_DIR="$work" "$ksh_bin" "$0" >/dev/null 2>&1; then
+		printf 'self-test: SELF_TEST_ONLY must not run as shell code\n' >&2
+		exit 1
+	fi
 	printf 'self-test: ok\n'
 }
 

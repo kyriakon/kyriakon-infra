@@ -324,16 +324,20 @@ jobs:
           persist-credentials: false
       - name: self-tests on OpenBSD 8.0
         uses: vmactions/openbsd-vm@v1.4.9
+        env:
+          SELF_TEST_ONLY: ${{ inputs.self_test_only }}
         with:
           release: "8.0"
+          envs: SELF_TEST_ONLY
           run: |
             set -eu
             ksh scripts/install-packages.sh --ci
             ksh scripts/install-packages.sh --check
             # A workflow_dispatch run can ask one OpenBSD question and stop, so
             # an OpenBSD-only failure does not wait behind the other 41
-            # self-tests. The input is a basename under scripts/.
-            only='${{ inputs.self_test_only }}'
+            # self-tests. The input is a basename under scripts/, and it arrives
+            # through the environment so no value is ever parsed as shell text.
+            only=${SELF_TEST_ONLY:-}
             case "$only" in
             *[!A-Za-z0-9._-]*)
               printf 'self_test_only must be a script name under scripts/: %s\n' "$only" >&2
