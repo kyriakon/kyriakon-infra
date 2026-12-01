@@ -28,6 +28,16 @@ Several tickets can run at once, one worktree and one subagent each. The rules t
 keep the merges from costing more than the parallelism saves:
 
 - `git worktree add /tmp/<ticket> -b feat/<slug> origin/main`; the main checkout stays clean.
+- A subagent's read/edit tools resolve relative paths against the main checkout, not
+  its worktree. Use absolute paths under the worktree. Record
+  `git -C <main> status --porcelain` before dispatch and compare it after; the main
+  checkout must not gain a change from the subagent.
+- A shared `CARGO_TARGET_DIR` is fine for `cargo test` and `cargo clippy`, but do
+  not execute a shared `target/debug/<bin>`: it may be another branch's binary.
+  Use `cargo run`/`cargo test`, or a per-worktree target for a binary.
+- Remove the worktree as soon as its PR is open. Check `df -h` and
+  `du -sh <target-dir>` first; a 45G shared target plus worktree builds filled the
+  volume and stopped builds.
 - A ticket whose branch needs another ticket's code is **stacked**: branch from the
   parent branch and set the child PR's base to it, not `main`.
 - Merge the parent first. Then `git rebase --onto origin/main <old-parent-tip>`,

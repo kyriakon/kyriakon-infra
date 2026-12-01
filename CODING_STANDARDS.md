@@ -16,6 +16,8 @@ A check that cannot see what it is checking is a finding, not a pass. A health c
 
 A stub standing in for a process or a socket does the fork or connect the real one does. A fake encryptor that never forks cannot show an inherited `SIGCHLD` disposition, and the suite stays green while every save fails.
 
+A stub standing in for a process that reads stdin drains it before exiting. An immediate exit can close the pipe while the parent is still writing, and the test then fails with `EPIPE` on the host where the child wins that race.
+
 ## The drain's transitions
 
 Every transition that settles an intent removes its own file and journals its outcome. A pass that fails leaves the intent in place for the backoff, and a failure journal line is the reason to retry, never a settlement.

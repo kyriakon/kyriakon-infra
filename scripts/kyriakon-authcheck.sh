@@ -31,8 +31,10 @@
 #
 # Exit: 0 the password is correct and a proof was written; 1 it is not,
 # including a name with no member account record, or the proof could not be
-# written; 64 usage or a username shape this platform could not have made. The
-# handler treats every non-zero code as a refusal.
+# written; 2 the failed-login record could not be locked or written, so the
+# answer is the same refusal without pretending the attempt was counted; 64
+# usage or a username shape this platform could not have made. The handler
+# treats every non-zero code as a refusal.
 
 set -euo pipefail
 
@@ -190,8 +192,10 @@ login_gate() {
 	typeset gate_file gate_count
 	gate_file=$(attempts_file "$1")
 	# A record that cannot be locked is a record that cannot be trusted to bound
-	# anything, so the answer is the refusal a spent pair gets.
-	gate_lock "$gate_file" "$attempt_lock_tries" "$attempt_lock_interval" || return 1
+	# anything, so the answer is a refusal. The distinct status keeps that
+	# failure out of the "wrong password" count, which is what a self-test and
+	# the operator's log need to tell apart.
+	gate_lock "$gate_file" "$attempt_lock_tries" "$attempt_lock_interval" || return 2
 	prune_attempts "$gate_file" >/dev/null
 	gate_count=$(attempts_count "$gate_file" "$2")
 	if [ "$gate_count" -ge "$attempt_limit" ]; then
@@ -200,7 +204,7 @@ login_gate() {
 	fi
 	if ! printf '%s %s\n' "$2" "$(date +%s)" >>"$gate_file"; then
 		gate_unlock "$gate_file"
-		return 1
+		return 2
 	fi
 	gate_unlock "$gate_file"
 	return 0
@@ -262,7 +266,7 @@ mint_proof() {
 # admission. Its own output is discarded: stdout carries the proof token and
 # nothing else.
 login_check() {
-	typeset login_user=$1 login_dir=$2 login_source=${3:--} login_counting=off
+	typeset login_user=$1 login_dir=$2 login_source=${3:--} login_counting=off gate_rc
 	valid_localpart "$login_user" || die "not a member username: $login_user"
 	valid_source "$login_source" || login_source=-
 	member_account "$login_user" || exit 1
@@ -273,7 +277,14 @@ login_check() {
 	# Without the deployed directory the throttle is skipped, because a rate
 	# bound must not refuse every member on a box that has not run the deploy.
 	if attempts_dir_ready "$attempts_dir"; then
-		login_gate "$login_user" "$login_source" || exit 1
+		gate_rc=0
+		login_gate "$login_user" "$login_source" || gate_rc=$?
+		if [ "$gate_rc" -eq 2 ]; then
+			printf 'kyriakon-authcheck: cannot record the failed-login attempt for %s\n' \
+				"$login_user" >&2
+			exit 2
+		fi
+		[ "$gate_rc" -eq 0 ] || exit 1
 		login_counting=on
 	fi
 	if authenticate "$login_user"; then
@@ -288,6 +299,13 @@ login_check() {
 	printf '%s\n' "$token"
 }
 
+# One login as its own process. The shell is the caller's choice as
+# SELF_TEST_KSH, the same override self-test-all.sh uses: the box runs pdksh,
+# which is oksh, and a hardcoded ksh would ignore SELF_TEST_KSH=oksh.
+login_worker() {
+	"${SELF_TEST_KSH:-ksh}" "$0" --self-test-login "$@"
+}
+
 self_test() {
 	self_test_begin
 	# shellcheck disable=SC2154 # set by self_test_begin in lib.sh
@@ -296,9 +314,10 @@ self_test() {
 	# Under the VM's emulation a queue of six to ten logins rewriting a
 	# thousand-line record can outlast the shipped five seconds, and a login
 	# that gives up is refused without recording, which the burst assertion
-	# then reads as a lost write. Wait longer here; the product value is
-	# untouched.
-	attempt_lock_tries=600
+	# then reads as a lost write. The VM can also deschedule one holder long
+	# enough that a 30-second wait is not enough; wait two minutes here. The
+	# product value is untouched.
+	attempt_lock_tries=2400
 	check "a member shape passes" \
 		"$(valid_localpart 'theophilus-1' && printf yes || printf no)" yes
 	check "an uppercase letter is refused" \
@@ -479,24 +498,57 @@ self_test() {
 		i=$(( i + 1 ))
 	done
 	before=$(grep -c '^theophilus-1$' "$doveadm_log")
-	auth_rc=1
+	burst_status="$work/burst-status"
+	burst_err="$work/burst-err"
+	: >"$burst_status"
+	: >"$burst_err"
 	i=0
 	while [ "$i" -lt 10 ]; do
-		( login_check theophilus-1 "$work" '198.51.100.7' ) >/dev/null 2>&1 || true &
+		(
+			status=0
+			login_worker "$work" '198.51.100.7' \
+				>/dev/null 2>>"$burst_err" || status=$?
+			printf '%s\n' "$status" >>"$burst_status"
+		) &
 		i=$(( i + 1 ))
 	done
-	wait || true
+	wait
 	check "one slot left, a burst of ten reaches doveadm once" \
 		"$(( $(grep -c '^theophilus-1$' "$doveadm_log") - before ))" "1"
 	check "the burst left the record at the limit" \
 		"$(attempts_count "$record" '198.51.100.7')" "$attempt_limit"
+	check "every burst login produced a status" \
+		"$(wc -l <"$burst_status" | tr -d ' ')" "10"
+	burst_bad=$(grep -vc '^1$' "$burst_status" || true)
+	check "no burst login failed to record its attempt" "$burst_bad" "0"
+	if [ "$burst_bad" -ne 0 ]; then
+		printf 'burst statuses:\n' >&2
+		sed 's/^/  /' "$burst_status" >&2
+		printf 'burst stderr:\n' >&2
+		sed 's/^/  /' "$burst_err" >&2
+	fi
+
+	# A lock that cannot be taken is a record failure, not a wrong password.
+	# The distinct exit status is what keeps the two apart in a burst.
+	saved_lock_tries=$attempt_lock_tries
+	attempt_lock_tries=1
+	rm -rf "$record.lock"
+	mkdir "$record.lock"
+	printf '%s\n' "$$" >"$record.lock/pid"
+	status=0
+	( login_check theophilus-1 "$work" '192.0.2.99' ) >/dev/null 2>&1 || status=$?
+	check "an unlockable record is a record failure" "$status" "2"
+	rm -rf "$record.lock"
+	attempt_lock_tries=$saved_lock_tries
 
 	# The rewrite and the append are one action too. Each login prunes the whole
 	# record while another appends to it; a line appended between the prune's read
 	# and its truncate is gone, and so is every line when the truncate races a
 	# read. The seeded lines widen that window to the length of the record, and
 	# three rounds of it make the loss a race the test meets rather than a race it
-	# might miss.
+	# might miss. Each login is its own ksh process, as the handler's is; a
+	# background subshell shares the parent's $$ and would make unlock_dir treat
+	# another login's lock as its own.
 	clear_failures theophilus-1 '198.51.100.7'
 	clear_failures theophilus-1 '203.0.113.9'
 	{
@@ -506,15 +558,29 @@ self_test() {
 			i=$(( i + 1 ))
 		done
 	} >"$record"
+	concurrent_status="$work/concurrent-status"
+	concurrent_err="$work/concurrent-err"
+	: >"$concurrent_status"
+	: >"$concurrent_err"
 	round=0
 	while [ "$round" -lt 3 ]; do
 		i=0
 		while [ "$i" -lt 3 ]; do
-			( login_check theophilus-1 "$work" '198.51.100.7' ) >/dev/null 2>&1 || true &
-			( login_check theophilus-1 "$work" '203.0.113.9' ) >/dev/null 2>&1 || true &
+			(
+				status=0
+				login_worker "$work" '198.51.100.7' \
+					>/dev/null 2>>"$concurrent_err" || status=$?
+				printf '%s\n' "$status" >>"$concurrent_status"
+			) &
+			(
+				status=0
+				login_worker "$work" '203.0.113.9' \
+					>/dev/null 2>>"$concurrent_err" || status=$?
+				printf '%s\n' "$status" >>"$concurrent_status"
+			) &
 			i=$(( i + 1 ))
 		done
-		wait || true
+		wait
 		round=$(( round + 1 ))
 	done
 	check "nine concurrent failures from one source are all recorded" \
@@ -523,6 +589,16 @@ self_test() {
 		"$(attempts_count "$record" '203.0.113.9')" "9"
 	check "the seeded lines survive the concurrent rewrites" \
 		"$(attempts_count "$record" '192.0.2.1')" "1000"
+	check "every concurrent login produced a status" \
+		"$(wc -l <"$concurrent_status" | tr -d ' ')" "18"
+	concurrent_bad=$(grep -vc '^1$' "$concurrent_status" || true)
+	check "no concurrent login failed to record its attempt" "$concurrent_bad" "0"
+	if [ "$concurrent_bad" -ne 0 ]; then
+		printf 'concurrent statuses:\n' >&2
+		sed 's/^/  /' "$concurrent_status" >&2
+		printf 'concurrent stderr:\n' >&2
+		sed 's/^/  /' "$concurrent_err" >&2
+	fi
 
 	# The window bounds the lockout. A stale line is dropped, so the pair is
 	# admitted again, and a record wholly outside the window is removed rather
@@ -566,10 +642,58 @@ self_test() {
 	( login_check theophilus-1 "$work" 'not an address' ) >/dev/null 2>&1 || true
 	check "a source that is not an address shares the unknown key" \
 		"$(attempts_count "$record" '-')" "1"
+
+	# The concurrent logins above must run under the shell SELF_TEST_KSH names,
+	# not a hardcoded ksh; otherwise the OpenBSD run proves the wrong shell.
+	worker_log="$work/worker-shell-calls"
+	worker_shell="$work/worker-shell"
+	real_ksh=$(command -v ksh) || real_ksh=$0
+	cat >"$worker_shell" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" >>'$worker_log'
+exec '$real_ksh' "\$@"
+EOF
+	chmod +x "$worker_shell"
+	( SELF_TEST_KSH="$worker_shell" login_worker "$work" '192.0.2.50' ) \
+		>/dev/null 2>&1 || true
+	check "a worker login runs under SELF_TEST_KSH" \
+		"$([ -s "$worker_log" ] && printf yes || printf no)" yes
 	self_test_end
 }
 
 case "${1:-}" in
+--self-test | --self-test-login)
+	# The installed helper is reachable through the one doas rule with any
+	# arguments, and the worker mode accepts fixture paths. Test modes exist only
+	# in the checkout; the installed name has no .sh suffix.
+	case "$0" in
+	*.sh) ;;
+	*) die "self-test modes are only available from the checkout" ;;
+	esac
+	;;
+esac
+
+case "${1:-}" in
+--self-test-login)
+	# One login as its own process, for the concurrency self-test. A background
+	# subshell keeps the parent's $$, so unlock_dir would treat another login's
+	# lock as its own; the handler runs each login as a separate process and
+	# this mode matches that. Arguments: <work> <source> [lock-tries].
+	[ "$#" -ge 3 ] || die "usage: kyriakon-authcheck --self-test-login <work> <source> [lock-tries]"
+	work=$2
+	login_source=${3:--}
+	store_root="$work/store"
+	attempts_dir="$work/attempts"
+	attempt_lock_tries=${4:-2400}
+	attempts_dir_ready() { return 0; }
+	root_proof_dir() { return 0; }
+	authenticate() {
+		printf '%s\n' "$1" >>"$work/doveadm-calls"
+		return 1
+	}
+	login_check theophilus-1 "$work" "$login_source"
+	exit $?
+	;;
 --self-test)
 	# The self-test mints in its own temp directory as whoever runs it; only the
 	# production path checks the ownership the deploy sets.
