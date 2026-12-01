@@ -2189,6 +2189,12 @@ pub struct Account {
     /// closure a refund made, and the page and the cancellation both refuse it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub closing_refunded: bool,
+    /// Whether this closure was the call that stopped a live card renewal. A
+    /// cancellation restores the renewal only when the closure stopped it, so a
+    /// renewal the member had already stopped stays stopped. Absent on records
+    /// written before the field existed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub closing_stopped_renewal: bool,
     /// The last day of the 40-day grace after a lapse, `YYYY-MM-DD`. Written
     /// when a payment window closes with nothing recorded, so the grace and
     /// deletion sweeps measure from one date rather than from the lapse notice.

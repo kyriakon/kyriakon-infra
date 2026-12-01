@@ -6,8 +6,8 @@
 //! body returns a [`Settlement`](super::Settlement) and the seam journals it.
 
 use super::boxrun::{
-    cancel_stripe_if_active, outside_address, publish_mail_keys, run_script, run_script_with_stdin,
-    write_public_key,
+    cancel_stripe_if_active, outside_address, publish_mail_keys, resume_stripe_if_stopped,
+    run_script, run_script_with_stdin, write_public_key,
 };
 use super::groups::{
     account_on_box, application_token, close_group_tokens, group_record, hold_name,
@@ -2410,12 +2410,15 @@ pub async fn close_account(
     // a closing account under a live subscription is a card charged for a
     // mailbox nobody uses. The flag is saved with the state, so a retry is
     // refused by the record rather than sent to Stripe again.
+    let mut stopped_renewal = false;
     if let Some(payment) = account.payment.as_mut() {
         if cancel_stripe_if_active(cfg, &payment.stripe).await? {
             payment.stripe.cancel_at_period_end = true;
+            stopped_renewal = true;
         }
     }
     account.enter_closing(account.state, util::date_after_days(7));
+    account.closing_stopped_renewal = stopped_renewal;
     // A closing mailbox leaves its group's list with its closure, so the record
     // does not keep naming a mailbox the seven-day purge will delete. The lapse
     // sweep skips a name the box no longer has, but the two records agree here.
@@ -2442,6 +2445,7 @@ pub async fn close_account(
                     closing_until.clone().unwrap_or_default(),
                 );
                 account.payment = payment.clone();
+                account.closing_stopped_renewal = stopped_renewal;
             }
             Ok::<(), Transitions>(())
         })
@@ -2460,6 +2464,7 @@ pub async fn close_account(
 /// that arrives after it finds no record and is refused with the reason the
 /// member needs.
 pub async fn cancel_close(
+    cfg: &DrainConfig,
     store: &Store,
     intent: CancelCloseIntent,
 ) -> Result<Settlement, Transitions> {
@@ -2490,6 +2495,18 @@ pub async fn cancel_close(
             }
         }
     }
+    // A closure that was the call stopping a live card renewal restores it
+    // before the account state is written. A failure leaves the closure in
+    // place, so the retry repeats the call. A renewal the member had already
+    // stopped has `closing_stopped_renewal` false and sends nothing.
+    if account.closing_stopped_renewal {
+        if let Some(payment) = account.payment.as_mut() {
+            if resume_stripe_if_stopped(cfg, &payment.stripe).await? {
+                payment.stripe.cancel_at_period_end = false;
+            }
+        }
+    }
+    let payment = account.payment.clone();
     // The state machine restores the standing the closure came from and refuses
     // a closure a refund paid out. A caller cannot skip either rule.
     let prior = match account.cancel_close() {
@@ -2519,6 +2536,10 @@ pub async fn cancel_close(
                 account.closing_until = None;
                 account.closing_prior_state = None;
                 account.closing_refunded = false;
+                account.closing_stopped_renewal = false;
+                if let Some(payment) = &payment {
+                    account.payment = Some(payment.clone());
+                }
             }
             Ok::<(), Transitions>(())
         })

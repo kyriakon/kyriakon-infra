@@ -236,6 +236,30 @@ pub(super) async fn cancel_stripe_if_active(
     Ok(true)
 }
 
+/// Restore the renewal a closure stopped. Called only when the closure was the
+/// call that stopped it, so a renewal the member had already stopped stays
+/// stopped. A subscription that is already canceled has no renewal to restore;
+/// the account state is restored without a processor call. `true` means the API
+/// was asked.
+pub(super) async fn resume_stripe_if_stopped(
+    cfg: &DrainConfig,
+    stripe: &store::StripeBilling,
+) -> Result<bool, Error> {
+    let Some(subscription) = stripe.subscription.as_deref() else {
+        return Ok(false);
+    };
+    if stripe.status.as_deref() == Some("canceled") {
+        return Ok(false);
+    }
+    run_script(
+        cfg,
+        "stripe-api.sh",
+        &["resume", subscription, &cfg.stripe_api_key],
+    )
+    .await?;
+    Ok(true)
+}
+
 /// Run a script and tolerate one known refusal, named by the message it prints.
 /// `add-user.sh` exits non-zero when the account already exists, which is the
 /// state a run that died after it leaves and the state a retry has to get past.

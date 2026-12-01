@@ -204,6 +204,7 @@ impl Account {
         self.closing_until = Some(until);
         self.closing_prior_state = Some(prior_state);
         self.closing_refunded = false;
+        self.closing_stopped_renewal = false;
     }
 
     /// Cancel a closure, restoring the prior state. The group and application
@@ -214,6 +215,7 @@ impl Account {
         self.closing_until = None;
         self.closing_prior_state = None;
         self.closing_refunded = false;
+        self.closing_stopped_renewal = false;
         Ok(prior)
     }
 

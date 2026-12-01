@@ -756,6 +756,7 @@ async fn approve(
         closing_until: None,
         closing_prior_state: None,
         closing_refunded: false,
+        closing_stopped_renewal: false,
         grace_until: None,
         notice_stopped: None,
     };
