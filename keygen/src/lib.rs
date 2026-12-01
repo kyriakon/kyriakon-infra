@@ -20,6 +20,7 @@
 // The check is the half the control plane uses; the generator is the CLI's and
 // the page's. `generate` is the feature that separates them.
 
+use std::collections::HashSet;
 use std::fmt;
 
 use pgp::composed::{Deserializable, SignedPublicKey};
@@ -441,6 +442,22 @@ pub fn check_public_key(armor: &str, now_secs: u64) -> Result<Vec<Finding>, Stri
     // A subkey carries its own expiry and its own revocation, in its binding signature.
     // Reading only the primary key's signatures reports a clean key whose encryption
     // subkey died years ago, which is a false clean in the direction that loses mail.
+    // Revocation belongs to the subkey's identity, not to one packet: the same subkey
+    // can appear more than once, and a revocation on any copy revokes the fingerprint.
+    // Collecting them first stops a repeated copy from becoming its own replacement,
+    // in either packet order.
+    let revoked_fingerprints: HashSet<Fingerprint> = key
+        .public_subkeys
+        .iter()
+        .filter(|sub| {
+            sub.signatures.iter().any(|sig| {
+                sig.typ() == Some(SignatureType::SubkeyRevocation)
+                    && sig.verify_subkey_binding(primary, &sub.key).is_ok()
+            })
+        })
+        .map(|sub| sub.key.fingerprint())
+        .collect();
+
     let mut has_live_encryption_subkey = false;
     let mut revoked_subkeys = Vec::new();
     for sub in &key.public_subkeys {
@@ -460,12 +477,11 @@ pub fn check_public_key(armor: &str, now_secs: u64) -> Result<Vec<Finding>, Stri
         if !binding_allows_encryption(binding) {
             continue;
         }
-        let revoked = sub.signatures.iter().any(|sig| {
-            sig.typ() == Some(SignatureType::SubkeyRevocation)
-                && sig.verify_subkey_binding(primary, &sub.key).is_ok()
-        });
-        if revoked {
-            revoked_subkeys.push(sub.key.fingerprint());
+        let fingerprint = sub.key.fingerprint();
+        if revoked_fingerprints.contains(&fingerprint) {
+            if !revoked_subkeys.contains(&fingerprint) {
+                revoked_subkeys.push(fingerprint);
+            }
         } else {
             has_live_encryption_subkey = true;
         }
