@@ -2090,7 +2090,8 @@ pub async fn resume(
 /// a name reused after the ninety-day hold gets its own deletion, and every step
 /// treats an already-absent path as done. A retry after a partial pass can still
 /// find the token by its `TokenRecord.username` even when `account.json` has
-/// gone.
+/// gone, and the journal's `applying` line is what `purge_closing`'s sweep
+/// resumes from once the account directory has gone too.
 pub async fn delete_account(
     cfg: &DrainConfig,
     store: &Store,
@@ -2115,11 +2116,12 @@ pub async fn delete_account(
     let Some(account) = account else {
         // The record has gone: a retry after a partial pass, or a name that is
         // not here. Only the publication cleanup can be left, and every step is
-        // safe over an already-absent path.
-        store.remove("keys", &format!("{username}.pub")).await?;
-        remove_published_key(cfg, username).await?;
-        remove_keyring_entry(cfg, username).await?;
-        close_group_tokens(store, &[username.to_string()]).await?;
+        // safe over an already-absent path. A pending journal line is the one
+        // retry that can also record completion.
+        let id = journal.pending_delete_for(username);
+        // Boxed for the same reason the sweep's call is: `delete_account` is
+        // awaited from the drain's own future.
+        Box::pin(finish_erasure(cfg, store, journal, id.as_deref(), username)).await?;
         return Ok(());
     };
     let id = format!("delete-{}-{}", username, account.created_at);
@@ -2312,6 +2314,45 @@ pub(super) async fn remove_keyring_entry(
             source: e,
         })),
     }
+}
+
+/// Finish an erasure whose store record has gone: the steps `close_box_account`
+/// runs after `delete-user.sh`, plus the journal's `applied` line when a
+/// deletion intent is still pending. `delete_account` reaches it after a partial
+/// pass, and [`finish_pending_deletes`] reaches it from the journal once the
+/// account directory is no longer there to enumerate.
+///
+/// `delete-user.sh` is rerun only when the box still holds the account, which is
+/// a script that itself failed partway rather than work already done. Every
+/// other step treats an already-absent key or entry as done.
+async fn finish_erasure(
+    cfg: &DrainConfig,
+    store: &Store,
+    journal: &Journal,
+    id: Option<&str>,
+    username: &str,
+) -> Result<(), Transitions> {
+    if account_on_box(cfg, username)? {
+        run_script(cfg, "delete-user.sh", &[username]).await?;
+    }
+    store.remove("keys", &format!("{username}.pub")).await?;
+    remove_published_key(cfg, username).await?;
+    remove_keyring_entry(cfg, username).await?;
+    close_group_tokens(store, &[username.to_string()]).await?;
+    if let Some(id) = id {
+        write_journal(
+            store,
+            journal,
+            &cfg.release,
+            id,
+            "delete",
+            &ApplicationRef::account(username),
+            "applied",
+            Some("the account, its home and its store record were removed; the ledger line stays"),
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 /// Apply one `close` intent: put the account into `closing` with its seven-day
@@ -5120,7 +5161,7 @@ pub async fn purge_drafts(
 /// The journal id is the transition's own (`delete-<username>-<created_at>`), so
 /// a failed pass backs off and mails the operator once through the same rule the
 /// intents use, and a pass that already erased the account finds no record and
-/// does nothing.
+/// leaves the cleanup to [`finish_pending_deletes`].
 pub async fn purge_closing(
     cfg: &DrainConfig,
     store: &Store,
@@ -5150,6 +5191,40 @@ pub async fn purge_closing(
             continue;
         }
         if let Err(e) = delete_account(cfg, store, journal, &username).await {
+            report_failure(cfg, store, journal, &id, "delete", &e).await;
+        }
+    }
+    // Boxed so the sweep's future does not sit inline in the drain's, which is
+    // already near the thread stack a test runtime gives it.
+    Box::pin(finish_pending_deletes(cfg, store, journal)).await
+}
+
+/// Finish the erasures whose account directory has already gone. `grace_sweep`
+/// and `purge_closing` find accounts from the store directory `delete-user.sh`
+/// removes, so a forge that was down when the published key was removed left no
+/// record for a later pass to enumerate: the deletion returned an error after the
+/// account was gone and reported that it would retry (#1074). The journal's
+/// `applying` line is the durable marker, and this resumes from it once the
+/// record is gone, removing what is already absent as done and recording
+/// `applied` so the retry stops.
+///
+/// A record still in the store is the account sweeps' work; running the erasure
+/// here as well would race their notice, refund and group removal. The ordinary
+/// backoff applies, so a forge that stays down is retried on the same clock as
+/// any other failing intent.
+async fn finish_pending_deletes(
+    cfg: &DrainConfig,
+    store: &Store,
+    journal: &Journal,
+) -> Result<(), Transitions> {
+    for (id, username) in journal.pending_deletes() {
+        if store.account(&username).await?.is_some() {
+            continue;
+        }
+        if !due(journal, &id, OffsetDateTime::now_utc()) {
+            continue;
+        }
+        if let Err(e) = finish_erasure(cfg, store, journal, Some(&id), &username).await {
             report_failure(cfg, store, journal, &id, "delete", &e).await;
         }
     }
