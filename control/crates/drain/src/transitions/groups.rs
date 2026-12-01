@@ -1252,6 +1252,12 @@ pub async fn group_address(
                 // replacement had already added would be overwritten. The site
                 // is handed over keyless and the replacement adds their own.
                 run_script(cfg, "provision-member.sh", &[replacement]).await?;
+                // Carry the served content into the replacement's new tree
+                // before the lanes re-root the vhosts at it. A failed copy
+                // fails the intent while the old tree is still present, so a
+                // retry repeats it instead of recording a handover over an
+                // empty site.
+                run_script(cfg, "handover-site.sh", &[&intent.mailbox, replacement]).await?;
                 // The vhosts root at the site owner's tree, and
                 // `cron-apply.sh --web` rewrites only the indexes: without the
                 // lanes the new root is never written and the old one is

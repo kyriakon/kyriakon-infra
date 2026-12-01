@@ -4991,6 +4991,117 @@ fn a_group_approval_is_not_held_and_claims_no_cancellation_right() {
     );
 }
 
+/// A handover copies the departing owner's served files into the replacement's
+/// tree before the lanes re-root the site and before the old account is
+/// deleted. The copy sees the old tree while it still exists, and a file the
+/// replacement already uploaded stays as it is.
+#[test]
+fn a_handover_carries_the_published_files_before_the_lanes() {
+    let fix = Fix::new("group-handover-content");
+    fix.file_group(
+        "parish.example",
+        "parish-secretary",
+        &[
+            ("secretary", "parish-secretary"),
+            ("office", "parish-office"),
+        ],
+        &["parish-secretary", "parish-office"],
+        Some(UPLOAD_KEY),
+    );
+    assert!(fix.drain().status.success());
+
+    // The site the body has been serving: one HTTP file, one capsule file, and
+    // a newer file the replacement already put in their own tree.
+    let public = fix.path("host/home/www");
+    std::fs::create_dir_all(format!("{public}/parish-secretary.kyriakon.net/www")).unwrap();
+    std::fs::create_dir_all(format!("{public}/parish-secretary.kyriakon.net/gemini")).unwrap();
+    std::fs::write(
+        format!("{public}/parish-secretary.kyriakon.net/www/index.html"),
+        "the old site",
+    )
+    .unwrap();
+    std::fs::write(
+        format!("{public}/parish-secretary.kyriakon.net/gemini/index.gmi"),
+        "# the old capsule",
+    )
+    .unwrap();
+    std::fs::create_dir_all(format!("{public}/parish-office.kyriakon.net/www")).unwrap();
+    std::fs::create_dir_all(format!("{public}/parish-office.kyriakon.net/gemini")).unwrap();
+    std::fs::write(
+        format!("{public}/parish-office.kyriakon.net/www/index.html"),
+        "the replacement's own file",
+    )
+    .unwrap();
+
+    let log = fix.path("scripts.log");
+    for lane in [
+        "provision-group-web.sh",
+        "provision-group-capsule.sh",
+        "provision-group-acme.sh",
+    ] {
+        fix.script(
+            lane,
+            &format!(
+                "#!/bin/sh\n\
+                 echo \"{lane} $*\" >> '{log}'\n\
+                 [ -d '{public}/'\"$2\"'.kyriakon.net/www' ] || exit 1\n"
+            ),
+        );
+    }
+    fix.script(
+        "handover-site.sh",
+        &format!(
+            "#!/bin/sh\n\
+             echo \"handover-site.sh $*\" >> '{log}'\n\
+             for sub in www gemini; do\n\
+             \tfor f in '{public}/'\"$1\"'.kyriakon.net/'\"$sub\"'/'*; do\n\
+             \t\t[ -e \"$f\" ] || continue\n\
+             \t\tname=${{f##*/}}\n\
+             \t\t[ -e '{public}/'\"$2\"'.kyriakon.net/'\"$sub\"'/'\"$name\" ] || cp -R \"$f\" '{public}/'\"$2\"'.kyriakon.net/'\"$sub\"'/'\"$name\"\n\
+             \tdone\n\
+             done\n"
+        ),
+    );
+
+    fix.file_address(
+        "parish.example",
+        "remove",
+        "",
+        "parish-secretary",
+        None,
+        Some("parish-office"),
+    );
+    let out = fix.drain();
+    assert!(out.status.success(), "{}", body(&out));
+
+    let replacement = format!("{public}/parish-office.kyriakon.net");
+    assert_eq!(
+        std::fs::read_to_string(format!("{replacement}/www/index.html")).unwrap(),
+        "the replacement's own file",
+        "the handover overwrote a file the replacement uploaded"
+    );
+    assert_eq!(
+        std::fs::read_to_string(format!("{replacement}/gemini/index.gmi")).unwrap(),
+        "# the old capsule",
+        "the capsule content did not follow the site"
+    );
+
+    let log = fix.scripts_log();
+    let copied = log
+        .find("handover-site.sh parish-secretary parish-office")
+        .expect("the handover copy ran");
+    let lane = log
+        .find("provision-group-web.sh parish.example parish-office")
+        .expect("the web lane ran");
+    let deleted = log
+        .find("delete-user.sh parish-secretary")
+        .expect("the old owner was deleted");
+    assert!(
+        copied < lane && lane < deleted,
+        "the copy did not land between provisioning and deletion: {log}"
+    );
+}
+
 /// A body that gave no address outside the platform cannot read its approval
 /// mail until it has a mailbox password, and that mail is what carries every
 /// mailbox's one-time link. The status capability the applicant already holds
