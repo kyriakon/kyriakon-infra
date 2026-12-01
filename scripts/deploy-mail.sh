@@ -383,6 +383,12 @@ lmtp_listener_ok() {
 		if ($0 ~ /^[[:space:]]*unix_listener[[:space:]]+\//) bad = 1
 		if ($0 ~ /^[[:space:]]*unix_listener[[:space:]]+lmtp[[:space:]]*[{]/) named++
 		if ($0 ~ /^[[:space:]]*(mode|user|group)[[:space:]]*=/) bad = 1
+		# An override may share the line that opens the brace, where the
+		# anchored check above cannot see it. Fail closed on the remainder.
+		if (match($0, /[{]/)) {
+			rest = substr($0, RSTART + 1)
+			if (rest ~ /(^|[[:space:]])(mode|user|group)[[:space:]]*=/) bad = 1
+		}
 		depth += gsub(/[{]/, "{") - gsub(/[}]/, "}")
 		if (depth <= 0) {
 			in_service = 0
@@ -1110,6 +1116,18 @@ EOF
 	rc=0
 	lmtp_listener_ok "$tree/lmtp.group" || rc=$?
 	check "a group override is refused" "$rc" 1
+	printf 'service lmtp {\n  unix_listener lmtp { mode = 0600 }\n}\n' >"$tree/lmtp.same-mode"
+	rc=0
+	lmtp_listener_ok "$tree/lmtp.same-mode" || rc=$?
+	check "a same-line mode override is refused" "$rc" 1
+	printf 'service lmtp {\n  unix_listener lmtp { user = root }\n}\n' >"$tree/lmtp.same-user"
+	rc=0
+	lmtp_listener_ok "$tree/lmtp.same-user" || rc=$?
+	check "a same-line user override is refused" "$rc" 1
+	printf 'service lmtp {\n  unix_listener lmtp { group = wheel }\n}\n' >"$tree/lmtp.same-group"
+	rc=0
+	lmtp_listener_ok "$tree/lmtp.same-group" || rc=$?
+	check "a same-line group override is refused" "$rc" 1
 	printf 'service lmtp {\n  unix_listener lmtp {\n  }\n  unix_listener /var/dovecot/lmtp {\n  }\n}\n' >"$tree/lmtp.absolute"
 	rc=0
 	lmtp_listener_ok "$tree/lmtp.absolute" || rc=$?
