@@ -1229,9 +1229,10 @@ fn drain_answer(page: &Page, input: &mut dyn Input) {
 /// Read one answer. A multi-line answer, and an address list, end with a full
 /// stop on its own line; a mail key ends at the armour's own end line; the upload
 /// key is one line, because that is the shape OpenSSH writes. `back` and `quit`
-/// are read before a free-text answer starts, and on any line of a key, because
+/// are read at the start of every answer, and on any line of a key, because
 /// neither word can appear in an armoured block and a mistaken paste otherwise
-/// has no way out.
+/// has no way out. On a list a leading space keeps a line that really is one of
+/// those words as the answer; trailing space is not part of the command.
 ///
 /// The answer is bounded by `answer_limit`: a paste past it is refused before it
 /// is kept, because an answer a validator will refuse is not worth carrying. The
@@ -1254,8 +1255,16 @@ fn read_answer(page: &Page, input: &mut dyn Input) -> Result<Entered, Error> {
         if lines.is_empty() && matches!(line, "\x1b[D" | "\x1bOD") {
             return Ok(Entered::Back);
         }
-        if (lines.is_empty() || key) && !multiline {
-            match line.trim() {
+        if lines.is_empty() || key {
+            // On a list trailing space is not part of the command (`back `
+            // still goes back), but a leading space is how the reader writes
+            // one of these words as the answer's first line.
+            let command = if multiline {
+                line.trim_end()
+            } else {
+                line.trim()
+            };
+            match command {
                 "back" => return Ok(Entered::Back),
                 "quit" | "q" => return Ok(Entered::Quit),
                 _ => {}
@@ -1357,6 +1366,12 @@ fn prompt(page: &Page, index: usize, total: usize) -> String {
         out.push_str("Press Enter to skip.\n");
     }
     out.push_str("Type back to go to the previous question, or quit to leave.\n");
+    if q.kind.is_list() {
+        out.push_str(
+            "A first line that is only back or quit is that command; \
+             start it with a space to keep it as the answer.\n",
+        );
+    }
     out
 }
 
@@ -2354,6 +2369,44 @@ mod tests {
         assert!(!seen.contains("office@example.invalid"), "{seen}");
     }
 
+    /// A body's list page honours the prompt on the plain, non-PTY path too:
+    /// `back` on the address page returns to the question before it and the
+    /// application still files, while `quit` there leaves with nothing filed.
+    #[test]
+    fn a_body_list_page_honours_back_and_quit_on_the_plain_path() {
+        let rows = rows(None);
+        let at = apply_row();
+        let full = body_lines(at);
+        // The address list is the first line body_lines writes for it; the
+        // question before it is body_records, answered "yes".
+        let addresses_at = 9;
+        assert_eq!(full[addresses_at], "secretary: own");
+
+        // Trailing space is not part of the command on a list page.
+        let mut lines = full[..addresses_at].to_vec();
+        lines.push("back ".to_string());
+        lines.push("yes".to_string());
+        lines.extend_from_slice(&full[addresses_at..]);
+        let mut script = scripts(&lines);
+        let mut files = Files::default();
+        let (left, seen) = session_with(&rows, Mode::Plain, &mut script, &mut NoStatus, &mut files);
+        assert_eq!(left, Departure::Quit);
+        assert!(script.spent(), "the session stopped after back: {seen}");
+        assert_eq!(files.forms.len(), 1);
+        assert_eq!(
+            files.forms[0].get("body_addresses").unwrap(),
+            "secretary: own\nhall: alias secretary"
+        );
+
+        let mut lines = full[..addresses_at].to_vec();
+        lines.push("quit".to_string());
+        let mut script = scripts(&lines);
+        let mut files = Files::default();
+        let (left, seen) = session_with(&rows, Mode::Plain, &mut script, &mut NoStatus, &mut files);
+        assert_eq!(left, Departure::Quit);
+        assert!(files.forms.is_empty(), "quit at a list page filed: {seen}");
+    }
+
     /// The value stored is the trimmed value, so a stray space cannot change the
     /// branch, the blessing or the rail.
     #[test]
@@ -2428,6 +2481,68 @@ mod tests {
                 >= 2,
             "back did not return to the previous question: {seen}"
         );
+    }
+
+    /// A list page honours what its prompt advertises: `back` and `quit` on the
+    /// first line are commands rather than the first address or paragraph line.
+    /// A first line that really is one of those words is entered with a leading
+    /// space, and a line that merely starts with the word stays content.
+    #[test]
+    fn a_list_page_honours_the_words_its_prompt_advertises() {
+        let list = question_list();
+        let addresses = Page {
+            q: list
+                .iter()
+                .find(|q| q.id == "body_addresses")
+                .expect("the body's address page"),
+            mailbox: None,
+        };
+
+        let mut script = Script::lines(&["back"]);
+        assert!(matches!(
+            read_answer(&addresses, &mut script).unwrap(),
+            Entered::Back
+        ));
+        assert!(script.spent());
+
+        for word in ["quit", "q"] {
+            let mut script = Script::lines(&[word]);
+            assert!(
+                matches!(read_answer(&addresses, &mut script).unwrap(), Entered::Quit),
+                "{word} was read as an address"
+            );
+            assert!(script.spent());
+        }
+
+        // `back` as the answer's first line, and an answer that merely begins
+        // with the word, both survive.
+        let note = note_question();
+        let note_page = Page {
+            q: &note,
+            mailbox: None,
+        };
+        let mut script = Script::lines(&[" back", "then forward", "."]);
+        match read_answer(&note_page, &mut script).unwrap() {
+            Entered::Value(value) => assert_eq!(value, "back\nthen forward"),
+            _ => panic!("the escaped line was not read as the answer"),
+        }
+        assert!(script.spent());
+
+        let mut script = Script::lines(&["back when it began", "."]);
+        match read_answer(&note_page, &mut script).unwrap() {
+            Entered::Value(value) => assert_eq!(value, "back when it began"),
+            _ => panic!("an answer starting with the word was not read"),
+        }
+        assert!(script.spent());
+
+        // The prompt names the escape on a list and only there.
+        let shipped = prompt(&addresses, 0, 1);
+        assert!(shipped.contains("start it with a space"), "{shipped}");
+        let first = Page {
+            q: &list[0],
+            mailbox: None,
+        };
+        assert!(!prompt(&first, 0, 1).contains("start it with a space"));
     }
 
     /// Every answer kind in the shipped list is read and accepted. A kind that
