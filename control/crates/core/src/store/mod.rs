@@ -2595,8 +2595,9 @@ pub struct StripeBilling {
     pub next_payment_attempt: Option<String>,
     /// How many payment attempts have failed since the last paid invoice.
     pub failed_attempts: u32,
-    /// The invoice whose payment already extended `paid_until`, so a redelivery
-    /// of that invoice settles nothing twice even if its event id is new.
+    /// The most recently applied invoice, for the record and the provisioning
+    /// fingerprint. The ledger line keyed by the invoice id is the replay key;
+    /// this is not consulted to decide whether to extend again.
     pub last_invoice: Option<String>,
 }
 

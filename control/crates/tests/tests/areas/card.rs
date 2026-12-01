@@ -226,9 +226,9 @@ fn a_replayed_event_id_or_invoice_extends_nothing() {
     );
 }
 
-/// The date is saved before the status page's copy, so a copy write that fails
-/// leaves the invoice for the replay. The replay finishes the copy and the one
-/// ledger line without moving the date again.
+/// The ledger line and date are saved before the status page's copy, so a copy
+/// write that fails leaves the invoice for the replay. The replay finishes the
+/// copy without moving the date again.
 #[test]
 fn a_replayed_invoice_finishes_a_payment_copy_that_failed() {
     let fix = Fix::new("webhook-copy-replay");
@@ -256,7 +256,12 @@ fn a_replayed_invoice_finishes_a_payment_copy_that_failed() {
         copy.get("payment").is_none(),
         "the copy was written despite the failure: {copy}"
     );
-    assert!(payment_lines(&fix).is_empty(), "{:?}", payment_lines(&fix));
+    assert_eq!(
+        payment_lines(&fix).len(),
+        1,
+        "the ledger line was not written before the copy: {:?}",
+        payment_lines(&fix)
+    );
     assert!(
         fix.webhooks()
             .iter()
@@ -282,6 +287,145 @@ fn a_replayed_invoice_finishes_a_payment_copy_that_failed() {
     );
     assert_eq!(payment_lines(&fix).len(), 1, "{:?}", payment_lines(&fix));
     assert!(fix.webhooks().is_empty(), "{:?}", fix.webhooks());
+}
+
+/// #1089: the invoice's ledger line, not `last_invoice`, is the replay key. A
+/// processed-log append that fails leaves A queued; B settles and replaces the
+/// slot; A's retry must not add a third year for two invoices.
+#[test]
+fn a_retried_invoice_does_not_extend_after_a_later_invoice() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fix = Fix::new("card-replay-after-later-invoice");
+    fix.card_account("secretary", None);
+
+    // The processed log is unwritable for A's pass: A's date and ledger line
+    // land, and only the queue record fails, so the delivery stays.
+    let processed = fix.dir.join("store/verified/processed.jsonl");
+    std::fs::create_dir_all(fix.dir.join("store/verified")).unwrap();
+    std::fs::write(&processed, "").unwrap();
+    std::fs::set_permissions(&processed, std::fs::Permissions::from_mode(0o444)).unwrap();
+
+    // A's event id sorts after B's, so the retry pass reaches B first: that is
+    // what replaces `last_invoice` before A is retried.
+    fix.webhook("evt_zz_a", "invoice.paid", invoice("in_a"));
+    let out = fix.drain();
+    assert!(out.status.success(), "{}", body(&out));
+    let after_a = paid_until(&fix, "secretary").expect("A extends the date");
+    assert!(
+        fix.webhooks().iter().any(|name| name == "evt_zz_a.body"),
+        "A's failed processed append did not leave it queued: {:?}",
+        fix.webhooks()
+    );
+
+    std::fs::set_permissions(&processed, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let account = fix.account("secretary");
+    assert_eq!(
+        account["payment"]["stripe"]["last_invoice"],
+        json!("in_a"),
+        "{account}"
+    );
+
+    fix.webhook("evt_aa_b", "invoice.paid", invoice("in_b"));
+    let out = fix.drain();
+    assert!(out.status.success(), "{}", body(&out));
+    let after_b = paid_until(&fix, "secretary").expect("B extends the date");
+    assert_ne!(after_b, after_a, "B did not extend the date");
+
+    // A retried in the same pass. Its line was already written, so the date
+    // must still be the one two invoices buy, not three.
+    assert_eq!(
+        paid_until(&fix, "secretary"),
+        Some(after_b.clone()),
+        "A's retry extended the date a third time"
+    );
+    assert!(fix.webhooks().is_empty(), "{:?}", fix.webhooks());
+
+    let payments = payment_lines(&fix);
+    for id in ["in_a", "in_b"] {
+        assert_eq!(
+            payments
+                .iter()
+                .filter(|line| line["intent"] == json!(id))
+                .count(),
+            1,
+            "{id} does not have exactly one ledger line: {payments:?}"
+        );
+    }
+    let expected =
+        kyriakon_control_core::payments::billing::extend_paid_until(&after_a, Some(&after_a))
+            .unwrap();
+    assert_eq!(after_b, expected, "the date did not advance exactly twice");
+
+    // A redelivery after everything settled stays put.
+    fix.webhook("evt_zz_a_again", "invoice.paid", invoice("in_a"));
+    let out = fix.drain();
+    assert!(out.status.success(), "{}", body(&out));
+    assert_eq!(paid_until(&fix, "secretary"), Some(after_b));
+    assert_eq!(payment_lines(&fix).len(), 2, "{:?}", payment_lines(&fix));
+}
+
+/// #1089: the ledger line is written before the date it authorises, so a pass
+/// that dies after the append is finished from `paid_until_after` rather than
+/// extending a second time.
+#[test]
+fn a_pass_that_dies_before_saving_the_date_is_finished_from_the_ledger() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fix = Fix::new("card-ledger-before-date");
+    fix.card_account("secretary", None);
+
+    // The account record cannot be written for this pass: the ledger line and
+    // the error land, and the date does not.
+    let account_dir = fix.dir.join("store/accounts/secretary");
+    let mode = std::fs::metadata(&account_dir)
+        .unwrap()
+        .permissions()
+        .mode();
+    std::fs::set_permissions(&account_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+    fix.webhook("evt_paused", "invoice.paid", invoice("in_paused"));
+    let out = fix.drain();
+    assert!(out.status.success(), "{}", body(&out));
+    let payments = payment_lines(&fix);
+    assert_eq!(
+        payments.len(),
+        1,
+        "the ledger line was not written before the date: {payments:?}"
+    );
+    let recorded = payments[0]["paid_until_after"]
+        .as_str()
+        .expect("the line records the date it authorises")
+        .to_string();
+    assert_eq!(
+        paid_until(&fix, "secretary"),
+        None,
+        "the date was saved despite the record being unwritable"
+    );
+    assert!(
+        fix.webhooks().iter().any(|name| name == "evt_paused.body"),
+        "{:?}",
+        fix.webhooks()
+    );
+
+    std::fs::set_permissions(&account_dir, std::fs::Permissions::from_mode(mode)).unwrap();
+    let out = fix.drain();
+    assert!(out.status.success(), "{}", body(&out));
+    assert_eq!(
+        paid_until(&fix, "secretary"),
+        Some(recorded),
+        "the retry did not finish from the recorded date"
+    );
+    assert_eq!(
+        payment_lines(&fix).len(),
+        1,
+        "the retry appended a second line"
+    );
+    assert!(
+        fix.webhooks().is_empty(),
+        "the delivery was left queued: {:?}",
+        fix.webhooks()
+    );
 }
 
 #[test]
