@@ -69,3 +69,65 @@ fn the_fixture_command_writes_an_owner_only_secret_without_printing_it() {
 
     let _ = fs::remove_dir_all(&out);
 }
+
+#[test]
+fn an_existing_secret_is_refused_and_left_intact() {
+    let out = temp_dir("existing-secret");
+    fs::create_dir_all(&out).expect("create fixture directory");
+    let secret = out.join("secret.asc");
+    fs::write(&secret, "sentinel").expect("seed the secret");
+
+    let result = Command::new(env!("CARGO_BIN_EXE_keygen"))
+        .args(["fixture", "ed25519"])
+        .arg(&out)
+        .output()
+        .expect("keygen starts");
+
+    assert!(
+        !result.status.success(),
+        "an occupied destination must fail"
+    );
+    assert_eq!(
+        fs::read_to_string(&secret).expect("secret still readable"),
+        "sentinel",
+        "the existing secret must not be truncated"
+    );
+    assert!(
+        !out.join("public.asc").exists(),
+        "neither half may be written when the destination is occupied"
+    );
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(stderr.contains("refusing to overwrite"), "{stderr}");
+
+    let _ = fs::remove_dir_all(&out);
+}
+
+#[test]
+fn an_existing_public_half_is_refused_and_left_intact() {
+    let out = temp_dir("existing-public");
+    fs::create_dir_all(&out).expect("create fixture directory");
+    let public = out.join("public.asc");
+    fs::write(&public, "sentinel").expect("seed the public half");
+
+    let result = Command::new(env!("CARGO_BIN_EXE_keygen"))
+        .args(["fixture", "ed25519"])
+        .arg(&out)
+        .output()
+        .expect("keygen starts");
+
+    assert!(
+        !result.status.success(),
+        "an occupied destination must fail"
+    );
+    assert_eq!(
+        fs::read_to_string(&public).expect("public still readable"),
+        "sentinel",
+        "the existing public half must not be overwritten"
+    );
+    assert!(
+        !out.join("secret.asc").exists(),
+        "neither half may be written when the destination is occupied"
+    );
+
+    let _ = fs::remove_dir_all(&out);
+}
