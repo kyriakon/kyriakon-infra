@@ -11,7 +11,7 @@ use pgp::types::KeyDetails;
 
 fn run(dir: &Path) -> Output {
     Command::new(env!("CARGO_BIN_EXE_keygen"))
-        .args(["ed25519"])
+        .args(["fixture", "ed25519"])
         .arg(dir)
         .output()
         .expect("keygen runs")

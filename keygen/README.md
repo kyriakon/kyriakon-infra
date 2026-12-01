@@ -2,10 +2,11 @@
 
 The member key tools. One library serves three callers:
 
-- the `keygen` generator CLI;
+- the `keygen` fixture generator CLI;
 - the `keygen-check` helper, which the control plane runs as a process so it
   does not link `pgp`;
-- the browser page under `web/`, which builds the same library to WebAssembly.
+- the browser page under `web/`, which builds the same library to WebAssembly
+  and is the path a member uses to make a key.
 
 The check reports the three conditions that break mail delivery: no
 encryption-capable key or subkey, an advertised AEAD preference, and any expiry
@@ -17,7 +18,7 @@ a key that passes it.
 | Path | What |
 |---|---|
 | `src/lib.rs` | `generate_key` (feature `generate`) and `check_public_key` |
-| `src/main.rs` | the generator CLI |
+| `src/main.rs` | the fixture generator CLI |
 | `src/bin/check.rs` | the check-only helper |
 | `web/` | the browser page and its harness |
 | `fixtures/` | the keys the tests and the control suite share |
@@ -31,16 +32,18 @@ The helper the deploy installs, without the generator's `rand` or `smallvec`:
 cargo build --release --no-default-features --bin keygen-check
 ```
 
-The generator:
+The fixture generator, for test material only. It writes a secret export
+protected by a known, shared passphrase and creates that file owner-only. A
+member makes a key on the page, so never use this output for a real mailbox:
 
 ```sh
-cargo run --release --bin keygen -- ed25519 /tmp/keygen-out
+cargo run --release --bin keygen -- fixture ed25519 /tmp/keygen-out
 ```
 
-The generator refuses a directory that already holds `secret.asc` or
+The fixture generator refuses a directory that already holds `secret.asc` or
 `public.asc`, and writes both halves or neither.
 
-The page:
+The page, the member key path:
 
 ```sh
 cargo build --target wasm32-unknown-unknown --release --lib --features wasm
