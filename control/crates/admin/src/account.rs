@@ -229,7 +229,7 @@ pub(crate) async fn delete(cfg: &DrainConfig, store: &Store, rest: &[String]) ->
         });
     }
     let journal = Journal::load(store).await?;
-    transitions::lifecycle::delete_account(cfg, store, &journal, username).await?;
+    transitions::lifecycle::delete_account(cfg, store, &journal, username, true).await?;
     println!("deleted {username}");
     Ok(())
 }
