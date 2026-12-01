@@ -380,8 +380,18 @@ async fn apply_credit(
             payment_quote(&payment).cloned()
         }
     });
-    if let Some(progress) = progress.as_ref().filter(|_| written) {
-        if !Ledger::open(store).has_intent(&intent.id).await? {
+    let ledger_line = Ledger::open(store).has_intent(&intent.id).await?;
+    if written || ledger_line {
+        // The ledger line is the settlement. Once it exists the money has
+        // moved, even if a later credit changed the balance, so a retry only
+        // finishes the receipt from the journal.
+        let Some(progress) = progress.as_ref() else {
+            return Ok(Settlement::applied(
+                party.application(),
+                override_note(intent.override_reason.as_deref()),
+            ));
+        };
+        if !ledger_line {
             append_credit_ledger(
                 cfg,
                 store,
