@@ -8,6 +8,14 @@ fn fixture(name: &str) -> String {
     std::fs::read_to_string(repo_root().join("keygen/fixtures").join(name)).unwrap()
 }
 
+/// The one spooled message whose text carries `needle`, for a pass that sends
+/// more than one kind of notice.
+fn spooled<'a>(sent: &'a str, needle: &str) -> &'a str {
+    sent.split("From: ")
+        .find(|message| message.contains(needle))
+        .unwrap_or_else(|| panic!("no spooled message with {needle:?}: {sent}"))
+}
+
 /// A free account that gave an address outside the platform has its yearly note
 /// sent there, not to the mailbox it may no longer read.
 #[test]
@@ -1218,6 +1226,22 @@ fn a_mailbox_added_to_a_group_gets_an_account_key_and_entry() {
         None,
     );
     assert!(fix.drain().status.success());
+    // The retained application names a DNS provider distinct from the site
+    // owner's mailbox, and the zone is broken, so one pass sends both kinds of
+    // notice and each must reach only its own role.
+    std::fs::write(
+        fix.dir
+            .join("store/accounts/parish-secretary/application.json"),
+        serde_json::to_vec_pretty(&json!({
+            "answers": {"body_dns_contact": "dns@example.invalid"},
+            "outside_address": Value::Null,
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fix.resolver(Some("MX"));
+    // Clear the healthy check the first pass recorded so this one is due.
+    let _ = std::fs::remove_file(fix.dir.join("store/groups/parish.example/dns-check.json"));
 
     fix.file_address(
         "parish.example",
@@ -1250,6 +1274,24 @@ fn a_mailbox_added_to_a_group_gets_an_account_key_and_entry() {
         .to_string();
     let sent = fix.sent();
     assert!(sent.contains(&format!("/password/{link}?")), "{sent}");
+    // Account mail goes to the site owner's provisioned mailbox, resolved
+    // through the current virtual table, while the DNS provider hears only
+    // about the zone.
+    let password = spooled(
+        &sent,
+        "Set the mail password for parish-office@parish.example",
+    );
+    assert!(
+        password.contains("To: secretary@parish.example"),
+        "{password}"
+    );
+    assert!(!password.contains("dns@example.invalid"), "{password}");
+    let dns = spooled(
+        &sent,
+        "Subject: The DNS records for parish.example are not resolving",
+    );
+    assert!(dns.contains("To: dns@example.invalid"), "{dns}");
+    assert!(!dns.contains("/password/"), "{dns}");
     // The intent carried a fingerprint the signature does not cover, so the
     // record must show the one computed from the material.
     let computed = kyriakon_control_core::mail::pgp::fingerprint(GOOD_KEY).unwrap();
@@ -1281,6 +1323,66 @@ fn a_mailbox_added_to_a_group_gets_an_account_key_and_entry() {
     assert!(log.contains("add-user.sh parish-office"), "{log}");
     assert!(log.contains("provision-member.sh parish-office"), "{log}");
     assert!(log.contains("publish-mail-key.sh parish-office"), "{log}");
+
+    // The retained copy is inside the ninety-day purge. With it gone, the
+    // password link still resolves the site owner's live route rather than
+    // substituting the DNS contact or inventing a login-shaped address.
+    std::fs::remove_file(
+        fix.dir
+            .join("store/accounts/parish-secretary/application.json"),
+    )
+    .unwrap();
+    fix.resolver(None);
+    fix.file_address(
+        "parish.example",
+        "add-mailbox",
+        "hall",
+        "parish-hall",
+        Some(GOOD_KEY),
+        None,
+    );
+    let out = fix.drain();
+    assert!(out.status.success(), "{}", body(&out));
+    let after = fix.sent();
+    let hall = spooled(
+        &after,
+        "Set the mail password for parish-hall@parish.example",
+    );
+    assert!(hall.contains("To: secretary@parish.example"), "{hall}");
+    assert!(!hall.contains("dns@example.invalid"), "{hall}");
+}
+
+/// No route to the site owner's mailbox leaves the password link for the
+/// operator. It must not fall back to the DNS contact or invent an address from
+/// the login name, and the intent stays for the next pass to retry.
+#[test]
+fn a_password_link_without_an_account_management_route_stays_for_the_operator() {
+    let fix = Fix::new("group-password-no-route");
+    fix.file_group(
+        "parish.example",
+        "parish-secretary",
+        &[("secretary", "parish-secretary")],
+        &["parish-secretary"],
+        None,
+    );
+    assert!(fix.drain().status.success());
+    std::fs::write(fix.path("virtuals"), "").unwrap();
+
+    let id = fix.file_address(
+        "parish.example",
+        "add-mailbox",
+        "office",
+        "parish-office",
+        Some(GOOD_KEY),
+        None,
+    );
+    let out = fix.drain();
+    assert!(out.status.success(), "{}", body(&out));
+    assert_eq!(fix.intents(), vec![format!("{id}.json")]);
+    let failed = fix.failed_note();
+    assert!(failed.contains("parish-secretary"), "{failed}");
+    assert!(failed.contains("password link"), "{failed}");
+    assert!(!fix.sent().contains("/password/"), "{}", fix.sent());
 }
 
 /// A second address into a mailbox the group already made is a route change,
@@ -1501,6 +1603,21 @@ fn upgrading_an_alias_repoints_it_without_changing_the_count() {
         .filter(|l| l.ends_with("@parish.example: parish-secretary"))
         .count();
     assert_eq!(before, 2);
+    // Distinct roles in the fixture, and a broken zone so the pass sends both
+    // the password link and the DNS notice.
+    std::fs::write(
+        fix.dir
+            .join("store/accounts/parish-secretary/application.json"),
+        serde_json::to_vec_pretty(&json!({
+            "answers": {"body_dns_contact": "dns@example.invalid"},
+            "outside_address": Value::Null,
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fix.resolver(Some("MX"));
+    // Clear the healthy check the first pass recorded so this one is due.
+    let _ = std::fs::remove_file(fix.dir.join("store/groups/parish.example/dns-check.json"));
 
     fix.file_address(
         "parish.example",
@@ -1535,11 +1652,27 @@ fn upgrading_an_alias_repoints_it_without_changing_the_count() {
     );
     assert!(fix.passwd_file().contains("parish-office:"));
     assert!(fix.dir.join("keyring/parish-office.asc").exists());
-    assert!(
-        fix.account("parish-office")["password_link"]["token"].is_string(),
-        "{}",
-        fix.account("parish-office")
+    let link = fix.account("parish-office")["password_link"]["token"]
+        .as_str()
+        .expect("the upgraded mailbox carries a link")
+        .to_string();
+    let sent = fix.sent();
+    assert!(sent.contains(&format!("/password/{link}?")), "{sent}");
+    let password = spooled(
+        &sent,
+        "Set the mail password for parish-office@parish.example",
     );
+    assert!(
+        password.contains("To: secretary@parish.example"),
+        "{password}"
+    );
+    assert!(!password.contains("dns@example.invalid"), "{password}");
+    let dns = spooled(
+        &sent,
+        "Subject: The DNS records for parish.example are not resolving",
+    );
+    assert!(dns.contains("To: dns@example.invalid"), "{dns}");
+    assert!(!dns.contains("/password/"), "{dns}");
     // The sender identity follows the route: the upgraded address submits as
     // its new mailbox, not the shared one, and the new mailbox had no line
     // before this pass.

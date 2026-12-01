@@ -492,6 +492,27 @@ impl Table {
             .and_then(|entry| entry.value.clone()))
     }
 
+    /// The first address on `domain` the table delivers to `mailbox`, in file
+    /// order. A delivery target's `+detail` names a folder, not another mailbox.
+    /// Read under the same lock as `lookup`.
+    pub fn delivering_address(&self, domain: &str, mailbox: &str) -> Result<Option<String>, Error> {
+        let suffix = lower(&format!("@{domain}"));
+        let _lock = self.lock()?;
+        let text = self.read()?;
+        let doc = Document::parse(self, &text)?;
+        Ok(doc
+            .lines
+            .iter()
+            .filter_map(|line| line.entry())
+            .find(|entry| {
+                lower(&entry.key).ends_with(&suffix)
+                    && entry.value.as_deref().is_some_and(|have| {
+                        same(have.split('+').next().unwrap_or_default(), mailbox)
+                    })
+            })
+            .map(|entry| entry.key.clone()))
+    }
+
     /// How a wanted line stands, with the same parse and comparison `set` uses:
     /// so a space-form line is present, and `Same` is exactly the no-op `set`
     /// would report. Read under the same lock as a write.
@@ -1080,6 +1101,31 @@ mod tests {
         assert_eq!(
             fix.read("mail_from"),
             "alice: alice@kyriakon.net\noliver: oliver@kyriakon.net\n"
+        );
+    }
+
+    #[test]
+    fn a_delivering_address_is_found_by_mailbox_and_domain() {
+        let fix = Fixture::new("delivering");
+        let path = fix.write(
+            "virtuals",
+            "Secretary@Parish.Example: Parish-Secretary\n\
+             office@parish.example: parish-secretary+admin\n\
+             other@other.example: parish-secretary\n",
+        );
+        let table = Table::at(&path).unwrap();
+        assert_eq!(
+            table
+                .delivering_address("parish.example", "parish-secretary")
+                .unwrap()
+                .as_deref(),
+            Some("secretary@parish.example")
+        );
+        assert_eq!(
+            table
+                .delivering_address("parish.example", "nobody")
+                .unwrap(),
+            None
         );
     }
 
