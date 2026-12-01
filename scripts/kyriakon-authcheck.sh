@@ -622,6 +622,18 @@ self_test() {
 }
 
 case "${1:-}" in
+--self-test | --self-test-login)
+	# The installed helper is reachable through the one doas rule with any
+	# arguments, and the worker mode accepts fixture paths. Test modes exist only
+	# in the checkout; the installed name has no .sh suffix.
+	case "$0" in
+	*.sh) ;;
+	*) die "self-test modes are only available from the checkout" ;;
+	esac
+	;;
+esac
+
+case "${1:-}" in
 --self-test-login)
 	# One login as its own process, for the concurrency self-test. A background
 	# subshell keeps the parent's $$, so unlock_dir would treat another login's
