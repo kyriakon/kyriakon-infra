@@ -1231,8 +1231,8 @@ fn drain_answer(page: &Page, input: &mut dyn Input) {
 /// key is one line, because that is the shape OpenSSH writes. `back` and `quit`
 /// are read at the start of every answer, and on any line of a key, because
 /// neither word can appear in an armoured block and a mistaken paste otherwise
-/// has no way out. On a list the first line is compared exactly, so a leading
-/// space keeps a line that really is one of those words as the answer.
+/// has no way out. On a list a leading space keeps a line that really is one of
+/// those words as the answer; trailing space is not part of the command.
 ///
 /// The answer is bounded by `answer_limit`: a paste past it is refused before it
 /// is kept, because an answer a validator will refuse is not worth carrying. The
@@ -1256,10 +1256,14 @@ fn read_answer(page: &Page, input: &mut dyn Input) -> Result<Entered, Error> {
             return Ok(Entered::Back);
         }
         if lines.is_empty() || key {
-            // On a list the whole line is compared as it arrived, so a leading
-            // space is how the reader writes one of these words as the answer's
-            // first line rather than as the command.
-            let command = if multiline { line } else { line.trim() };
+            // On a list trailing space is not part of the command (`back `
+            // still goes back), but a leading space is how the reader writes
+            // one of these words as the answer's first line.
+            let command = if multiline {
+                line.trim_end()
+            } else {
+                line.trim()
+            };
             match command {
                 "back" => return Ok(Entered::Back),
                 "quit" | "q" => return Ok(Entered::Quit),
@@ -2376,8 +2380,9 @@ mod tests {
         let addresses_at = 9;
         assert_eq!(full[addresses_at], "secretary: own");
 
+        // Trailing space is not part of the command on a list page.
         let mut lines = full[..addresses_at].to_vec();
-        lines.push("back".to_string());
+        lines.push("back ".to_string());
         lines.push("yes".to_string());
         lines.extend_from_slice(&full[addresses_at..]);
         let mut script = scripts(&lines);
