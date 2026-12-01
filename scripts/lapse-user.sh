@@ -87,14 +87,24 @@ set_groups() {
 
 # restrict_key_file <path>: put `restrict` on every key line of one
 # authorized_keys file, keeping its owner and mode. A keyless member has no
-# file, which is not a failure. A symlink or anything that is not a regular
-# file is refused rather than followed, and a line that is neither a bare key
-# nor already restricted stops the lapse before the account changes: silently
-# leaving a key that sshd will accept without the option is the failure this
-# exists to prevent.
+# file, which is not a failure. A symlink, a symlinked parent, or anything that
+# is not a regular file is refused rather than followed: write_atomic stages its
+# candidate beside the destination, so a member-controlled `$home/.ssh` symlink
+# would let it rewrite another account's key as root. A line that is neither a
+# bare key nor already restricted stops the lapse before the account changes:
+# silently leaving a key that sshd will accept without the option is the failure
+# this exists to prevent.
 restrict_key_file() {
-	typeset key_path=$1 key_owner key_mode
+	typeset key_path=$1 key_dir key_owner key_mode
 	[ -e "$key_path" ] || return 0
+	case "$key_path" in
+	*/*) key_dir=${key_path%/*} ;;
+	*) key_dir=. ;;
+	esac
+	if [ -L "$key_dir" ]; then
+		printf 'lapse-user: %s is a symlink; nothing was changed\n' "$key_dir" >&2
+		return 1
+	fi
 	if [ -L "$key_path" ]; then
 		printf 'lapse-user: %s is a symlink; nothing was changed\n' "$key_path" >&2
 		return 1
@@ -121,10 +131,20 @@ restrict_key_body() {
 	authorized_keys_restricted "$restrict_key_path"
 }
 
+# member_for_lifecycle <user>: require_member, except that a symlinked home
+# .ssh is the home key's problem rather than a membership one. The class and
+# group change is the enforcement that must still happen, and lapse() leaves
+# that key alone. Every other failed phase refuses.
+member_for_lifecycle() {
+	require_member "$1" && return 0
+	# shellcheck disable=SC2154 # require_member sets member_phase
+	[ "$member_phase" = ssh ]
+}
+
 lapse() {
 	user=$1
-	if ! require_member "$user"; then
-		# shellcheck disable=SC2154 # require_member sets member_phase
+	if ! member_for_lifecycle "$user"; then
+		# shellcheck disable=SC2154 # member_for_lifecycle leaves member_phase set
 		die "$user is not a member account (missing $member_phase)"
 	fi
 	# Before the class and group change: a key that cannot be made safe leaves
@@ -132,8 +152,14 @@ lapse() {
 	if ! restrict_key_file "$keys_root/$user"; then
 		die "could not restrict the managed key for $user; nothing was changed"
 	fi
-	if ! restrict_key_file "$home_root/$user/.ssh/authorized_keys"; then
-		die "could not restrict the home key for $user; nothing was changed"
+	# The home copy is the member's own tree and is best-effort: a symlinked
+	# .ssh is never written through as root, and any other failure warns rather
+	# than leaving the member active. The managed key above is what holds.
+	home_ssh="$home_root/$user/.ssh"
+	if [ -L "$home_ssh" ]; then
+		printf 'lapse-user: %s is a symlink; the home key was left alone\n' "$home_ssh" >&2
+	elif ! restrict_key_file "$home_ssh/authorized_keys"; then
+		printf 'lapse-user: could not restrict the home key for %s; the class and group change still runs\n' "$user" >&2
 	fi
 	install_class lapsed
 	set_class lapsed "$user"
@@ -143,8 +169,8 @@ lapse() {
 
 restore() {
 	user=$1
-	if ! require_member "$user"; then
-		# shellcheck disable=SC2154 # require_member sets member_phase
+	if ! member_for_lifecycle "$user"; then
+		# shellcheck disable=SC2154 # member_for_lifecycle leaves member_phase set
 		die "$user is not a member account (missing $member_phase)"
 	fi
 	# The key keeps its `restrict` option: the member Match applies the same
@@ -276,6 +302,43 @@ SH
 	check "and no class or group change ran" \
 		"$(wc -c <"$usermod_log" | tr -d ' ')" 0
 	rm -f "$keys_root/alice"
+
+	# A symlinked home .ssh is member-controlled and must never be written
+	# through as root. It is not a membership failure: the lapse still changes
+	# the class and group, and the managed key is what holds.
+	rm -rf "$HOME_ROOT/alice/.ssh"
+	mkdir -p "$self_test_work/root-ssh"
+	printf '%s\n' "$key_line" >"$self_test_work/root-ssh/authorized_keys"
+	ln -s "$self_test_work/root-ssh" "$HOME_ROOT/alice/.ssh"
+	printf '%s\n' "$key_line" >"$keys_root/alice"
+	: >"$usermod_log"
+	code=0
+	( lapse alice ) >"$self_test_work/symlink-home.out" 2>&1 || code=$?
+	check "a symlinked home .ssh does not refuse the lapse" "$code" 0
+	check "and its target is untouched" \
+		"$(cat "$self_test_work/root-ssh/authorized_keys")" "$key_line"
+	check "and the symlink is left as it was" \
+		"$([ -L "$HOME_ROOT/alice/.ssh" ] && printf yes || printf no)" yes
+	check "and the class still changes" \
+		"$(grep -c '^-L lapsed alice$' "$usermod_log")" 1
+	check "and the groups are still emptied" \
+		"$(grep -c '^-S  alice$' "$usermod_log")" 1
+	check "and the managed key is still restricted" \
+		"$(sed -n '1s/ .*//p' "$keys_root/alice")" restrict
+	check "and the warning names the symlinked directory" \
+		"$(grep -c "$HOME_ROOT/alice/.ssh is a symlink" "$self_test_work/symlink-home.out")" 1
+
+	# An ordinary home key is still restricted in place by the same lapse.
+	rm -f "$HOME_ROOT/alice/.ssh"
+	mkdir -p "$HOME_ROOT/alice/.ssh"
+	printf '%s\n' "$key_line" >"$HOME_ROOT/alice/.ssh/authorized_keys"
+	chmod 0640 "$HOME_ROOT/alice/.ssh/authorized_keys"
+	: >"$usermod_log"
+	lapse alice >/dev/null
+	check "an ordinary home key is restricted" \
+		"$(sed -n '1s/ .*//p' "$HOME_ROOT/alice/.ssh/authorized_keys")" restrict
+	check "and keeps its mode" \
+		"$(stat -f '%Lp' "$HOME_ROOT/alice/.ssh/authorized_keys")" 640
 
 	: >"$usermod_log"
 	# #1062: the account is now recorded but outside members, and restore must
