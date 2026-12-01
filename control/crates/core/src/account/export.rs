@@ -295,6 +295,7 @@ async fn written(
     store: &Store,
     username: &str,
     now: OffsetDateTime,
+    name: &str,
     mailed: bool,
 ) -> Result<(Account, String, Vec<(String, Vec<u8>)>), Error> {
     let Some(account_text) = store.account_text(username).await? else {
@@ -394,12 +395,11 @@ async fn written(
         join_lines(ledger),
     ));
 
-    let stamp = stamp(now);
     let mut files: Vec<String> = docs.iter().map(|(name, _)| name.clone()).collect();
     files.push("MANIFEST.txt".to_string());
     files.push("answer.txt".to_string());
-    let manifest = manifest(&cfg.public_root, username, &stamp, &files, &purge_note);
-    let answer = answer(username, &stamp, &purge_note, mailed);
+    let manifest = manifest(&cfg.public_root, username, name, &files, &purge_note);
+    let answer = answer(username, name, &purge_note, mailed);
     docs.push(("MANIFEST.txt".to_string(), manifest.into_bytes()));
     docs.push(("answer.txt".to_string(), answer.clone().into_bytes()));
     Ok((account, answer, docs))
@@ -585,10 +585,54 @@ fn write_tree(
     Ok(stamp)
 }
 
-/// Write the written part into the member's sftp chroot and append the ready
-/// notice. Returns the bundle's path relative to the chroot, which is the shape
-/// the request record's `bundle` field carries.
-pub async fn deliver(cfg: &DrainConfig, store: &Store, username: &str) -> Result<String, Error> {
+/// The stamp directory a recorded bundle path names, from `export/<stamp>/`.
+/// Anything but that one component is refused, so a request line cannot point
+/// the notice at a path outside the member's export.
+fn bundle_name(bundle: &str) -> Result<&str, Error> {
+    bundle
+        .strip_prefix("export/")
+        .and_then(|rest| rest.strip_suffix('/'))
+        .filter(|name| !name.is_empty() && !name.contains('/') && *name != "." && *name != "..")
+        .ok_or_else(|| Error::BundleComponent {
+            component: bundle.to_string(),
+        })
+}
+
+/// Whether a recorded page bundle is still the tree [`write_tree`] left behind:
+/// a real directory, not a symlink, holding the `MANIFEST.txt` written with the
+/// rest. A bundle is handed to the member after it is written, so the member can
+/// empty the stamp directory; a retry must not send a ready notice for what is
+/// no longer there.
+pub fn bundle_complete(cfg: &DrainConfig, username: &str, bundle: &str) -> bool {
+    let Ok(name) = bundle_name(bundle) else {
+        return false;
+    };
+    let stamp = Path::new(&cfg.public_root)
+        .join(format!("{username}.kyriakon.net"))
+        .join("export")
+        .join(name);
+    let Ok(md) = std::fs::symlink_metadata(&stamp) else {
+        return false;
+    };
+    if !md.file_type().is_dir() {
+        return false;
+    }
+    matches!(
+        std::fs::symlink_metadata(stamp.join("MANIFEST.txt")),
+        Ok(manifest) if manifest.file_type().is_file()
+    )
+}
+
+/// Write the written part into the member's sftp chroot. Returns the bundle's
+/// path relative to the chroot, which is the shape the request record's
+/// `bundle` field carries. The ready notice is [`notify`]'s, because the caller
+/// records this path first: a notice that cannot be enqueued then leaves the
+/// one bundle for the retry rather than materialising a second copy.
+pub async fn materialise(
+    cfg: &DrainConfig,
+    store: &Store,
+    username: &str,
+) -> Result<String, Error> {
     if let Some(source) = crate::flow::validate::username_shape(username) {
         return Err(Error::UsernameShape {
             username: username.to_string(),
@@ -596,7 +640,8 @@ pub async fn deliver(cfg: &DrainConfig, store: &Store, username: &str) -> Result
         });
     }
     let now = OffsetDateTime::now_utc();
-    let (account, answer, docs) = written(cfg, store, username, now, false).await?;
+    let name = stamp(now);
+    let (_account, _answer, docs) = written(cfg, store, username, now, &name, false).await?;
     let chroot = Path::new(&cfg.public_root).join(format!("{username}.kyriakon.net"));
     match std::fs::symlink_metadata(&chroot) {
         Ok(md) if md.file_type().is_dir() => {}
@@ -613,9 +658,24 @@ pub async fn deliver(cfg: &DrainConfig, store: &Store, username: &str) -> Result
         }
     }
     let owner = member_owner(&cfg.passwd, username)?;
-    let name = stamp(now);
     let export = export_dir(&chroot)?;
     write_tree(&export, &name, &docs, owner)?;
+    Ok(format!("export/{name}/"))
+}
+
+/// Send the ready notice for the bundle [`materialise`] wrote at `bundle`. The
+/// answer is built again from the record with the bundle's own stamp, so the
+/// notice names the directory the member will find without reading back a file
+/// the member can write.
+pub async fn notify(
+    cfg: &DrainConfig,
+    store: &Store,
+    username: &str,
+    bundle: &str,
+) -> Result<(), Error> {
+    let name = bundle_name(bundle)?;
+    let now = OffsetDateTime::now_utc();
+    let (account, answer, _) = written(cfg, store, username, now, name, false).await?;
     let to = account.notice_address();
     notice::send_again(
         cfg,
@@ -627,8 +687,16 @@ pub async fn deliver(cfg: &DrainConfig, store: &Store, username: &str) -> Result
         &answer,
     )
     .await
-    .map_err(|source| Error::Notice(Box::new(source)))?;
-    Ok(format!("export/{name}/"))
+    .map_err(|source| Error::Notice(Box::new(source)))
+}
+
+/// Write the written part into the member's sftp chroot and append the ready
+/// notice. Returns the bundle's path relative to the chroot, which is the shape
+/// the request record's `bundle` field carries.
+pub async fn deliver(cfg: &DrainConfig, store: &Store, username: &str) -> Result<String, Error> {
+    let bundle = materialise(cfg, store, username).await?;
+    notify(cfg, store, username, &bundle).await?;
+    Ok(bundle)
 }
 
 /// The bundle as one text file, for the mailed path: the same documents, each
@@ -685,11 +753,12 @@ pub async fn deliver_by_mail(
         });
     }
     let now = OffsetDateTime::now_utc();
-    let (account, answer, docs) = written(cfg, store, username, now, true).await?;
+    let name = stamp(now);
+    let (account, answer, docs) = written(cfg, store, username, now, &name, true).await?;
     let armored = pgp::encrypt_to_cert(&cfg.gpg, &key, bundle_text(&docs).as_bytes())
         .await
         .map_err(|source| Error::Encrypt(Box::new(source)))?;
-    let filename = format!("export-{}.txt.asc", stamp(now));
+    let filename = format!("export-{name}.txt.asc");
     let to = account.notice_address();
     notice::send_account_notice_attachment(
         cfg,

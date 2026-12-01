@@ -797,6 +797,110 @@ fn a_forged_or_expired_session_writes_nothing() {
     assert!(fix.read("accounts/secretary/requests.jsonl").is_empty());
 }
 
+/// One export is one bundle. A ready notice that cannot be enqueued leaves the
+/// written bundle recorded on the request line, so the retry sends the notice
+/// for that same bundle rather than writing the member's data a second time.
+#[test]
+fn a_failed_export_notice_reuses_the_one_bundle() {
+    let fix = Fix::new("data-export-notice-retry");
+    fix.member_tree("secretary");
+    approved_paid(&fix, "secretary", "cash");
+    fix.mail_key("secretary", EXPORT_TEST_KEY);
+
+    fix.file_page_action("export", "secretary", json!({}));
+    fix.enqueuer_fails();
+    let out = fix.drain();
+    assert!(out.status.success(), "{}", body(&out));
+
+    let bundles = || -> Vec<PathBuf> {
+        let mut found: Vec<PathBuf> = std::fs::read_dir(export_root(&fix, "secretary"))
+            .map(|rd| rd.filter_map(|e| e.ok().map(|e| e.path())).collect())
+            .unwrap_or_default();
+        found.sort();
+        found
+    };
+    let first = bundles();
+    assert_eq!(first.len(), 1, "the bundle is written before the notice");
+    let name = first[0].file_name().unwrap().to_string_lossy().into_owned();
+    let record = fix.read("accounts/secretary/requests.jsonl");
+    let line: Value = serde_json::from_str(record.lines().last().unwrap()).unwrap();
+    assert_eq!(line["bundle"], json!(format!("export/{name}/")), "{line}");
+    assert!(
+        line.get("done").is_none(),
+        "the notice did not go, so the request stays open: {line}"
+    );
+    assert_eq!(fix.intents().len(), 1, "{:?}", fix.intents());
+
+    // The mail path is back and the backoff has run out: the next pass finishes
+    // the one bundle's notice and closes the request.
+    fix.enqueuer_works();
+    fix.age_failures();
+    let out = fix.drain();
+    assert!(out.status.success(), "{}", body(&out));
+    let after = bundles();
+    assert_eq!(after.len(), 1, "a second copy was written: {after:?}");
+    assert_eq!(after[0], first[0], "the retry reused the recorded bundle");
+    let record = fix.read("accounts/secretary/requests.jsonl");
+    let line: Value = serde_json::from_str(record.lines().last().unwrap()).unwrap();
+    assert_eq!(line["bundle"], json!(format!("export/{name}/")), "{line}");
+    assert!(line["done"].is_string(), "{line}");
+    assert!(fix.intents().is_empty(), "{:?}", fix.intents());
+    let sent = fix.sent();
+    assert!(
+        sent.contains(&format!("export/{name}/")),
+        "the notice names the reused bundle: {sent}"
+    );
+    assert!(
+        sent.contains("Subject: Your kyriakon.net data export is ready"),
+        "{sent}"
+    );
+}
+
+/// A recorded bundle the member has emptied is not reused. The notice must not
+/// claim a directory that is gone or blank, so the retry writes a fresh bundle
+/// and points the request line and the notice at it.
+#[test]
+fn a_retry_materialises_when_the_recorded_bundle_was_emptied() {
+    let fix = Fix::new("data-export-bundle-emptied");
+    fix.member_tree("secretary");
+    approved_paid(&fix, "secretary", "cash");
+    fix.mail_key("secretary", EXPORT_TEST_KEY);
+
+    fix.file_page_action("export", "secretary", json!({}));
+    fix.enqueuer_fails();
+    let out = fix.drain();
+    assert!(out.status.success(), "{}", body(&out));
+    let first = bundle(&fix, "secretary");
+    assert!(first.join("MANIFEST.txt").is_file());
+
+    // The member owns the stamp directory after handoff, so they can remove
+    // everything in it. The directory itself stays, because `export/` is root's.
+    std::fs::remove_dir_all(&first).unwrap();
+    std::fs::create_dir(&first).unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(1));
+
+    fix.enqueuer_works();
+    fix.age_failures();
+    let out = fix.drain();
+    assert!(out.status.success(), "{}", body(&out));
+    let after = bundle(&fix, "secretary");
+    assert_ne!(after, first, "the emptied bundle was reused");
+    assert!(
+        after.join("MANIFEST.txt").is_file(),
+        "the fresh bundle is complete: {after:?}"
+    );
+    let name = after.file_name().unwrap().to_string_lossy().into_owned();
+    let record = fix.read("accounts/secretary/requests.jsonl");
+    let line: Value = serde_json::from_str(record.lines().last().unwrap()).unwrap();
+    assert_eq!(line["bundle"], json!(format!("export/{name}/")), "{line}");
+    assert!(line["done"].is_string(), "{line}");
+    let sent = fix.sent();
+    assert!(
+        sent.contains(&format!("export/{name}/")),
+        "the notice names the fresh bundle: {sent}"
+    );
+}
+
 /// A planted `export` symlink is refused before anything is written through
 /// it, and no ready notice claims a bundle exists.
 #[test]

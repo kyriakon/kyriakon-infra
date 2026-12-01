@@ -4398,15 +4398,17 @@ pub async fn holds_sweep(store: &Store) -> Result<(), Transitions> {
 /// handler with the account the session belongs to and nothing else. The session
 /// that proves it is `verify`'s.
 ///
-/// The bundle is written into the member's own chroot and the ready notice is
-/// appended in the same pass; a member with no site or upload key has the same
-/// written part mailed encrypted instead, and one with no published key at all
-/// settles with the text that says what is still reachable and sends nothing.
-/// The request's line is closed with what was done so the page's own ask does
-/// not stay open. A replayed pass settles from that line rather than delivering
-/// again. The journal line names the application the account was approved from
-/// when the copy is still inside ADR 0005's purge; an export after the purge has
-/// no status token left to name and journals none.
+/// The bundle is written into the member's own chroot and its path recorded on
+/// the request before the ready notice goes, so a notice that cannot be sent
+/// leaves that one bundle for the retry to reuse; a member with no site or
+/// upload key has the same written part mailed encrypted instead, and one with
+/// no published key at all settles with the text that says what is still
+/// reachable and sends nothing. The request's line is closed with what was done
+/// so the page's own ask does not stay open. A replayed pass settles from that
+/// line rather than delivering again. The journal line names the application
+/// the account was approved from when the copy is still inside ADR 0005's
+/// purge; an export after the purge has no status token left to name and
+/// journals none.
 pub async fn export_account(
     cfg: &DrainConfig,
     store: &Store,
@@ -4477,8 +4479,9 @@ pub async fn export_account(
     let application = ApplicationRef::application(username.to_string(), status_token);
     // A pass that delivered and closed but crashed before its journal line is
     // replayed by the next pass. The delivered bundle is already on the line,
-    // so the replay settles from it: only the close was guarded before, and the
-    // mailed path sent the member a second encrypted copy.
+    // so the replay settles from it rather than delivering again: the page
+    // path would reuse the bundle it already wrote, and the mailed path would
+    // send the member a second encrypted copy.
     if let Some(line) = existing.as_ref().filter(|line| line.done.is_some()) {
         let delivered = line
             .bundle
@@ -4493,7 +4496,7 @@ pub async fn export_account(
     }
     // A member with no site or no upload key cannot reach a bundle written into
     // the chroot, so the same written part goes by mail instead. An existing
-    // path that cannot be read is left to `deliver` to report rather than
+    // path that cannot be read is left to `materialise` to report rather than
     // silently mailed around.
     let chroot = std::path::Path::new(&cfg.public_root).join(format!("{username}.kyriakon.net"));
     let absent =
@@ -4511,19 +4514,38 @@ pub async fn export_account(
         return Ok(Settlement::line("applied", application, Some(done)));
     }
     let (bundle, done) = if mailed {
-        (
-            export::deliver_by_mail(cfg, store, username).await?,
-            "mailed encrypted to the member's mail key",
-        )
+        let bundle = export::deliver_by_mail(cfg, store, username).await?;
+        // The mailed notice is the delivery, so the bundle is recorded once
+        // the attachment went.
+        kyriakon_control_core::account::requests::set_bundle(store, &id, username, &bundle).await?;
+        (bundle, "mailed encrypted to the member's mail key")
     } else {
-        (
-            export::deliver(cfg, store, username).await?,
-            "delivered to the member's export directory",
-        )
+        // A page bundle recorded by a pass whose notice failed is complete.
+        // Finish the notice from it rather than writing the member a second
+        // copy of their data; only a first pass materialises a bundle. The
+        // member owns the stamp directory after it is handed over, so confirm
+        // the tree is still there before the notice claims it is.
+        let bundle = match existing
+            .as_ref()
+            .and_then(|line| line.bundle.clone())
+            .filter(|bundle| {
+                bundle.starts_with("export/") && export::bundle_complete(cfg, username, bundle)
+            }) {
+            Some(bundle) => bundle,
+            None => {
+                let bundle = export::materialise(cfg, store, username).await?;
+                // Recorded before the notice: an enqueue that fails then
+                // leaves this one bundle for the retry, not a second copy.
+                kyriakon_control_core::account::requests::set_bundle(store, &id, username, &bundle)
+                    .await?;
+                bundle
+            }
+        };
+        export::notify(cfg, store, username, &bundle).await?;
+        (bundle, "delivered to the member's export directory")
     };
-    // Record the delivery and close the line it answers, so the page's own
-    // export is not left open in the operator's docket.
-    kyriakon_control_core::account::requests::set_bundle(store, &id, username, &bundle).await?;
+    // Close the line the export answers, so the page's own export is not left
+    // open in the operator's docket.
     // The answer date is the day the bundle was delivered, not the day it was
     // asked for: a delivery that slipped past the filing day must not read as
     // on time.
