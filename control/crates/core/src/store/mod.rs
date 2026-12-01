@@ -1651,10 +1651,11 @@ pub struct Record {
     /// absent the status page falls back to `decided_at` plus seven.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status_link_until: Option<String>,
-    /// The one-time link that sets a mail password, written by the drain for an
-    /// applicant who gave no address outside the platform and so cannot be sent
-    /// one. The drain signs it; the handler neither signs nor verifies one and
-    /// only renders what it finds here, and renders nothing when there is none.
+    /// The one-time link that sets a mail password, as the status page renders
+    /// it: the applicant's own, or the site owner's mailbox for a body, whose
+    /// approval mail otherwise lands where its password cannot yet be read. The
+    /// drain signs it; the handler neither signs nor verifies one and only
+    /// renders what it finds here, and renders nothing when there is none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub password_link: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

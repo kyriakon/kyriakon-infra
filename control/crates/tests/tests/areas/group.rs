@@ -4901,3 +4901,210 @@ fn a_group_approval_is_not_held_and_claims_no_cancellation_right() {
         "{sent}"
     );
 }
+
+/// A body that gave no address outside the platform cannot read its approval
+/// mail until it has a mailbox password, and that mail is what carries every
+/// mailbox's one-time link. The status capability the applicant already holds
+/// therefore carries the site owner's link, and no other, so the first password
+/// can be set and the rest read from the mailbox. The link stays one-time: a
+/// replay is refused even if the application record is put back as it was.
+#[test]
+fn a_group_without_an_outside_address_bootstraps_the_site_owners_password() {
+    // The approval applies the decision and the group provision it files in the
+    // same pass, which a debug build needs more than the 2 MiB the harness gives
+    // a test thread to poll once a body has two mailboxes. The binary's main
+    // thread has more, so the body runs on a thread of that size rather than the
+    // test avoiding the chain it is about.
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(group_bootstrap_password)
+        .expect("the test thread starts")
+        .join()
+        .expect("the test body panicked");
+}
+
+fn group_bootstrap_password() {
+    let fix = Fix::new("group-bootstrap-password");
+    let log = fix.path("password.log");
+    fix.script(
+        "set-mail-password.sh",
+        &format!("#!/bin/sh\nprintf '%s %s\\n' \"$1\" \"$(cat)\" >> '{log}'\n"),
+    );
+    let mut record = fix.filed_body("warden");
+    // Two mailboxes, each behind its own routed address, so the site owner's
+    // approval mail reaches the account this test unlocks. The case where the
+    // login and the localpart differ is #1141's.
+    record["answers"]["body_addresses"] = json!("parish-secretary: own\nparish-office: own");
+    record["answers"]["body_account_names"] = json!("parish-secretary\nparish-office");
+    record["mail_keys"] = json!([
+        {
+            "mailbox": "parish-secretary",
+            "fingerprint": "1111 2222 3333 4444",
+            "material": "-----BEGIN PGP PUBLIC KEY BLOCK-----\nxx\n-----END PGP PUBLIC KEY BLOCK-----",
+            "verdict": "works"
+        },
+        {
+            "mailbox": "parish-office",
+            "fingerprint": "5555 6666 7777 8888",
+            "material": "-----BEGIN PGP PUBLIC KEY BLOCK-----\nxx\n-----END PGP PUBLIC KEY BLOCK-----",
+            "verdict": "works"
+        }
+    ]);
+    fix.rewrite_record(&record);
+    fix.file_application(&record);
+    assert!(fix.drain().status.success());
+    fix.decide("approve", "warden");
+    let out = fix.drain();
+    assert!(out.status.success(), "{}", body(&out));
+
+    for mailbox in ["parish-secretary", "parish-office"] {
+        assert_eq!(
+            fix.account(mailbox)["group"],
+            json!("parish.example"),
+            "{mailbox} was not approved"
+        );
+    }
+    // The approval mail named the site owner's routable address and carries
+    // both links; this is what the owner reads once the password below is set.
+    let sent = fix.sent();
+    assert!(
+        sent.contains("To: parish-secretary@parish.example"),
+        "{sent}"
+    );
+    assert!(
+        fix.table("virtuals")
+            .contains("parish-secretary@parish.example: parish-secretary"),
+        "{}",
+        fix.table("virtuals")
+    );
+    let office_token = fix.account("parish-office")["password_link"]["token"]
+        .as_str()
+        .expect("the second mailbox carries a link")
+        .to_string();
+    assert!(
+        sent.contains(&format!("/password/{office_token}?")),
+        "{sent}"
+    );
+
+    // The capability page the applicant holds carries the site owner's link and
+    // nothing else.
+    let application: Record =
+        serde_json::from_str(&fix.read(&format!("applications/{TOKEN}.json"))).unwrap();
+    let now = OffsetDateTime::now_utc();
+    let page = responder::status::status_page(Some(application.clone()), None, now);
+    let link = page
+        .password_link
+        .expect("the status page carries the site owner's first link");
+    let owner_token = fix.account("parish-secretary")["password_link"]["token"]
+        .as_str()
+        .expect("the site owner carries a link")
+        .to_string();
+    assert!(
+        link.contains(&format!("/password/{owner_token}?")),
+        "{link}"
+    );
+    assert!(
+        !link.contains(&office_token),
+        "the page exposes no other mailbox's link: {link}"
+    );
+    // An unknown token, and the same record past its window, carry no link.
+    assert!(responder::status::status_page(None, None, now)
+        .password_link
+        .is_none());
+    let decided_at = OffsetDateTime::parse(
+        application
+            .decided_at
+            .as_deref()
+            .expect("the approval decided it"),
+        &time::format_description::well_known::Rfc3339,
+    )
+    .unwrap();
+    assert!(responder::status::status_page(
+        Some(application.clone()),
+        None,
+        decided_at + time::Duration::days(8)
+    )
+    .password_link
+    .is_none());
+
+    // The link's own signature travels with the submission, as the handler
+    // carries it; the drain checks it against the mailbox the link names.
+    let rest = link
+        .strip_prefix("https://signup.kyriakon.net/password/")
+        .expect("the link opens the password page");
+    let (token, query) = rest.split_once('?').expect("the link carries its query");
+    let field = |name: &str| {
+        let prefix = format!("{name}=");
+        query
+            .split('&')
+            .find_map(|pair| pair.strip_prefix(prefix.as_str()))
+            .unwrap_or_else(|| panic!("the link carries {name}: {link}"))
+            .to_string()
+    };
+    let until = field("until");
+    let sig = field("sig");
+    let key = sign::read_key(std::path::Path::new(&fix.path("key"))).unwrap();
+    assert!(sign::verify(
+        &key,
+        &sign::password_payload(token, "parish-secretary", &until),
+        &sig
+    ));
+    let intent = |id: &str| {
+        json!({
+            "id": id,
+            "kind": "set-password",
+            "filed_at": "2026-10-21T09:00:00Z",
+            "application": {"username": "parish-secretary", "status_token": token},
+            "until": until,
+            "sig": sig,
+            "password": "correct horse battery",
+        })
+    };
+    fix.write_intent(
+        "01J00000000000000000BOOTSTRAP",
+        &intent("01J00000000000000000BOOTSTRAP"),
+    );
+    let out = fix.drain();
+    assert!(out.status.success(), "{}", body(&out));
+
+    let written = std::fs::read_to_string(&log).unwrap_or_default();
+    assert_eq!(written.lines().count(), 1, "{written}");
+    let installed = written
+        .strip_prefix("parish-secretary ")
+        .unwrap_or_default()
+        .trim();
+    assert!(
+        kyriakon_control_core::account::password::matches("correct horse battery", installed),
+        "{written}"
+    );
+    assert!(fix.account("parish-secretary")["password_link"].is_null());
+
+    // A handler that puts the link back on the application record cannot revive
+    // it: the used link is spent, so a replay is refused and runs nothing.
+    let mut restored = application;
+    restored.password_link = Some(link.clone());
+    std::fs::write(
+        fix.path(&format!("store/applications/{TOKEN}.json")),
+        serde_json::to_vec_pretty(&restored).unwrap(),
+    )
+    .unwrap();
+    fix.write_intent(
+        "01J00000000000000000REPLAY",
+        &intent("01J00000000000000000REPLAY"),
+    );
+    let out = fix.drain();
+    assert!(out.status.success(), "{}", body(&out));
+    assert_eq!(
+        std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .count(),
+        1,
+        "the spent link set a second password"
+    );
+    assert!(
+        fix.journal().contains("the link has already been used"),
+        "{}",
+        fix.journal()
+    );
+}
