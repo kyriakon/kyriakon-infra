@@ -397,6 +397,54 @@ async fn a_persons_key_is_checked_against_the_username() {
     );
 }
 
+/// A handler at its inspection count answers the advisory without a helper,
+/// but the framing check is still local: a truncated block is refused exactly
+/// as it is when a permit is free, and a certificate files with the advisory
+/// and the fingerprint the parser computed.
+#[tokio::test]
+async fn a_busy_handler_still_refuses_a_truncated_key() {
+    let (app, _dir) = handler("busy-key-framing").await;
+    let _held = app
+        .inspections
+        .clone()
+        .acquire_many_owned(crate::responder::INSPECTION_PERMITS as u32)
+        .await
+        .expect("the semaphore has its full count");
+
+    let key = std::fs::read_to_string(format!(
+        "{}/../../../keygen/fixtures/generated-clean.asc",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap();
+    let mut form = BTreeMap::new();
+    form.insert("username".to_string(), "alice".to_string());
+    form.insert("whose".to_string(), "person".to_string());
+
+    form.insert("mail_key".to_string(), key[..key.len() / 2].to_string());
+    let (errors, inspected) = application_problems(&app, &form).await;
+    assert!(
+        errors.iter().any(|e| e.contains("armoured")),
+        "the truncated block was not refused: {errors:?}"
+    );
+    assert!(
+        matches!(
+            &inspected["mail_key"][0],
+            keycheck::Inspected::NotArmoured(_)
+        ),
+        "{:?}",
+        inspected["mail_key"]
+    );
+
+    form.insert("mail_key".to_string(), key);
+    let (_, inspected) = application_problems(&app, &form).await;
+    let checked = inspected["mail_key"][0]
+        .checked()
+        .expect("a certificate gets the advisory");
+    assert!(!checked.fingerprint.is_empty());
+    assert!(checked.advisory().is_some());
+    assert!(checked.refusal().is_none());
+}
+
 /// A person's key page takes one block. Two clean blocks are refused by the
 /// count before any helper runs, and the records say so: a real inspection
 /// would have produced `Checked`, not `NotArmoured`.
