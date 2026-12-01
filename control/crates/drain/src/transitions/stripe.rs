@@ -903,6 +903,15 @@ async fn attach_subscription(
     customer: Option<&str>,
 ) -> Result<(), Transitions> {
     let stripe = billing.stripe_mut();
+    if stripe.subscription.as_deref() != Some(subscription) {
+        // A replacement subscription starts clean: the old one's terminal
+        // status and flags must not gate the new one's updates.
+        stripe.status = None;
+        stripe.cancel_at_period_end = false;
+        stripe.current_period_end = None;
+        stripe.last_event_at = None;
+        stripe.last_invoice = None;
+    }
     stripe.subscription = Some(subscription.to_string());
     stripe.customer = customer.map(str::to_string);
     billing.save(store, false).await

@@ -439,6 +439,72 @@ fn a_late_update_does_not_resurrect_a_deleted_subscription() {
     );
 }
 
+/// A member whose old subscription ended and who subscribes again through a
+/// fresh Payment Link starts a clean relationship: the new subscription's
+/// update is applied although the record still held the deleted one's facts.
+#[test]
+fn a_resubscription_after_deletion_applies_the_new_update() {
+    let fix = Fix::new("webhook-resubscribe");
+    fix.card_account("secretary", Some("2027-10-04T00:00:00Z"));
+    let now = OffsetDateTime::now_utc().unix_timestamp();
+    fix.webhook_at(
+        "evt_00_deleted",
+        "customer.subscription.deleted",
+        json!({
+            "id": SUBSCRIPTION,
+            "status": "canceled",
+            "customer": "cus_example",
+            "current_period_end": 1_790_000_000,
+        }),
+        now - 300,
+    );
+    fix.webhook_at(
+        "evt_01_checkout",
+        "checkout.session.completed",
+        json!({
+            "id": "cs_renewed",
+            "client_reference_id": "KYR-AAAA-BBBB-CCCC",
+            "subscription": "sub_renewed",
+            "customer": "cus_renewed",
+        }),
+        now - 200,
+    );
+    fix.webhook_at(
+        "evt_02_active",
+        "customer.subscription.updated",
+        json!({
+            "id": "sub_renewed",
+            "status": "active",
+            "customer": "cus_renewed",
+            "current_period_end": 1_800_000_000,
+            "cancel_at_period_end": false,
+        }),
+        now - 100,
+    );
+    let out = fix.drain();
+    assert!(out.status.success(), "{}", body(&out));
+
+    let account = fix.account("secretary");
+    let stripe = &account["payment"]["stripe"];
+    assert_eq!(
+        stripe["subscription"], "sub_renewed",
+        "the new checkout did not attach its subscription: {account}"
+    );
+    assert_eq!(
+        stripe["status"], "active",
+        "the new subscription's update was dropped: {account}"
+    );
+    assert_eq!(
+        stripe["cancel_at_period_end"],
+        json!(false),
+        "the dead subscription's flag survived: {account}"
+    );
+    assert_eq!(
+        stripe["current_period_end"], "2027-01-15T08:00:00Z",
+        "the new subscription's period was not recorded: {account}"
+    );
+}
+
 /// A disputed charge and a refund are the operator's to answer: each one is
 /// settled rather than ignored, the alert names the charge, and the settled
 /// line keeps the object's own reference. Nothing about access moves either
