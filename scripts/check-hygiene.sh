@@ -380,7 +380,18 @@ permission_drift() {
 			# spaces up to the label width; a long path's label is the whole
 			# line and its differences follow on tab-indented lines.
 			detail=${detail#"${detail%%[! ]*}"}
+			detail=${detail#"$tab"}
 			[ -n "$detail" ] && printf '%s/%s: %s\n' "${root%/}" "$path" "$detail"
+			;;
+		user\ \(* | gid\ \(* | permissions\ \(* | link\ count\ \(* | \
+			link\ ref\ \(* | size\ \(* | modification\ time\ \(* | \
+			flags\ \(* | type\ \(* | cksum\ \(* | \
+			md5\ \(* | MD5\ \(* | rmd160\ \(* | RMD160\ \(* | \
+			sha1\ \(* | SHA1\ \(* | sha256\ \(* | SHA256\ \(* | \
+			sha384\ \(* | sha512\ \(*)
+			# A short path's later differences carry no label and no tab, so
+			# the current path is still theirs.
+			[ -n "$path" ] && printf '%s/%s: %s\n' "${root%/}" "$path" "$line"
 			;;
 		*)
 			printf 'permissions: mtree printed a line this check does not understand: %s\n' \
@@ -736,6 +747,27 @@ EOF
 	}
 	[ "$out" = "$want" ] || {
 		printf 'FAIL: each difference must carry its path; expected [%s], got [%s]\n' \
+			"$want" "$out" >&2
+		exit 1
+	}
+
+	# A short path's type difference is tab-prefixed on the label line, and
+	# every later difference arrives at column 0 with no label and no tab. It
+	# still belongs to the current path rather than being an unknown line.
+	mtree_stub "$dir/special" <<'EOF'
+#!/bin/sh
+printf 'etc/a:  \ttype (file, dir)\npermissions (0644, 0600)\n'
+exit 2
+EOF
+	want=$(printf '%s\n' \
+		'/etc/a: type (file, dir)' \
+		'/etc/a: permissions (0644, 0600)')
+	[ "$got" -eq 0 ] || {
+		printf 'FAIL: a short-path type difference must not read as a failure\n' >&2
+		exit 1
+	}
+	[ "$out" = "$want" ] || {
+		printf 'FAIL: a bare attribute line must keep its path; expected [%s], got [%s]\n' \
 			"$want" "$out" >&2
 		exit 1
 	}
