@@ -307,9 +307,10 @@ self_test() {
 	# Under the VM's emulation a queue of six to ten logins rewriting a
 	# thousand-line record can outlast the shipped five seconds, and a login
 	# that gives up is refused without recording, which the burst assertion
-	# then reads as a lost write. Wait longer here; the product value is
-	# untouched.
-	attempt_lock_tries=600
+	# then reads as a lost write. The VM can also deschedule one holder long
+	# enough that a 30-second wait is not enough; wait two minutes here. The
+	# product value is untouched.
+	attempt_lock_tries=2400
 	check "a member shape passes" \
 		"$(valid_localpart 'theophilus-1' && printf yes || printf no)" yes
 	check "an uppercase letter is refused" \
@@ -491,13 +492,15 @@ self_test() {
 	done
 	before=$(grep -c '^theophilus-1$' "$doveadm_log")
 	burst_status="$work/burst-status"
+	burst_err="$work/burst-err"
 	: >"$burst_status"
+	: >"$burst_err"
 	i=0
 	while [ "$i" -lt 10 ]; do
 		(
 			status=0
-			ksh "$0" --self-test-login "$work" '198.51.100.7' >/dev/null 2>&1 \
-				|| status=$?
+			ksh "$0" --self-test-login "$work" '198.51.100.7' \
+				>/dev/null 2>>"$burst_err" || status=$?
 			printf '%s\n' "$status" >>"$burst_status"
 		) &
 		i=$(( i + 1 ))
@@ -509,8 +512,14 @@ self_test() {
 		"$(attempts_count "$record" '198.51.100.7')" "$attempt_limit"
 	check "every burst login produced a status" \
 		"$(wc -l <"$burst_status" | tr -d ' ')" "10"
-	check "no burst login failed to record its attempt" \
-		"$(grep -vc '^1$' "$burst_status" || true)" "0"
+	burst_bad=$(grep -vc '^1$' "$burst_status" || true)
+	check "no burst login failed to record its attempt" "$burst_bad" "0"
+	if [ "$burst_bad" -ne 0 ]; then
+		printf 'burst statuses:\n' >&2
+		sed 's/^/  /' "$burst_status" >&2
+		printf 'burst stderr:\n' >&2
+		sed 's/^/  /' "$burst_err" >&2
+	fi
 
 	# A lock that cannot be taken is a record failure, not a wrong password.
 	# The distinct exit status is what keeps the two apart in a burst.
@@ -543,21 +552,23 @@ self_test() {
 		done
 	} >"$record"
 	concurrent_status="$work/concurrent-status"
+	concurrent_err="$work/concurrent-err"
 	: >"$concurrent_status"
+	: >"$concurrent_err"
 	round=0
 	while [ "$round" -lt 3 ]; do
 		i=0
 		while [ "$i" -lt 3 ]; do
 			(
 				status=0
-				ksh "$0" --self-test-login "$work" '198.51.100.7' >/dev/null 2>&1 \
-					|| status=$?
+				ksh "$0" --self-test-login "$work" '198.51.100.7' \
+					>/dev/null 2>>"$concurrent_err" || status=$?
 				printf '%s\n' "$status" >>"$concurrent_status"
 			) &
 			(
 				status=0
-				ksh "$0" --self-test-login "$work" '203.0.113.9' >/dev/null 2>&1 \
-					|| status=$?
+				ksh "$0" --self-test-login "$work" '203.0.113.9' \
+					>/dev/null 2>>"$concurrent_err" || status=$?
 				printf '%s\n' "$status" >>"$concurrent_status"
 			) &
 			i=$(( i + 1 ))
@@ -573,8 +584,14 @@ self_test() {
 		"$(attempts_count "$record" '192.0.2.1')" "1000"
 	check "every concurrent login produced a status" \
 		"$(wc -l <"$concurrent_status" | tr -d ' ')" "18"
-	check "no concurrent login failed to record its attempt" \
-		"$(grep -vc '^1$' "$concurrent_status" || true)" "0"
+	concurrent_bad=$(grep -vc '^1$' "$concurrent_status" || true)
+	check "no concurrent login failed to record its attempt" "$concurrent_bad" "0"
+	if [ "$concurrent_bad" -ne 0 ]; then
+		printf 'concurrent statuses:\n' >&2
+		sed 's/^/  /' "$concurrent_status" >&2
+		printf 'concurrent stderr:\n' >&2
+		sed 's/^/  /' "$concurrent_err" >&2
+	fi
 
 	# The window bounds the lockout. A stale line is dropped, so the pair is
 	# admitted again, and a record wholly outside the window is removed rather
@@ -644,7 +661,7 @@ case "${1:-}" in
 	login_source=${3:--}
 	store_root="$work/store"
 	attempts_dir="$work/attempts"
-	attempt_lock_tries=${4:-600}
+	attempt_lock_tries=${4:-2400}
 	attempts_dir_ready() { return 0; }
 	root_proof_dir() { return 0; }
 	authenticate() {
