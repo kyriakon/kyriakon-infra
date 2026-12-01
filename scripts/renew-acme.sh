@@ -38,7 +38,9 @@
 # retries that line before asking the CA anything. OpenBSD acme-client exits 2
 # when the certificate is already current, so without the record the next run
 # would report success while a daemon served the old certificate or was stopped.
-# The record is cleared only after every recorded daemon has restarted.
+# The record is cleared only after every recorded daemon has restarted; a run
+# that restarts some of them rewrites the line to name only the ones that failed,
+# so one daemon's persistent failure does not bounce the healthy daemons daily.
 #
 # The issuance ceiling, and why renewals do not touch it. Let's Encrypt allows 50
 # new certificates per registered domain per seven days, refilling one every 202
@@ -158,6 +160,31 @@ activation_clear() {
 	write_atomic "$afile" "" 0644 activation_render
 }
 
+# activation_restart <handle> <service>...: restart each daemon separately and
+# leave the record naming only the ones that failed. One persistent failure then
+# does not make every later run restart the daemons that already took the
+# certificate. Returns 0 when every daemon restarted and the record was updated,
+# non-zero when a restart failed or the remaining list could not be written.
+activation_restart() {
+	typeset ar_handle="$1" ar_service ar_failed=''
+	shift
+	for ar_service in "$@"; do
+		if ! "$rcctl_cmd" restart "$ar_service"; then
+			printf '%s: restarting %s failed, so it is still serving the old certificate or is stopped\n' \
+				"$ar_handle" "$ar_service" >&2
+			ar_failed="$ar_failed $ar_service"
+		fi
+	done
+	ar_failed=${ar_failed# }
+	if [ -z "$ar_failed" ]; then
+		activation_clear "$ar_handle"
+		return
+	fi
+	# shellcheck disable=SC2086 # ar_failed is a deliberate word list
+	activation_record "$ar_handle" $ar_failed || return 1
+	return 1
+}
+
 # One "<handle> <full chain path>" line per domain block. A block starts at
 # column 0 and its settings are indented, so the two patterns cannot collide.
 # Comment lines are skipped: a comment reading '("duplicate challengedir" is an
@@ -250,13 +277,9 @@ renew() {
 	if [ -n "$pending" ]; then
 		printf '%s: retrying the restart left pending by an earlier renewal\n' "$handle"
 		# shellcheck disable=SC2086 # pending is a deliberate word list
-		if ! "$rcctl_cmd" restart $pending; then
-			printf '%s: restarting %s failed again, so the daemon is still serving the old certificate or is stopped\n' \
-				"$handle" "$pending" >&2
-			renew_failed=1
-		elif ! activation_clear "$handle"; then
-			printf '%s: %s restarted, but the pending record in %s could not be cleared\n' \
-				"$handle" "$pending" "$(activation_file)" >&2
+		if ! activation_restart "$handle" $pending; then
+			printf '%s: the pending restart in %s still names the daemons that need it\n' \
+				"$handle" "$(activation_file)" >&2
 			renew_failed=1
 		else
 			printf '%s: %s restarted with the renewed certificate\n' "$handle" "$pending"
@@ -276,13 +299,11 @@ renew() {
 				"$handle" "$(activation_file)" >&2
 			renew_failed=1
 		fi
-		if ! "$rcctl_cmd" restart "$@"; then
-			printf '%s: renewed, but restarting %s failed, so the daemon is still serving the old certificate\n' \
-				"$handle" "$*" >&2
-			renew_failed=1
-		elif ! activation_clear "$handle"; then
-			printf '%s: restarted %s, but the pending record in %s could not be cleared\n' \
-				"$handle" "$*" "$(activation_file)" >&2
+		# Each daemon restarts alone and only the failures stay recorded, so a
+		# persistent failure in one does not bounce the rest every day.
+		if ! activation_restart "$handle" "$@"; then
+			printf '%s: renewed, but not every daemon restarted; %s names the ones that still need it\n' \
+				"$handle" "$(activation_file)" >&2
 			renew_failed=1
 		fi
 		;;
@@ -356,7 +377,7 @@ STUB
 #!/bin/sh
 [ -s "$tree/activation" ] && present=yes || present=no
 printf '%s %s\n' "\$present" "\$*" >> "$tree/rcctl-calls"
-[ -e "$tree/rcd-fail" ] && exit 1
+[ -e "$tree/rcd-fail-\$2" ] && exit 1
 exit 0
 STUB
 	chmod 0755 "$tree/bin/acme-client" "$tree/bin/rcctl"
@@ -383,7 +404,7 @@ STUB
 	renew mail.kyriakon.net "$mail_cert" $(services_for mail.kyriakon.net) \
 		> "$tree/mail-renewal.out" 2>&1
 	check "a mail-only renewal restarts dovecot, smtpd and the relay" \
-		"$(cat "$mail_rcctl_calls")" "restart dovecot smtpd relayd"
+		"$(cut -d' ' -f2- "$mail_rcctl_calls" | paste -sd ' ' -)" "dovecot smtpd relayd"
 	check "and names all three in its report" \
 		"$(grep -c 'renewed, restarting dovecot smtpd relayd' "$tree/mail-renewal.out" || true)" 1
 	check "and clears the activation record" \
@@ -391,28 +412,34 @@ STUB
 	acme_client="$tree/bin/acme-client"
 	rcctl_cmd="$tree/bin/rcctl"
 
-	: > "$tree/rcd-fail"
+	# Only smtpd fails, so the successful dovecot restart is removed from the
+	# record and the next run must not bounce it again.
+	: > "$tree/rcd-fail-smtpd"
 	failed=0
 	renew alice.kyriakon.net "$cert" dovecot smtpd > "$tree/first.out" 2>&1
 	check "a failed restart is counted as a failure" "$failed" 1
 	check "and the record is written before the restart is tried" \
-		"$(head -1 "$tree/rcctl-calls")" "yes restart dovecot smtpd"
-	check "and it names the daemons that still need the certificate" \
-		"$(activation_services alice.kyriakon.net)" "dovecot smtpd"
-	rm -f "$tree/rcd-fail"
+		"$(head -1 "$tree/rcctl-calls")" "yes restart dovecot"
+	check "and each daemon is restarted on its own" \
+		"$(sed -n '2p' "$tree/rcctl-calls")" "yes restart smtpd"
+	check "and only the daemon that failed stays recorded" \
+		"$(activation_services alice.kyriakon.net)" "smtpd"
+	rm -f "$tree/rcd-fail-smtpd"
 	failed=0
 	renew alice.kyriakon.net "$cert" dovecot smtpd > "$tree/second.out" 2>&1
 	check "the next run is told the certificate is current" \
 		"$(grep -c 'still current' "$tree/second.out" || true)" 1
-	check "and retries the pending restart without the CA" \
-		"$(sed -n '2p' "$tree/rcctl-calls")" "yes restart dovecot smtpd"
+	check "and retries only the daemon that failed" \
+		"$(sed -n '3p' "$tree/rcctl-calls")" "yes restart smtpd"
+	check "and does not restart the one that already took the certificate" \
+		"$(wc -l < "$tree/rcctl-calls" | tr -d ' ')" 3
 	check "and clears the record once the restart succeeds" \
 		"$(activation_services alice.kyriakon.net)" ""
 	check "and a completed retry is not counted as a failure" "$failed" 0
 	failed=0
 	renew alice.kyriakon.net "$cert" dovecot smtpd > "$tree/third.out" 2>&1
 	check "a current certificate with nothing pending restarts nothing" \
-		"$(wc -l < "$tree/rcctl-calls" | tr -d ' ')" 2
+		"$(wc -l < "$tree/rcctl-calls" | tr -d ' ')" 3
 	check "and still counts no failure" "$failed" 0
 
 	# Two failures for one certificate in one run still count it once, so the
@@ -423,7 +450,8 @@ exit 0
 STUB
 	chmod 0755 "$tree/bin/acme-renewed"
 	acme_client="$tree/bin/acme-renewed"
-	: > "$tree/rcd-fail"
+	: > "$tree/rcd-fail-dovecot"
+	: > "$tree/rcd-fail-smtpd"
 	failed=0
 	renew alice.kyriakon.net "$cert" dovecot smtpd > "$tree/fourth.out" 2>&1
 	check "a renewal whose restart fails again is counted once" "$failed" 1
