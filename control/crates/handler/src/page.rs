@@ -998,6 +998,17 @@ mod tests {
             .unwrap();
         assert!(listed.contains("zero-access mail"), "{listed}");
         assert!(listed.contains("https://mail.example.invalid/"), "{listed}");
+        // The catalogue is rendered once: the page carried it twice until both
+        // copies were noticed, so the count is the regression.
+        assert_eq!(
+            listed.matches("<h3>What the platform offers</h3>").count(),
+            1,
+            "{listed}"
+        );
+        assert!(
+            listed.contains("<a href=\"https://mail.example.invalid/\">Mail</a>"),
+            "{listed}"
+        );
 
         // The row's host is the pattern itself when no member is given; the
         // page is never rendered for an applicant, so this is the row's own
