@@ -497,6 +497,10 @@ pub(crate) fn body_answers() -> Vec<(&'static str, &'static str)> {
 pub(crate) const GOOD_KEY: &str =
     include_str!("../../../../../keygen/fixtures/generated-clean.asc");
 
+/// A second real key, distinct from [`GOOD_KEY`], so an ordering test can tell
+/// the two mailboxes' materials and fingerprints apart.
+pub(crate) const OTHER_KEY: &str = include_str!("../../../../../keygen/fixtures/gpg-rsa-long.asc");
+
 /// The body of a form post, percent-encoded the way a browser sends one.
 pub(crate) fn encoded(pairs: &[(&str, &str)]) -> String {
     pairs

@@ -10,7 +10,7 @@ use super::Error;
 use crate::flow::questions::{self, Branch, Kind, Question, Rule};
 use crate::flow::validate;
 use crate::mail::keycheck::Inspected;
-use crate::store::draft;
+use crate::store::{draft, KeyRecord};
 
 /// One page of the applicant's path. A mail key is one page per mailbox, with
 /// the mailbox in the prompt: a body's key page would otherwise ask for every
@@ -143,19 +143,9 @@ pub fn flow_problem(
 /// cannot disagree about which mailbox they serve.
 pub fn flow_answers(record: &draft::Draft, body: bool) -> BTreeMap<String, String> {
     let mut answers = record.answers.clone();
-    let (id, mailboxes) = if body {
-        (
-            "body_mail_key",
-            questions::account_names(&record.answers).unwrap_or_default(),
-        )
-    } else {
-        (
-            "mail_key",
-            vec![record.answers.get("username").cloned().unwrap_or_default()],
-        )
-    };
+    let id = if body { "body_mail_key" } else { "mail_key" };
     let mut materials = Vec::new();
-    for mailbox in &mailboxes {
+    for mailbox in &declared_mailboxes(record, body) {
         match record.mail_keys.iter().find(|k| k.mailbox == *mailbox) {
             Some(key) => materials.push(key.material.clone()),
             None => return answers,
@@ -165,6 +155,33 @@ pub fn flow_answers(record: &draft::Draft, body: bool) -> BTreeMap<String, Strin
         answers.insert(id.to_string(), materials.join("\n\n"));
     }
     answers
+}
+
+/// The mailbox names the draft declares, in the order the answers name them.
+/// Both stored forms of a key answer are built from this, so they cannot
+/// disagree about which mailbox comes first.
+fn declared_mailboxes(record: &draft::Draft, body: bool) -> Vec<String> {
+    if body {
+        questions::account_names(&record.answers).unwrap_or_default()
+    } else {
+        vec![record.answers.get("username").cloned().unwrap_or_default()]
+    }
+}
+
+/// The draft's already-inspected key records in the declared mailbox order
+/// `flow_answers` writes the answer in. A body can mail its keys in any order,
+/// and the draft keeps them as they arrived; the filed record must name the
+/// same sequence as the answer. No helper runs here.
+pub fn flow_mail_keys(record: &draft::Draft, body: bool) -> Vec<KeyRecord> {
+    let order = declared_mailboxes(record, body);
+    let mut keys = record.mail_keys.clone();
+    keys.sort_by_key(|key| {
+        order
+            .iter()
+            .position(|mailbox| mailbox == &key.mailbox)
+            .unwrap_or(usize::MAX)
+    });
+    keys
 }
 
 /// What a submission is read against.

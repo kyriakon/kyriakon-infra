@@ -8,7 +8,7 @@ use super::reply::{respond, too_many, unavailable, Which};
 use super::route::Call;
 use super::status::{card_link, live_application};
 use kyriakon_control_core::flow::applicant::{
-    body_cross_checks, flow_answers, flow_path, flow_problem, next_page, Page,
+    body_cross_checks, flow_answers, flow_mail_keys, flow_path, flow_problem, next_page, Page,
 };
 
 use time::OffsetDateTime;
@@ -453,7 +453,7 @@ pub(super) async fn capsule_file(app: &App, token: &str) -> Reply {
                 body,
                 &record.token,
                 "capsule",
-                record.mail_keys.clone(),
+                flow_mail_keys(&record, body),
             );
             file_application(app, &application).await?;
             let link = format!("gemini://{HOST}/status/{}", record.token);
