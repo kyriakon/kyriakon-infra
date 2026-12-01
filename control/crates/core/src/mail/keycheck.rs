@@ -8,7 +8,7 @@
 //! The verdict recorded is the shared crate's, not a value the client sends.
 //! This module refuses only something that is not a public key block at all;
 //! the form refuses an inspected key whose verdict is not "works", because
-//! AEAD, an expiry, a revoked key or no encryption subkey all stop delivery and
+//! AEAD, an expiry, a revoked key or no encryption-capable key or subkey all stop delivery and
 //! the applicant can still change the key. The parser-gap advisory proceeds.
 //!
 //! The fingerprints are hashes rather than checks: a number that names material
