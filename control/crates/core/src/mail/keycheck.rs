@@ -127,15 +127,6 @@ pub fn inspect_one(block: &str) -> Inspected {
     }
 }
 
-/// Inspect one block, awaited: a daemon that has already split its answer and
-/// selected the blocks to read.
-pub async fn inspect_one_async(block: &str) -> Inspected {
-    match pgp::public_key_async(block).await {
-        Ok(checked) => Inspected::Checked(checked),
-        Err(source) => Inspected::NotArmoured(source),
-    }
-}
-
 /// Split and inspect only when the answer carries the number of blocks the
 /// form expects. A count that disagrees is refused before any helper runs, and
 /// every block is reported as unarmoured so the count sentence is the only
@@ -182,19 +173,41 @@ pub async fn inspect_async_expecting(value: &str, expected: Option<usize>) -> Ve
             .map(|_| Inspected::not_armoured())
             .collect();
     }
-    let deadline = tokio::time::Instant::now() + INSPECTION_BUDGET;
-    let mut inspected = Vec::with_capacity(blocks.len());
+    inspect_blocks_within(blocks.iter().map(String::as_str), INSPECTION_BUDGET).await
+}
+
+/// Inspect already-split blocks under one submission-wide `budget`, so the
+/// number of blocks cannot multiply the helper's ten-second deadline. Past the
+/// budget a block gets the advisory rather than another helper run; its local
+/// structural check still runs first, so material that is not a key at all is
+/// refused even then.
+pub async fn inspect_blocks_within<'a>(
+    blocks: impl IntoIterator<Item = &'a str>,
+    budget: std::time::Duration,
+) -> Vec<Inspected> {
+    let deadline = tokio::time::Instant::now() + budget;
+    let mut inspected = Vec::new();
     for block in blocks {
-        inspected.push(
-            match tokio::time::timeout_at(deadline, pgp::public_key_async(&block)).await {
-                Ok(Ok(checked)) => Inspected::Checked(checked),
-                Ok(Err(source)) => Inspected::NotArmoured(source),
-                // The budget, not the key: the advisory, never a refusal.
-                Err(_) => Inspected::Checked(pgp::uninspected(&block)),
-            },
-        );
+        inspected.push(inspect_one_within(block, deadline).await);
     }
     inspected
+}
+
+async fn inspect_one_within(block: &str, deadline: tokio::time::Instant) -> Inspected {
+    // The local framing check stays even once the budget is spent: a block
+    // that is not a key is a refusal, never the advisory.
+    if let Err(source) = pgp::inspect_single_cert(block) {
+        return Inspected::NotArmoured(source);
+    }
+    if tokio::time::Instant::now() >= deadline {
+        return Inspected::Checked(pgp::uninspected(block));
+    }
+    match tokio::time::timeout_at(deadline, pgp::public_key_async(block)).await {
+        Ok(Ok(checked)) => Inspected::Checked(checked),
+        Ok(Err(source)) => Inspected::NotArmoured(source),
+        // The budget, not the key: the advisory, never a refusal.
+        Err(_) => Inspected::Checked(pgp::uninspected(block)),
+    }
 }
 
 /// The same answer when no helper may run: every block is the advisory, or a
@@ -307,6 +320,22 @@ pub(crate) mod fixtures {
 mod tests {
     use super::fixtures::{CLEAN, PLATFORM_UID};
     use super::*;
+
+    /// A spent budget keeps the advisory for valid material and still refuses
+    /// a block that is not a key: the local structural check does not depend on
+    /// the helper.
+    #[tokio::test]
+    async fn a_spent_budget_keeps_the_advisory_and_the_structural_refusal() {
+        let inspected =
+            inspect_blocks_within([fixtures::CLEAN, "not a key"], std::time::Duration::ZERO).await;
+        assert_eq!(inspected.len(), 2);
+        assert!(inspected[0].refusal().is_none());
+        assert!(inspected[0]
+            .checked()
+            .and_then(pgp::Checked::advisory)
+            .is_some());
+        assert!(matches!(&inspected[1], Inspected::NotArmoured(_)));
+    }
 
     /// The awaited path counts exactly as the sync one does: a matching answer
     /// is inspected, a mismatched one is placeholders with no spawn.
