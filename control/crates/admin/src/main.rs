@@ -41,7 +41,7 @@
 //!       --rail <card|cash|cash-hand|monero> --amount <gbp> --reason <text> \
 //!       (--close | --excess) [--rate <gbp-per-xmr>]
 //!   kyriakon-admin [--config PATH] refund (--token <t> | --username <u>) \
-//!       --settled <YYYY-MM-DD>
+//!       --settled <YYYY-MM-DD> --seq <ledger seq>
 //!   kyriakon-admin [--config PATH] export <username> [--by-mail] [--request <id>]
 //!   kyriakon-admin [--config PATH] show <username>
 //!   kyriakon-admin [--config PATH] free
@@ -214,7 +214,7 @@ pub(crate) fn usage() -> String {
      --rail <card|cash|cash-hand|monero> --amount <gbp> --reason <text> \
      (--close | --excess) [--rate <gbp-per-xmr>]
        kyriakon-admin refund (--token <t> | --username <u>) \
-     --settled <YYYY-MM-DD>
+     --settled <YYYY-MM-DD> --seq <ledger seq>
        kyriakon-admin ledger export --tax-year <YYYY-YY|YYYY-YYYY> \
      --format csv
        kyriakon-admin export <username> [--by-mail] [--request <id>]
