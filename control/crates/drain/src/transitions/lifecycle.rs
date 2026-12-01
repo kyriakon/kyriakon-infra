@@ -4515,10 +4515,16 @@ pub async fn export_account(
     let chroot = std::path::Path::new(&cfg.public_root).join(format!("{username}.kyriakon.net"));
     let absent =
         std::fs::symlink_metadata(&chroot).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+    // A closing account keeps sftp only if it had it before the closure. One
+    // closing from a lapse, suspension or hold has no access to write into.
     let sftp_stopped = matches!(
         account.state,
         Standing::Lapsed | Standing::Suspended | Standing::Held
-    );
+    ) || (account.state == Standing::Closing
+        && matches!(
+            account.closing_prior_state(),
+            Standing::Lapsed | Standing::Suspended | Standing::Held
+        ));
     let mailed = absent || account.upload_keys.is_empty() || sftp_stopped;
     if mailed && !export::has_mail_key(cfg, username) {
         // No published key cannot be fixed by retrying: close the request with
