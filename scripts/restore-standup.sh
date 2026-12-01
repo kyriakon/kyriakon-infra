@@ -33,9 +33,10 @@
 # /root/.restic-pass, and the READ-ONLY storage sub-account's private key.
 #
 # The test script is not taken from the image as the source of truth: this copies the
-# checkout's scripts/restore-test.sh and scripts/lib.sh over after every boot, so a fix
-# to the test takes effect on the next weekly run without rebuilding a snapshot.
-# RESTORE_TEST_SCRIPT_DIR overrides where that checkout is.
+# checkout's scripts/restore-test.sh, scripts/lib.sh and the five modules under
+# scripts/lib/ over after every boot, so a fix to the test takes effect on the next
+# weekly run without rebuilding a snapshot. RESTORE_TEST_SCRIPT_DIR overrides where
+# that checkout is.
 #
 # The template is a plain box, and that is forced rather than chosen. A softraid crypto
 # root stops at the passphrase prompt, and nobody is at the console at 03:45 on the
@@ -64,8 +65,9 @@
 # damage the backup it is testing.
 #
 # Usage:
-#   ksh restore-standup.sh             # apply, test, destroy
-#   ksh restore-standup.sh --dry-run   # print what it would run, touch nothing
+#   ksh restore-standup.sh              # apply, test, destroy
+#   ksh restore-standup.sh --dry-run    # print what it would run, touch nothing
+#   ksh restore-standup.sh --self-test  # stage into an empty directory and check it
 #
 # The exit status is the test's, so cron and the healthcheck see a real failure. The
 # destroy lives in an EXIT trap rather than at the end of the script, because a box
@@ -79,26 +81,20 @@ die() {
 	exit 1
 }
 
-# Only --dry-run is recognised, and anything else stops the run before it reads
-# the env file. The test was a single exact match, so every other word fell
-# through to the live path: a hand run of `restore-standup.sh --dryrun` created a
-# cx23 and pushed the restic password and the read-only key to it, which is the
-# one thing the flag is there to prevent.
-[ "$#" -le 1 ] || die "one argument at most: --dry-run (got: $*)"
+# Only --dry-run and --self-test are recognised, and anything else stops the run
+# before it reads the env file. The test was a single exact match, so every other
+# word fell through to the live path: a hand run of `restore-standup.sh --dryrun`
+# created a cx23 and pushed the restic password and the read-only key to it, which
+# is the one thing the flag is there to prevent.
+[ "$#" -le 1 ] || die "one argument at most: --dry-run or --self-test (got: $*)"
 dry_run=no
+self_test_mode=no
 case "${1:-}" in
 '') ;;
 --dry-run) dry_run=yes ;;
-*) die "unknown argument: $1 (known: --dry-run, or nothing for a live run)" ;;
+--self-test) self_test_mode=yes ;;
+*) die "unknown argument: $1 (known: --dry-run, --self-test, or nothing for a live run)" ;;
 esac
-
-env_file="${KYRIAKON_ENV:-/root/.kyriakon-env}"
-if [ ! -f "$env_file" ]; then
-	printf '%s: no %s\n' "$0" "$env_file" >&2
-	exit 1
-fi
-# shellcheck disable=SC1090 # the path is the box's, not this repo's
-. "$env_file"
 
 # lib.sh holds notify_operator, the one way a scheduled script mails the operator.
 # Installed beside this script, as its header says.
@@ -110,6 +106,81 @@ if [ ! -f "$script_dir/lib.sh" ]; then
 fi
 # shellcheck disable=SC1091 # lib.sh resolves at runtime from this script's dir
 . "$script_dir/lib.sh"
+
+# ConnectTimeout covers only the connection being established. The restore runs for
+# minutes, and a silently dropped path (a NAT idle timeout, a blip) would otherwise leave
+# ssh waiting forever, the EXIT trap unrun, and the billable box holding the credentials
+# until someone notices. The keepalive ends such a path after about two minutes, so the
+# failure reaches the trap and the box is deleted.
+remote() {
+	ssh -i "$ssh_key" -o BatchMode=yes -o ConnectTimeout=10 \
+		-o ServerAliveInterval=30 -o ServerAliveCountMax=4 \
+		-o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$known_hosts" \
+		"root@$server_ip" "$@"
+}
+
+# Copy one local file to the box, for the credentials the template cannot carry. Written
+# as a redirect rather than scp so it travels down the same ssh invocation as everything
+# else, with the same key and the same host-key pin.
+push() {
+	remote "cat > $1 && chmod ${3:-600} $1" <"$2"
+}
+
+# stage_test_scripts <destination> <source dir>: the test and the library it sources.
+# lib.sh resolves its modules from the calling script's own directory, so lib/ has to
+# exist beside it. A clean throwaway has none of these files, and the template installs
+# nothing into /root/bin.
+stage_test_scripts() {
+	typeset dest="$1" src="$2" module
+	remote "mkdir -p -m 0755 $dest $dest/lib"
+	push "$dest/restore-test.sh" "$src/restore-test.sh" 755
+	push "$dest/lib.sh" "$src/lib.sh" 755
+	for module in atomic-fs tls-acme identity manifest paths; do
+		push "$dest/lib/$module.sh" "$src/lib/$module.sh" 755
+	done
+}
+
+# The staging check against a destination that held nothing: the failure this covers
+# is a run that only works because a previous run or a hand-built snapshot left a
+# file behind.
+self_test() {
+	self_test_begin
+	# shellcheck disable=SC2154 # set by self_test_begin in lib.sh
+	work=$self_test_work
+	src=$(cd "$script_dir" && pwd) || exit 1
+	dest="$work/empty/bin"
+	# The live path's remote is ssh. Here the same command string runs locally, so
+	# the real push() writes into a fresh directory rather than a stub of its own.
+	remote() { sh -c "$1"; }
+	check "the destination holds nothing before staging" \
+		"$([ -e "$dest" ] && printf present || printf absent)" absent
+	stage_test_scripts "$dest" "$src"
+	for f in restore-test.sh lib.sh lib/atomic-fs.sh lib/tls-acme.sh \
+		lib/identity.sh lib/manifest.sh lib/paths.sh; do
+		check "$f reached the empty destination" \
+			"$([ -f "$dest/$f" ] && printf yes || printf no)" yes
+		check "$f keeps mode 755" "$(stat -f '%Lp' "$dest/$f" 2>/dev/null)" 755
+	done
+	# The failure in #1063 was restore-test.sh exiting while it sourced lib.sh, so
+	# run the staged copy. Its own self-test needs no repository and reaches lib.sh's
+	# module loop first, which also catches a module added here but not staged.
+	check "the staged restore-test.sh runs from the empty destination" \
+		"$("$dest/restore-test.sh" --self-test >/dev/null 2>&1 && printf yes || printf no)" yes
+	self_test_end
+}
+
+if [ "$self_test_mode" = yes ]; then
+	self_test
+	exit 0
+fi
+
+env_file="${KYRIAKON_ENV:-/root/.kyriakon-env}"
+if [ ! -f "$env_file" ]; then
+	printf '%s: no %s\n' "$0" "$env_file" >&2
+	exit 1
+fi
+# shellcheck disable=SC1090 # the path is the box's, not this repo's
+. "$env_file"
 
 : "${HCLOUD_TOKEN:?HCLOUD_TOKEN is required, in $env_file}"
 : "${RESTORE_TEST_REPOSITORY:?RESTORE_TEST_REPOSITORY is required, in $env_file}"
@@ -137,7 +208,11 @@ esac
 [ -f "$ssh_key" ] || die "no ssh key at $ssh_key"
 [ -f "$ro_key" ] || die "no read-only storage key at $ro_key"
 [ -f "$ro_password" ] || die "no restic password file at $ro_password"
-for s in restore-test.sh lib.sh; do
+# lib.sh exits unless all five modules are beside the script that sources it, so a
+# checkout missing one is a run that would die on the throwaway after the box was
+# created. Check the whole set here, on the terminal, before anything is billed.
+for s in restore-test.sh lib.sh \
+	lib/atomic-fs.sh lib/tls-acme.sh lib/identity.sh lib/manifest.sh lib/paths.sh; do
 	[ -f "$test_script_dir/$s" ] \
 		|| die "no $test_script_dir/$s: the weekly test runs the checkout's script, and the checkout is what this box deploys from"
 done
@@ -154,7 +229,8 @@ if [ "$dry_run" = yes ]; then
 	printf 'dry-run: ssh -i %s root@<address> mkdir -p /root/.ssh\n' "$ssh_key"
 	printf 'dry-run: scp-equivalent: %s -> root@<address>:/root/.ssh/id_ed25519\n' "$ro_key"
 	printf 'dry-run: scp-equivalent: %s -> root@<address>:/root/scratch/restic-pass\n' "$ro_password"
-	printf 'dry-run: copy %s/restore-test.sh and %s/lib.sh to root@<address>:/root/bin\n' "$test_script_dir" "$test_script_dir"
+	printf 'dry-run: copy %s/restore-test.sh, %s/lib.sh and %s/lib/{atomic-fs,tls-acme,identity,manifest,paths}.sh to root@<address>:/root/bin, the modules under /root/bin/lib\n' \
+		"$test_script_dir" "$test_script_dir" "$test_script_dir"
 	printf 'dry-run: ssh -i %s root@<address> RESTIC_REPOSITORY=... /root/bin/restore-test.sh\n' "$ssh_key"
 	printf 'dry-run: hcloud server delete <id>       # the id this run created, never a name\n'
 	printf 'dry-run: nothing was created, nothing was destroyed\n'
@@ -312,25 +388,6 @@ printf 'box is at %s\n' "$server_ip"
 # mid-run.
 : >"$known_hosts"
 
-# ConnectTimeout covers only the connection being established. The restore runs for
-# minutes, and a silently dropped path (a NAT idle timeout, a blip) would otherwise leave
-# ssh waiting forever, the EXIT trap unrun, and the billable box holding the credentials
-# until someone notices. The keepalive ends such a path after about two minutes, so the
-# failure reaches the trap and the box is deleted.
-remote() {
-	ssh -i "$ssh_key" -o BatchMode=yes -o ConnectTimeout=10 \
-		-o ServerAliveInterval=30 -o ServerAliveCountMax=4 \
-		-o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$known_hosts" \
-		"root@$server_ip" "$@"
-}
-
-# Copy one local file to the box, for the credentials the template cannot carry. Written
-# as a redirect rather than scp so it travels down the same ssh invocation as everything
-# else, with the same key and the same host-key pin.
-push() {
-	remote "cat > $1 && chmod ${3:-600} $1" <"$2"
-}
-
 # hcloud server create returns once the API has the server, which is before it has
 # finished booting, so this is a short wait for ssh rather than for the API. A refusal is
 # different from a slow boot: sshd starts early and a template built without the response
@@ -444,14 +501,13 @@ push /root/.ssh/known_hosts /root/.ssh/known_hosts
 push "$scratch/restic-pass" "$ro_password"
 printf 'credentials in place\n'
 
-# The test script itself comes from this box's checkout, not from the image. The
-# template carries a copy so a box can be tested by hand, but a copy in an image
-# drifts: the weekly run would test whatever the template was built from, which is
-# how a fix to the test reaches nobody until someone rebuilds a snapshot. The
-# checkout is the deploy's own source, so this is the file the deploy names.
-remote 'mkdir -p /root/bin'
-push /root/bin/restore-test.sh "$test_script_dir/restore-test.sh" 755
-push /root/bin/lib.sh "$test_script_dir/lib.sh" 755
+# The test script and the library come from this box's checkout, not from the
+# image. A copy in an image drifts: the weekly run would test whatever the template
+# was built from, which is how a fix to the test reaches nobody until someone
+# rebuilds a snapshot. The checkout is the deploy's own source, so this is the file
+# the deploy names. lib.sh resolves its modules from restore-test.sh's directory, so
+# lib/ travels beside it; a clean throwaway has no /root/bin at all.
+stage_test_scripts /root/bin "$test_script_dir"
 printf 'test scripts in place, from %s\n' "$test_script_dir"
 
 set +e

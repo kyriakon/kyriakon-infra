@@ -154,11 +154,11 @@ So the template is section 1 with these differences:
 
 - Answer **no** to disk encryption at the installer's prompt.
 - Install `restic jq git` rather than `dovecot rspamd restic`.
-- Nothing needs to be put in `/root/bin`. The standup copies `lib.sh` and
-  `restore-test.sh` from the mail box's checkout after every boot, so the weekly run
-  tests the script the deploy named rather than whatever an older snapshot carried.
-  A box tested by hand still wants the two files there; the standup creates the
-  directory.
+- Nothing needs to be put in `/root/bin`. The standup copies `restore-test.sh`,
+  `lib.sh` and the five `lib/` modules from the mail box's checkout after every boot,
+  so the weekly run tests the script the deploy named rather than whatever an older
+  snapshot carried. A box tested by hand still wants those files; the standup creates
+  `/root/bin` and `/root/bin/lib`.
 - Append the mail box's `/root/.ssh/kyriakon-standup.pub` to `/root/.ssh/authorized_keys`.
   The standup reaches the throwaway with it after every boot, since the template carries
   it into the snapshot.
@@ -288,7 +288,7 @@ its label has to be removed.
 
 What terraform was there for was that a destroy could not reach the mail box, since destroy only removes what is in the state it runs against. The CLI version keeps that property by a narrower route: the script creates the server once, captures its id, and uses only that id for every later reference. The delete cannot resolve to anything but the box that run made. The mail box keeps its own protection besides, the live root's `prevent_destroy` and Hetzner's `delete_protection`.
 
-The box comes from a snapshot labelled `kind=restore`, a third label beside `kind=gold` for provisioning images and `kind=dr` for point-in-time copies, so neither of those can be picked up by a test run. The template is a plain box without softraid, because a crypto root stops at a passphrase prompt and nobody is at the console when cron runs. It holds the standup's public key. The two test scripts, the repository password and the read-only storage sub-account key are copied in after each boot, the scripts from the mail box's checkout.
+The box comes from a snapshot labelled `kind=restore`, a third label beside `kind=gold` for provisioning images and `kind=dr` for point-in-time copies, so neither of those can be picked up by a test run. The template is a plain box without softraid, because a crypto root stops at a passphrase prompt and nobody is at the console when cron runs. It holds the standup's public key. The test script, `lib.sh` and its five modules, the repository password and the read-only storage sub-account key are copied in after each boot, the scripts from the mail box's checkout.
 
 ## Discipline
 
