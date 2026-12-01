@@ -537,7 +537,12 @@ fn name_in_label(label: &str, name: &str, domain: &str) -> bool {
     let address = (!domain.is_empty()).then(|| format!("{name}@{}", domain.to_ascii_lowercase()));
     lower
         .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '@')))
-        .any(|token| token == name || address.as_deref() == Some(token))
+        .any(|token| {
+            // A label that ends a sentence carries the full stop into the
+            // token; trim it so the address still matches.
+            let token = token.trim_end_matches('.');
+            token == name || address.as_deref() == Some(token)
+        })
 }
 
 /// Send one reply unless this sender already had one today. The timestamp is

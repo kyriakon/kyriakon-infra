@@ -344,6 +344,35 @@ fn keys_match_mailboxes_by_label_not_by_order() {
     assert_eq!(keys[1]["fingerprint"], json!(fingerprint), "{draft}");
 }
 
+/// A label that ends a sentence carries a full stop, which must not stop the
+/// address from naming its mailbox. The applicant's legitimate submission is
+/// filed rather than bounced as unlabelled.
+#[test]
+fn a_label_with_trailing_punctuation_still_names_its_mailbox() {
+    let fix = Fix::new("mail-punctuated-label");
+    fix.write_draft(
+        TOKEN,
+        &[
+            ("whose", "body"),
+            ("body_domain", "example.invalid"),
+            ("body_account_names", "ann\njoann"),
+            ("address_outside", ""),
+        ],
+    );
+    let message = format!("ann@example.invalid\n{GOOD_KEY}\njoann@example.invalid.\n{GOOD_KEY}");
+    fix.mail("one", "applicant@example.invalid", TOKEN, &message);
+
+    let out = fix.drain();
+    assert!(out.status.success(), "{}", body(&out));
+    let draft: Value = serde_json::from_str(&fix.read(&format!("drafts/{TOKEN}.json"))).unwrap();
+    let keys = draft["mail_keys"].as_array().unwrap();
+    assert_eq!(keys.len(), 2, "{draft}");
+    let fingerprint = kyriakon_control_core::mail::pgp::fingerprint(GOOD_KEY).unwrap();
+    assert_eq!(keys[0]["mailbox"], "ann", "{draft}");
+    assert_eq!(keys[1]["mailbox"], "joann", "{draft}");
+    assert_eq!(keys[1]["fingerprint"], json!(fingerprint), "{draft}");
+}
+
 /// A live token files its key even when the draft recorded no reply address.
 #[test]
 fn a_key_with_no_reply_address_is_still_filed() {
