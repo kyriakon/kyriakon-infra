@@ -17,7 +17,7 @@ use super::boxrun::{
 use super::lifecycle::{close_box_account, dns_contact};
 use super::Error as Transitions;
 use super::{write_journal, Settlement};
-use kyriakon_control_core::account::state::Standing;
+use kyriakon_control_core::account::state::{Standing, WindowState};
 use kyriakon_control_core::config::DrainConfig;
 use kyriakon_control_core::flow::questions;
 use kyriakon_control_core::flow::validate;
@@ -922,6 +922,18 @@ async fn address_key(intent: &GroupAddressIntent) -> Result<KeyRecord, Transitio
     Ok(key)
 }
 
+/// Whether the body's payment window has closed with no paid-until date, the
+/// state the lapse sweep writes. A free body never lapses.
+fn group_lapsed(group: &GroupRecord) -> bool {
+    !group.payment.no_charge
+        && group.payment.paid_until.is_none()
+        && group
+            .payment
+            .window
+            .as_ref()
+            .is_some_and(|window| window.state == WindowState::Closed)
+}
+
 /// Apply one `group-address` intent: a change inside a body's group that must
 /// not touch the price or the group's paid-until date. Every step is idempotent,
 /// and every check runs before the journal line and the first write, so a
@@ -1021,6 +1033,16 @@ pub async fn group_address(
             }
         }
         "add-mailbox" => {
+            // A new mailbox in a body whose window has closed would be made
+            // active and never join the lapse or a later restoration. Refuse
+            // before add-user.sh or any table is written; an address added to
+            // an existing mailbox changes no standing and stays allowed.
+            if !in_group(&intent.mailbox) && group_lapsed(&group) {
+                return Ok(Settlement::refused(format!(
+                    "{} has lapsed, so {} cannot be added; restore the body's payment first",
+                    intent.domain, intent.mailbox
+                )));
+            }
             address_key(&intent).await?;
             if let Some(have) = &current {
                 if have != &intent.mailbox {
@@ -1053,6 +1075,16 @@ pub async fn group_address(
             }
         }
         "upgrade" => {
+            // An upgrade that makes a new mailbox is the same new account as
+            // add-mailbox, so a lapsed body refuses it too. An upgrade aimed at
+            // an existing lapsed mailbox changes tables, not the standing, and
+            // the account write keeps that standing.
+            if !in_group(&intent.mailbox) && group_lapsed(&group) {
+                return Ok(Settlement::refused(format!(
+                    "{} has lapsed, so {} cannot be added; restore the body's payment first",
+                    intent.domain, intent.mailbox
+                )));
+            }
             address_key(&intent).await?;
             match &current {
                 None => {
