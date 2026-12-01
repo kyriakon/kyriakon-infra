@@ -531,15 +531,21 @@ fn assign(
     Ok(assigned)
 }
 
+/// A label names a mailbox when one of its words is the whole address or the
+/// whole localpart. A word, not a suffix: with `ann` and `joann` in the body,
+/// `joann@example.invalid` must not name Ann.
 fn name_in_label(label: &str, name: &str, domain: &str) -> bool {
     let lower = label.to_ascii_lowercase();
     let name = name.to_ascii_lowercase();
-    if !domain.is_empty() && lower.contains(&format!("{name}@{}", domain.to_ascii_lowercase())) {
-        return true;
-    }
+    let address = (!domain.is_empty()).then(|| format!("{name}@{}", domain.to_ascii_lowercase()));
     lower
-        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-'))
-        .any(|token| token == name)
+        .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '@')))
+        .any(|token| {
+            // A label that ends a sentence carries the full stop into the
+            // token; trim it so the address still matches.
+            let token = token.trim_end_matches('.');
+            token == name || address.as_deref() == Some(token)
+        })
 }
 
 /// Send one reply unless this sender already had one today. The timestamp is
