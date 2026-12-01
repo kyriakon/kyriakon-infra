@@ -127,7 +127,7 @@ self_test() {
 	printf 'g\n' >"$tree/old/gemini/index.gmi"
 	printf 'newer\n' >"$tree/new/www/one.txt"
 
-	copy_tree "$tree/old" "$tree/new" "$owner" "$group"
+	( copy_tree "$tree/old" "$tree/new" "$owner" "$group" )
 	check "a source file is copied" "$(cat "$tree/new/www/sub/two.txt")" two
 	check "the capsule file is copied" "$(cat "$tree/new/gemini/index.gmi")" g
 	check "an existing replacement file is left alone" \
@@ -139,7 +139,7 @@ self_test() {
 		"$(stat -f '%Su:%Sg %Lp' "$tree/new/www/sub")" "$owner:$group 755"
 
 	inode=$(stat -f '%i' "$tree/new/gemini/index.gmi")
-	copy_tree "$tree/old" "$tree/new" "$owner" "$group"
+	( copy_tree "$tree/old" "$tree/new" "$owner" "$group" )
 	check "a second copy does not replace an existing file" \
 		"$(stat -f '%i' "$tree/new/gemini/index.gmi")" "$inode"
 
