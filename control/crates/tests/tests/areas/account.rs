@@ -968,6 +968,145 @@ fn a_mail_key_replacement_signed_by_the_current_key_applies_at_once() {
     assert!(fix.journal().contains("\"outcome\":\"refused\""));
 }
 
+fn keyring_fingerprint(path: &std::path::Path) -> Option<String> {
+    kyriakon_control_core::mail::pgp::fingerprint(&std::fs::read_to_string(path).unwrap())
+}
+
+/// An account whose signed replacement is recorded and installed in the live
+/// keyring, but whose account record still names the old key. The first pass
+/// fails the keyring write and the second fails the account write, so the state
+/// is the one a crash between the two leaves. Returns the intent id, the new
+/// key and its fingerprint, the old fingerprint and the detached signature.
+fn interrupted_signed_replacement(fix: &Fix) -> (String, String, String, String, String) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let key = replacement_key();
+    let new_fingerprint = kyriakon_control_core::mail::pgp::fingerprint(&key).unwrap();
+    let (_, public, signature, _) = signing_key(&new_fingerprint);
+    let old_fingerprint = kyriakon_control_core::mail::pgp::fingerprint(&public).unwrap();
+    fix.page_account("alice", json!({"mail_key": old_fingerprint}));
+    fix.mail_key("alice", &public);
+    let id = fix.file_page_action(
+        "mail-key",
+        "alice",
+        json!({"action": "replace", "material": key, "signature": signature}),
+    );
+    let keyring = fix.dir.join("keyring/alice.asc");
+
+    // The authorization is recorded before the live file is replaced: fail the
+    // keyring write and read the record the retry will rely on.
+    let mode = std::fs::metadata(&keyring).unwrap().permissions().mode();
+    std::fs::set_permissions(&keyring, std::fs::Permissions::from_mode(0o444)).unwrap();
+    fix.drain();
+    assert!(
+        fix.journal().contains("\"outcome\":\"failed\""),
+        "the keyring write did not fail: journal {}",
+        fix.journal()
+    );
+    let account = fix.account("alice");
+    assert_eq!(account["mail_key"], json!(old_fingerprint));
+    assert_eq!(account["rotation"]["authorized"], json!(true));
+    assert_eq!(account["rotation"]["request"], json!(id));
+    assert_eq!(account["rotation"]["previous"], json!(old_fingerprint));
+    assert_eq!(account["rotation"]["fingerprint"], json!(new_fingerprint));
+    assert_eq!(
+        keyring_fingerprint(&keyring).as_deref(),
+        Some(old_fingerprint.as_str()),
+        "the failed write left the live key"
+    );
+    std::fs::set_permissions(&keyring, std::fs::Permissions::from_mode(mode)).unwrap();
+    fix.age_failures();
+
+    // The live file is replaced, then the account commit fails.
+    let tmp = fix.dir.join("store/accounts/alice/.account.json.tmp");
+    std::os::unix::fs::symlink("/nonexistent", &tmp).unwrap();
+    fix.drain();
+    assert_eq!(
+        keyring_fingerprint(&keyring).as_deref(),
+        Some(new_fingerprint.as_str()),
+        "the retry installed the replacement"
+    );
+    let account = fix.account("alice");
+    assert_eq!(
+        account["mail_key"],
+        json!(old_fingerprint),
+        "the account still names the old key: {account}"
+    );
+    let _ = std::fs::remove_file(&tmp);
+    fix.age_failures();
+    (id, key, new_fingerprint, old_fingerprint, signature)
+}
+
+/// A signed replacement interrupted after the keyring file changed but before
+/// the account record did finishes on a retry of the same intent, and an
+/// unrecognized live file is left alone rather than overwritten.
+#[test]
+fn an_interrupted_signed_replacement_finishes_with_its_recorded_identities() {
+    let fix = Fix::new("account-rotation-interrupted");
+    let (id, key, new_fingerprint, old_fingerprint, _) = interrupted_signed_replacement(&fix);
+    let keyring = fix.dir.join("keyring/alice.asc");
+
+    // A live file that is neither the old key nor the replacement is left as
+    // it is; the record does not make any file the interrupted request.
+    let unexpected = fixture("platform-uid.asc");
+    let unexpected_fingerprint =
+        kyriakon_control_core::mail::pgp::fingerprint(&unexpected).unwrap();
+    assert_ne!(unexpected_fingerprint, old_fingerprint);
+    assert_ne!(unexpected_fingerprint, new_fingerprint);
+    std::fs::write(&keyring, &unexpected).unwrap();
+    fix.drain();
+    assert!(
+        fix.journal().contains("left it alone"),
+        "an unexpected live key was accepted: {}",
+        fix.journal()
+    );
+    assert_eq!(std::fs::read_to_string(&keyring).unwrap(), unexpected);
+    let account = fix.account("alice");
+    assert_eq!(account["mail_key"], json!(old_fingerprint));
+    assert_eq!(account["rotation"]["request"], json!(id));
+    fix.age_failures();
+
+    // With the intended file live, the same intent finishes exactly once.
+    std::fs::write(&keyring, &key).unwrap();
+    assert!(fix.drain().status.success(), "{}", fix.journal());
+    let account = fix.account("alice");
+    assert_eq!(account["mail_key"], json!(new_fingerprint), "{account}");
+    assert!(
+        account.get("rotation").is_none_or(Value::is_null),
+        "the finished rotation is cleared: {account}"
+    );
+    assert_eq!(
+        keyring_fingerprint(&keyring).as_deref(),
+        Some(new_fingerprint.as_str())
+    );
+    assert!(fix.sent().contains("kyriakon: keyring: mail key rotated"));
+}
+
+/// A different request is not the recorded one, so it must not inherit the
+/// signature check the record already passed.
+#[test]
+fn a_different_request_does_not_finish_an_interrupted_rotation() {
+    let fix = Fix::new("account-rotation-other-request");
+    let (id, key, _new_fingerprint, old_fingerprint, signature) =
+        interrupted_signed_replacement(&fix);
+    std::fs::remove_file(fix.dir.join("store/intents").join(format!("{id}.json"))).unwrap();
+
+    fix.file_page_action(
+        "mail-key",
+        "alice",
+        json!({"action": "replace", "material": key, "signature": signature}),
+    );
+    assert!(fix.drain().status.success());
+    let account = fix.account("alice");
+    assert_eq!(
+        account["mail_key"],
+        json!(old_fingerprint),
+        "a different request finished the recorded rotation: {account}"
+    );
+    assert_eq!(account["rotation"]["request"], json!(id));
+    assert!(fix.journal().contains("\"outcome\":\"refused\""));
+}
+
 /// An account record written before the `mail_key` field existed has no
 /// fingerprint. The keyring entry is then the expected signer, so a signed
 /// replacement still applies at once instead of waiting out the window.

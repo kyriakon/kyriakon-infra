@@ -3143,6 +3143,45 @@ async fn signed_by_current_key(
     .await?)
 }
 
+/// The keyring file's one key, or `None` when the file is absent or is not one
+/// readable key. An unreadable file is reported with its path; an unparseable
+/// one is left for the caller to compare as bytes it does not recognize.
+fn installed_key_file(path: &std::path::Path) -> Result<Option<String>, Transitions> {
+    match std::fs::read_to_string(path) {
+        Ok(material) => Ok(kyriakon_control_core::mail::pgp::fingerprint(&material)),
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(Transitions::Lifecycle(Error::ReadKeyFile {
+            path: path.to_path_buf(),
+            source,
+        })),
+    }
+}
+
+/// The recorded signed rotation this intent authorized and has not finished,
+/// or `None` for a fresh request or a different one. The record is written only
+/// after the signature check, so its match on request, material and the two key
+/// identities is what lets a retry skip a second check the old key may no
+/// longer be able to pass.
+fn interrupted_rotation(
+    account: &Account,
+    intent: &MailKeyIntent,
+    fingerprint: &str,
+) -> Option<store::Rotation> {
+    let rotation = account.rotation.as_ref()?;
+    if !rotation.authorized
+        || rotation.request.as_deref() != Some(intent.id.as_str())
+        || rotation.fingerprint != fingerprint
+        || rotation.material != intent.material.trim()
+    {
+        return None;
+    }
+    let old_key_matches = match account.mail_key.as_deref() {
+        Some(current) => rotation.previous.as_deref() == Some(current),
+        None => rotation.previous.is_some(),
+    };
+    old_key_matches.then_some(rotation.clone())
+}
+
 /// Apply a pending rotation: the new key into the keyring delivery reads, the
 /// fingerprint onto the account, the window cleared and the notice it owes left
 /// on the record for [`retry_rotation_notices`] to send. The published set is
@@ -3167,7 +3206,31 @@ async fn apply_rotation(
             read: key.fingerprint.clone(),
         }));
     }
-    publish_mail_keys(cfg, &account.username, std::slice::from_ref(&key)).await?;
+    let keyring =
+        kyriakon_control_core::mail::keycheck::keyring_file(&cfg.keyring_dir, &account.username);
+    // A signed rotation records the old and new identity before it touches the
+    // live file. A retry after a crash reads the file here: the replacement
+    // means the write already happened, the recorded old key means it did not,
+    // and anything else is someone else's change to leave alone.
+    if rotation.authorized {
+        let installed = installed_key_file(&keyring)?;
+        match installed.as_deref() {
+            Some(read) if read == rotation.fingerprint => {}
+            Some(read) if Some(read) == rotation.previous.as_deref() => {
+                publish_mail_keys(cfg, &account.username, std::slice::from_ref(&key)).await?;
+            }
+            read => {
+                return Err(Transitions::Lifecycle(Error::UnexpectedKeyringFile {
+                    path: keyring,
+                    previous: rotation.previous.clone().unwrap_or_default(),
+                    pending: rotation.fingerprint.clone(),
+                    read: read.map(str::to_string),
+                }));
+            }
+        }
+    } else {
+        publish_mail_keys(cfg, &account.username, std::slice::from_ref(&key)).await?;
+    }
     let username = account.username.clone();
     let fingerprint = rotation.fingerprint.clone();
     // The key change and the notice it owes are one write, so an enqueue that
@@ -3195,8 +3258,6 @@ async fn apply_rotation(
     // The published set is the operator's step, and the box keyring and the
     // repository now disagree until they take it. The drift check waits seven
     // days, so say so now rather than make the operator find out then.
-    let keyring =
-        kyriakon_control_core::mail::keycheck::keyring_file(&cfg.keyring_dir, &account.username);
     notice::alert(
         cfg,
         "keyring",
@@ -3292,83 +3353,108 @@ pub async fn mail_key(
             else {
                 return Ok(Settlement::refused("the mail key carries no key packet"));
             };
-            if account.mail_key.as_deref() == Some(fingerprint.as_str()) {
-                return Ok(Settlement::refused("that is the key already in use"));
-            }
-            let key_file = kyriakon_control_core::mail::keycheck::keyring_file(
-                &cfg.keyring_dir,
-                &account.username,
-            );
-            let signed = if intent.signature.trim().is_empty() {
-                false
-            } else {
-                if !key_file.is_file() {
-                    return Ok(Settlement::refused(
-                        "the box holds no current key to verify a signature against",
-                    ));
-                }
-                let expected = match account.mail_key.as_deref() {
-                    Some(fingerprint) if !fingerprint.is_empty() => fingerprint.to_string(),
-                    _ => {
-                        let material = std::fs::read_to_string(&key_file).map_err(|e| {
-                            Transitions::Lifecycle(Error::ReadKeyFile {
-                                path: key_file.clone(),
-                                source: e,
-                            })
-                        })?;
-                        match kyriakon_control_core::mail::pgp::inspect_single_cert(&material) {
-                            Ok(cert) => cert.fingerprint,
-                            Err(why) => {
-                                return Ok(Settlement::refused(format!(
-                                    "the box's key for {} cannot be read, so the signature \
-                                         cannot be checked: {why}",
-                                    account.username
-                                )))
-                            }
+            let signed = !intent.signature.trim().is_empty();
+            // A signed request that was already authorized and recorded, but
+            // whose live keyring file changed before the account write landed,
+            // is the same request: finish it without asking the old key to sign
+            // again, since that file may no longer hold the old key.
+            let resumed = interrupted_rotation(&account, &intent, &fingerprint);
+            let immediate = signed || resumed.is_some();
+            let rotation = match resumed {
+                Some(rotation) => rotation,
+                None => {
+                    if account.mail_key.as_deref() == Some(fingerprint.as_str()) {
+                        return Ok(Settlement::refused("that is the key already in use"));
+                    }
+                    let key_file = kyriakon_control_core::mail::keycheck::keyring_file(
+                        &cfg.keyring_dir,
+                        &account.username,
+                    );
+                    let expected = if signed {
+                        if !key_file.is_file() {
+                            return Ok(Settlement::refused(
+                                "the box holds no current key to verify a signature against",
+                            ));
                         }
-                    }
-                };
-                match signed_by_current_key(
-                    cfg,
-                    &key_file,
-                    &expected,
-                    &fingerprint,
-                    &intent.signature,
-                )
-                .await
-                {
-                    Ok(true) => true,
-                    Ok(false) => {
-                        return Ok(Settlement::refused(
-                            "the signature does not verify against the key in use",
-                        ))
-                    }
-                    Err(e) => return Err(e),
+                        let expected = match account.mail_key.as_deref() {
+                            Some(fingerprint) if !fingerprint.is_empty() => fingerprint.to_string(),
+                            _ => {
+                                let material = std::fs::read_to_string(&key_file).map_err(|e| {
+                                    Transitions::Lifecycle(Error::ReadKeyFile {
+                                        path: key_file.clone(),
+                                        source: e,
+                                    })
+                                })?;
+                                match kyriakon_control_core::mail::pgp::inspect_single_cert(
+                                    &material,
+                                ) {
+                                    Ok(cert) => cert.fingerprint,
+                                    Err(why) => {
+                                        return Ok(Settlement::refused(format!(
+                                            "the box's key for {} cannot be read, so the \
+                                             signature cannot be checked: {why}",
+                                            account.username
+                                        )))
+                                    }
+                                }
+                            }
+                        };
+                        match signed_by_current_key(
+                            cfg,
+                            &key_file,
+                            &expected,
+                            &fingerprint,
+                            &intent.signature,
+                        )
+                        .await
+                        {
+                            Ok(true) => {}
+                            Ok(false) => {
+                                return Ok(Settlement::refused(
+                                    "the signature does not verify against the key in use",
+                                ))
+                            }
+                            Err(e) => return Err(e),
+                        }
+                        Some(expected)
+                    } else {
+                        account.mail_key.clone()
+                    };
+                    let rotation = store::Rotation {
+                        fingerprint,
+                        material: intent.material.trim().to_string(),
+                        requested_at: util::filed_at(),
+                        applies_at: (OffsetDateTime::now_utc() + Duration::hours(72))
+                            .format(&Rfc3339)
+                            .map_err(|e| {
+                                Transitions::context("cannot write the window's end", e)
+                            })?,
+                        request: Some(intent.id.clone()),
+                        previous: expected,
+                        authorized: signed,
+                    };
+                    // The record is the durable progress: a signed replacement
+                    // writes it before the live keyring file changes, so an
+                    // interrupted run can finish this request instead of finding
+                    // a new file and no authorization to explain it.
+                    let username = account.username.clone();
+                    let pending = rotation.clone();
+                    store
+                        .update_account(&username, |current| {
+                            if let Some(account) = current.as_mut() {
+                                account.rotation = Some(pending.clone());
+                            }
+                            Ok::<(), Transitions>(())
+                        })
+                        .await?;
+                    rotation
                 }
-            };
-            let rotation = store::Rotation {
-                fingerprint,
-                material: intent.material.trim().to_string(),
-                requested_at: util::filed_at(),
-                applies_at: (OffsetDateTime::now_utc() + Duration::hours(72))
-                    .format(&Rfc3339)
-                    .map_err(|e| Transitions::context("cannot write the window's end", e))?,
             };
             account.rotation = Some(rotation.clone());
-            if signed {
+            if immediate {
                 apply_rotation(cfg, store, &mut account, &rotation).await?;
                 retry_rotation_notices(cfg, store, &mut account).await?;
             } else {
-                let username = account.username.clone();
-                let pending = rotation.clone();
-                store
-                    .update_account(&username, |current| {
-                        if let Some(account) = current.as_mut() {
-                            account.rotation = Some(pending.clone());
-                        }
-                        Ok::<(), Transitions>(())
-                    })
-                    .await?;
                 let body = format!(
                     "You asked to replace the mail key for {}. If you did make this request, \
                      nothing else is needed: the new key applies at {} and mail arriving after \
@@ -3394,7 +3480,7 @@ pub async fn mail_key(
                 "applied",
                 application.clone(),
                 Some(
-                    (if signed {
+                    (if immediate {
                         "the replacement was signed by the current key and applied at once"
                     } else {
                         "the replacement waits out the 72-hour window"
