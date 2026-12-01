@@ -873,7 +873,7 @@ Renewal runs daily from cron.
 
 	doas ksh /root/bin/renew-acme.sh
 
-The script renews `mail.kyriakon.net` for Dovecot and smtpd, `kyriakon.net` and `oliver.kyriakon.net` for relayd, and `kyriakon.com` for relayd. relayd terminates TLS for every web name. The capsules are not in this lane: gmid presents the capsule pair, which is self-signed, lasts ten years and is never renewed, so a renewal cannot change what a reader's client has pinned. It restarts only the daemons whose certificate changed, and it prints `still current` for a certificate that is not near expiry. It exits non-zero when a renewal fails, and cron mails that to root.
+The script renews `mail.kyriakon.net` for Dovecot, smtpd and relayd, `kyriakon.net` and `oliver.kyriakon.net` for relayd, and `kyriakon.com` for relayd. relayd terminates TLS for every web name and presents the mail host's pair as an SNI keypair, so a mail renewal restarts it too. The capsules are not in this lane: gmid presents the capsule pair, which is self-signed, lasts ten years and is never renewed, so a renewal cannot change what a reader's client has pinned. It restarts only the daemons whose certificate changed, and it prints `still current` for a certificate that is not near expiry. It exits non-zero when a renewal fails, and cron mails that to root.
 
 When it fails:
 
@@ -895,7 +895,7 @@ When it fails:
 
 4. Check the daemons that hold the certificate, and read the expiry of what is installed.
 
-		doas rcctl check dovecot smtpd httpd
+		doas rcctl check dovecot smtpd relayd httpd
 		openssl x509 -enddate -noout -in /etc/ssl/mail.kyriakon.net.fullchain.pem
 
 Issuance is limited by Let's Encrypt's refill rate of one new certificate every 202 minutes for a registered domain, and renewals are exempt because they carry the same identifier set. A per-member certificate queue that drains oldest first and respects `Retry-After` is decided in #166 and belongs to the hosting build (#154). Today the limit binds only the three names in `openbsd/etc/acme-client.conf`.

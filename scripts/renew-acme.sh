@@ -126,6 +126,91 @@ renewable_member_blocks() {
 	done
 }
 
+# --- reporting --------------------------------------------------------------
+# expiry_of <fullchain> : the date the certificate stops working, in openssl's own
+# words, or an admission that the file is not there. Every line carries it, so a
+# run that reads "still current" also says until when.
+expiry_of() {
+	if [ ! -f "$1" ]; then
+		printf 'no certificate file at %s' "$1"
+		return 0
+	fi
+	end=$(openssl x509 -noout -enddate -in "$1" 2>/dev/null | cut -d= -f2) || end=""
+	if [ -n "$end" ]; then
+		printf 'expires %s' "$end"
+	else
+		printf 'unreadable certificate at %s' "$1"
+	fi
+}
+
+# inside_warn_window <fullchain> : true when the certificate expires within
+# expiry_warn_days. -checkend does the comparison, so no date is parsed here.
+inside_warn_window() {
+	[ -f "$1" ] || return 1
+	! openssl x509 -checkend "$(( expiry_warn_days * 86400 ))" -noout -in "$1" >/dev/null 2>&1
+}
+
+# services_for <handle> : the daemons holding that certificate, in restart order.
+# Dovecot before smtpd on the mail host because smtpd delivers to Dovecot over
+# LMTP, so bringing smtpd back first leaves it a window with no delivery target
+# and bounces anything arriving inside it. relayd terminates TLS for the web
+# names and holds the certificates it presents, including the mail host's pair as
+# an SNI keypair (openbsd/etc/relayd.conf), so a mail-only renewal has to restart
+# it too. gmid is deliberately not among them: the capsules present the
+# long-lived capsule pair rather than any certificate this lane renews, because a
+# reader's client pins what it was shown and a ninety-day rotation would break
+# every pin on the box at once. httpd is not one of them either, since the 443
+# vhosts moved to loopback behind the relay: it serves no certificate of its own.
+# Neither rc.d defines a reload action, so all three are restarted rather than
+# reloaded.
+services_for() {
+	cert_services "$1" "$member_conf_d"
+}
+
+total=0
+failed=0
+
+# renew <handle> <fullchain> <service>...
+# The counter carries the outcome, not the return status: a failure on one
+# certificate must not stop the others being attempted, and the run still exits
+# non-zero so its report is mailed as a failure.
+renew() {
+	handle="$1"
+	cert="$2"
+	shift 2
+	rc=0
+	log=$(acme-client -v "$handle" 2>&1) || rc=$?
+	case "$rc" in
+	0)
+		printf '%s: renewed, restarting %s (%s)\n' "$handle" "$*" "$(expiry_of "$cert")"
+		if ! rcctl restart "$@"; then
+			printf '%s: renewed, but restarting %s failed, so the daemon is still serving the old certificate\n' \
+				"$handle" "$*" >&2
+			failed=$(( failed + 1 ))
+		fi
+		;;
+	2)
+		printf '%s: still current, nothing restarted (%s)\n' "$handle" "$(expiry_of "$cert")"
+		;;
+	*)
+		printf '%s: acme-client exited %s (%s)\n%s\n' \
+			"$handle" "$rc" "$(expiry_of "$cert")" "$log" >&2
+		case "$log" in
+		*"bad HTTP: 429"*)
+			printf '%s: the CA rate limited this order. A refusal spends no budget, and\n  acme-client 7.9 prints no Retry-After, so the next daily run is the retry.\n  Repeat occurrences: docs/planning/research/cert-issuance-ceiling.md\n' \
+				"$handle" >&2
+			;;
+		esac
+		if inside_warn_window "$cert"; then
+			printf '%s: %s, inside the %s-day warning window, so this needs a human now\n' \
+				"$handle" "$(expiry_of "$cert")" "$expiry_warn_days" >&2
+		fi
+		failed=$(( failed + 1 ))
+		;;
+	esac
+	return 0
+}
+
 # A generated block whose certificate is not on disk belongs to acme-queue.sh's
 # first-issue lane (#928). The self-test proves the skip without touching the
 # live config or running acme-client.
@@ -156,6 +241,26 @@ EOF
 		"$(renewable_member_blocks "$tree/acme" | grep -c bob.kyriakon.net || true)" 0
 	check "a generated name is served by the relay" \
 		"$(cert_services alice.kyriakon.net "$tree/acme")" relayd
+
+	check "the mail certificate is served by dovecot, smtpd and the relay" \
+		"$(cert_services mail.kyriakon.net "$tree/acme")" "dovecot smtpd relayd"
+	# A mail-only renewal must activate all three consumers: relayd presents the
+	# mail pair as an SNI keypair, so a renewal that restarts only Dovecot and
+	# smtpd leaves HTTPS serving the old certificate. The client and rcctl are
+	# stubs, so this drives renew() without the CA or a daemon.
+	mail_cert="$tree/ssl/mail.kyriakon.net.fullchain.pem"
+	printf 'certificate\n' > "$mail_cert"
+	member_conf_d="$tree/acme"
+	rcctl_calls="$tree/rcctl-calls"
+	acme-client() { return 0; }
+	rcctl() { printf '%s\n' "$*" >> "$rcctl_calls"; }
+	# shellcheck disable=SC2046 # services_for is a deliberate word list
+	renew mail.kyriakon.net "$mail_cert" $(services_for mail.kyriakon.net) \
+		> "$tree/mail-renewal.out" 2>&1
+	check "a mail-only renewal restarts dovecot, smtpd and the relay" \
+		"$(cat "$rcctl_calls")" "restart dovecot smtpd relayd"
+	check "and names all three in its report" \
+		"$(grep -c 'renewed, restarting dovecot smtpd relayd' "$tree/mail-renewal.out" || true)" 1
 	self_test_end
 }
 
@@ -280,90 +385,6 @@ for dir in $challenge_dirs; do
 		exit 1
 	fi
 done
-
-# --- reporting --------------------------------------------------------------
-# expiry_of <fullchain> : the date the certificate stops working, in openssl's own
-# words, or an admission that the file is not there. Every line carries it, so a
-# run that reads "still current" also says until when.
-expiry_of() {
-	if [ ! -f "$1" ]; then
-		printf 'no certificate file at %s' "$1"
-		return 0
-	fi
-	end=$(openssl x509 -noout -enddate -in "$1" 2>/dev/null | cut -d= -f2) || end=""
-	if [ -n "$end" ]; then
-		printf 'expires %s' "$end"
-	else
-		printf 'unreadable certificate at %s' "$1"
-	fi
-}
-
-# inside_warn_window <fullchain> : true when the certificate expires within
-# expiry_warn_days. -checkend does the comparison, so no date is parsed here.
-inside_warn_window() {
-	[ -f "$1" ] || return 1
-	! openssl x509 -checkend "$(( expiry_warn_days * 86400 ))" -noout -in "$1" >/dev/null 2>&1
-}
-
-# services_for <handle> : the daemons holding that certificate, in restart order.
-# Dovecot before smtpd on the mail host because smtpd delivers to Dovecot over
-# LMTP, so bringing smtpd back first leaves it a window with no delivery target
-# and bounces anything arriving inside it. relayd terminates TLS for the web
-# names and holds the certificates it presents (openbsd/etc/relayd.conf), so those
-# are the daemons a renewal has to reach. gmid is deliberately not among them: the
-# capsules present the long-lived capsule pair rather than any certificate this
-# lane renews, because a reader's client pins what it was shown and a ninety-day
-# rotation would break every pin on the box at once. httpd is not one of them
-# either, since the 443 vhosts moved to loopback behind the relay: it serves no
-# certificate of its own. Neither rc.d defines a reload action, so both are
-# restarted rather than reloaded.
-services_for() {
-	cert_services "$1" "$member_conf_d"
-}
-
-total=0
-failed=0
-
-# renew <handle> <fullchain> <service>...
-# The counter carries the outcome, not the return status: a failure on one
-# certificate must not stop the others being attempted, and the run still exits
-# non-zero so its report is mailed as a failure.
-renew() {
-	handle="$1"
-	cert="$2"
-	shift 2
-	rc=0
-	log=$(acme-client -v "$handle" 2>&1) || rc=$?
-	case "$rc" in
-	0)
-		printf '%s: renewed, restarting %s (%s)\n' "$handle" "$*" "$(expiry_of "$cert")"
-		if ! rcctl restart "$@"; then
-			printf '%s: renewed, but restarting %s failed, so the daemon is still serving the old certificate\n' \
-				"$handle" "$*" >&2
-			failed=$(( failed + 1 ))
-		fi
-		;;
-	2)
-		printf '%s: still current, nothing restarted (%s)\n' "$handle" "$(expiry_of "$cert")"
-		;;
-	*)
-		printf '%s: acme-client exited %s (%s)\n%s\n' \
-			"$handle" "$rc" "$(expiry_of "$cert")" "$log" >&2
-		case "$log" in
-		*"bad HTTP: 429"*)
-			printf '%s: the CA rate limited this order. A refusal spends no budget, and\n  acme-client 7.9 prints no Retry-After, so the next daily run is the retry.\n  Repeat occurrences: docs/planning/research/cert-issuance-ceiling.md\n' \
-				"$handle" >&2
-			;;
-		esac
-		if inside_warn_window "$cert"; then
-			printf '%s: %s, inside the %s-day warning window, so this needs a human now\n' \
-				"$handle" "$(expiry_of "$cert")" "$expiry_warn_days" >&2
-		fi
-		failed=$(( failed + 1 ))
-		;;
-	esac
-	return 0
-}
 
 # Read from a here-document rather than a pipe: a piped loop runs in a subshell
 # and the failure count would be lost with it, so a run where nothing renewed

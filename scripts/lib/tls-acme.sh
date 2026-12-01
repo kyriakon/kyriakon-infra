@@ -134,13 +134,15 @@ ensure_capsule_pair() {
 
 # cert_services <handle> <member-conf-dir>: the daemons holding that certificate,
 # in restart order, one line of words, or non-zero when the handle has no list.
-# Dovecot before smtpd because smtpd delivers over LMTP; relayd terminates TLS
-# for the web names and holds the generated pairs. gmid and httpd are absent on
-# purpose: capsules pin the long-lived capsule pair, and the 443 vhosts moved
-# behind the relay.
+# Dovecot before smtpd because smtpd delivers over LMTP. relayd terminates TLS
+# for the web names and holds the generated pairs, and it also presents this
+# host's mail pair as an SNI keypair (openbsd/etc/relayd.conf), so the mail
+# certificate is not active until relayd has restarted as well. gmid and httpd
+# are absent on purpose: capsules pin the long-lived capsule pair, and the 443
+# vhosts moved behind the relay.
 cert_services() {
 	case "$1" in
-	mail.kyriakon.net) printf 'dovecot smtpd' ;;
+	mail.kyriakon.net) printf 'dovecot smtpd relayd' ;;
 	kyriakon.net | oliver.kyriakon.net | kyriakon.com) printf 'relayd' ;;
 	*.kyriakon.net) printf 'relayd' ;;
 	*)
