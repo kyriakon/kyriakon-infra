@@ -4990,23 +4990,28 @@ fn a_readded_group_gets_its_own_deletion() {
     );
 }
 
-/// Closing the site owner's account does not remove the group's token: it is
-/// indexed under that name but pays for the whole body.
+/// Deleting a non-owner mailbox does not remove the group's token: it is
+/// indexed under the site owner's name but pays for the whole body.
 #[test]
 fn closing_a_site_owner_leaves_the_groups_token_alone() {
     let fix = Fix::new("group-token-owner");
     fix.file_group(
         "parish.example",
         "parish-secretary",
-        &[("secretary", "parish-secretary")],
-        &["parish-secretary"],
+        &[
+            ("secretary", "parish-secretary"),
+            ("office", "parish-office"),
+        ],
+        &["parish-secretary", "parish-office"],
         Some(UPLOAD_KEY),
     );
     assert!(fix.drain().status.success());
     let group: Value = serde_json::from_str(&fix.read("groups/parish.example/group.json")).unwrap();
     let token = group["payment"]["token_ref"].as_str().unwrap().to_string();
 
-    let out = fix.ctl(&["delete", "parish-secretary"]);
+    // The site owner cannot be deleted without a handover; a non-owner mailbox
+    // still closes on its own, and the group's token and record stay.
+    let out = fix.ctl(&["delete", "parish-office"]);
     assert!(out.status.success(), "{}", body(&out));
     assert!(
         fix.dir.join(format!("store/tokens/{token}.json")).exists(),
@@ -5016,6 +5021,95 @@ fn closing_a_site_owner_leaves_the_groups_token_alone() {
         fix.dir.join("store/groups/parish.example").exists(),
         "the group went with one of its mailboxes"
     );
+}
+
+/// A group's site owner cannot close through the account page or be deleted
+/// from the console: both would remove the tree the body's site is rooted at.
+/// A non-owner mailbox still closes on its own and leaves the group intact.
+#[test]
+fn a_group_site_owner_cannot_close_or_be_deleted() {
+    let fix = Fix::new("group-owner-close-delete");
+    fix.file_group(
+        "parish.example",
+        "parish-secretary",
+        &[
+            ("secretary", "parish-secretary"),
+            ("office", "parish-office"),
+        ],
+        &["parish-secretary", "parish-office"],
+        Some(UPLOAD_KEY),
+    );
+    assert!(fix.drain().status.success());
+
+    fix.file_close("parish-secretary");
+    let out = fix.drain();
+    assert!(out.status.success(), "{}", body(&out));
+    assert!(
+        fix.journal()
+            .contains("parish-secretary owns parish.example"),
+        "{}",
+        fix.journal()
+    );
+    assert_eq!(fix.account("parish-secretary")["state"], json!("active"));
+    assert!(fix.intents().is_empty(), "{:?}", fix.intents());
+    let group: Value = serde_json::from_str(&fix.read("groups/parish.example/group.json")).unwrap();
+    assert_eq!(group["site_owner"], "parish-secretary");
+    assert_eq!(
+        group["accounts"],
+        json!(["parish-secretary", "parish-office"])
+    );
+
+    let out = fix.ctl(&["delete", "parish-secretary"]);
+    assert!(!out.status.success(), "{}", body(&out));
+    assert!(
+        body(&out).contains("parish-secretary owns parish.example"),
+        "{}",
+        body(&out)
+    );
+    assert!(
+        fix.dir
+            .join("store/accounts/parish-secretary/account.json")
+            .exists(),
+        "the console deleted the site owner"
+    );
+
+    // A closure already in progress when the deletion sweep runs is refused
+    // too, so the sweep leaves the record in place rather than removing the
+    // body's tree.
+    fix.amend_account("parish-secretary", |account| {
+        account["state"] = json!("closing");
+        account["closing_until"] = json!(kyriakon_control_core::util::date_after_days(-1));
+        account["closing_prior_state"] = json!("active");
+    });
+    assert!(fix.drain().status.success());
+    assert!(
+        fix.dir
+            .join("store/accounts/parish-secretary/account.json")
+            .exists(),
+        "the purge deleted the site owner"
+    );
+    assert!(
+        fix.journal()
+            .contains("parish-secretary owns parish.example"),
+        "{}",
+        fix.journal()
+    );
+
+    // The owner is restored to active for the non-owner case below.
+    fix.amend_account("parish-secretary", |account| {
+        account["state"] = json!("active");
+        account["closing_until"] = Value::Null;
+        account["closing_prior_state"] = Value::Null;
+    });
+
+    // A non-owner mailbox closes through the same page action and leaves the
+    // group's owner and record alone.
+    fix.file_close("parish-office");
+    assert!(fix.drain().status.success());
+    assert_eq!(fix.account("parish-office")["state"], json!("closing"));
+    let group: Value = serde_json::from_str(&fix.read("groups/parish.example/group.json")).unwrap();
+    assert_eq!(group["site_owner"], "parish-secretary");
+    assert_eq!(group["accounts"], json!(["parish-secretary"]), "{group}");
 }
 
 /// A group's card decision email carries the group's own Payment Link, keyed to

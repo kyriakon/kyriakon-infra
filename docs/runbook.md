@@ -563,7 +563,7 @@ A permanent failure recorded for every address the lifecycle notices went to mea
 
 5. Check the account's grace date in `account.json`. The date is the one the command printed, so the account is not deleted before the member has had the notice.
 
-The automated deletion path carries this safeguard. An operator who must delete anyway runs `kyriakon-admin delete <username>`, which runs the deletion transition directly rather than through the sweep.
+The automated deletion path carries this safeguard. An operator who must delete anyway runs `kyriakon-admin delete <username>`, which runs the deletion transition directly rather than through the sweep. The command refuses while the account owns a group site, because the site is rooted in that account's tree. Hand the site to another mailbox first, with `kyriakon-admin address --domain <domain> --action remove --mailbox <username> --site-owner <replacement> --confirm-remove`, then delete the account.
 
 ## Suspend an account
 
@@ -729,6 +729,8 @@ A member asks for closure from the account page, or a refund opens it. Closing i
 Deletion is a sequence, and the order stops access before anything is destroyed, so the window between the decision and the deletion is closed. The sequence is from the research in #168.
 
 The automated path is `doas kyriakon-admin delete <username>`. It runs the sequence below as the lifecycle's one deletion transition, and the page's closing sweep calls the same transition when the seven days end. The numbered steps remain the operator's fallback when the service is not running.
+
+An account that owns a group site cannot be deleted until the site has a replacement. The console delete and the closing sweep both refuse while the account is still the site owner, because the site is rooted in that account's tree. Hand the site over first with `doas kyriakon-admin address --domain <domain> --action remove --mailbox <username> --site-owner <replacement> --confirm-remove`, then delete the account.
 
 A card payer's subscription is stopped first, before the token and the record that name it are removed. The drain calls `scripts/stripe-api.sh cancel <subscription-id> <key-file>` with the id in `accounts/<username>/account.json`, or in `groups/<domain>/group.json` for a body, which sets `cancel_at_period_end` so the member keeps the year they paid for and nothing is charged again. A failed call fails the pass and leaves the intent for the retry. In the fallback below, cancel the subscription the same way before step 1. Accounts closed or deleted before this behaviour existed still have a live subscription, so check each one in the Stripe dashboard and cancel it there.
 

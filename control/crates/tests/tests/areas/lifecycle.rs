@@ -5509,12 +5509,14 @@ fn cancelling_a_group_mailboxs_closure_returns_it_to_the_group() {
     );
     assert!(fix.drain().status.success());
 
-    fix.file_close("parish-secretary");
+    // The site owner cannot close through the account path, so the non-owner
+    // mailbox is the one whose closure exercises the group-list round trip.
+    fix.file_close("parish-office");
     assert!(fix.drain().status.success());
     let group: Value = serde_json::from_str(&fix.read("groups/parish.example/group.json")).unwrap();
-    assert_eq!(group["accounts"], json!(["parish-office"]), "{group}");
+    assert_eq!(group["accounts"], json!(["parish-secretary"]), "{group}");
 
-    fix.file_page_action("cancel-close", "parish-secretary", json!({}));
+    fix.file_page_action("cancel-close", "parish-office", json!({}));
     assert!(fix.drain().status.success());
     let group: Value = serde_json::from_str(&fix.read("groups/parish.example/group.json")).unwrap();
     let mut accounts: Vec<String> = serde_json::from_value(group["accounts"].clone()).unwrap();
@@ -5524,7 +5526,7 @@ fn cancelling_a_group_mailboxs_closure_returns_it_to_the_group() {
         vec!["parish-office", "parish-secretary"],
         "the cancelled mailbox did not return to the group: {group}"
     );
-    assert_eq!(fix.account("parish-secretary")["state"], json!("active"));
+    assert_eq!(fix.account("parish-office")["state"], json!("active"));
 }
 
 /// A suspension inside a group completes the ladder: the final notice at

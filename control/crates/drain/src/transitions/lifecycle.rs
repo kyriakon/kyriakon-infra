@@ -1089,7 +1089,7 @@ pub async fn grace_sweep(
             {
                 continue;
             }
-            if let Err(e) = delete_account(cfg, store, journal, &username).await {
+            if let Err(e) = delete_account(cfg, store, journal, &username, false).await {
                 report_failure(cfg, store, journal, &id, "delete", &e).await;
             }
             continue;
@@ -2158,6 +2158,7 @@ pub async fn delete_account(
     store: &Store,
     journal: &Journal,
     username: &str,
+    refuse_site_owner: bool,
 ) -> Result<(), Transitions> {
     if let Some(source) = validate::username_shape(username) {
         return Err(Transitions::Lifecycle(Error::InvalidUsername {
@@ -2185,6 +2186,17 @@ pub async fn delete_account(
         Box::pin(finish_erasure(cfg, store, journal, id.as_deref(), username)).await?;
         return Ok(());
     };
+    // The same guard the page's close uses: the console `delete` and the purge
+    // both reach this one transition, and neither may remove the tree a body's
+    // site is rooted at while the group still names this mailbox as owner.
+    if refuse_site_owner {
+        if let Some(domain) = owning_group(store, &account).await? {
+            return Err(Transitions::Lifecycle(Error::SiteOwnerNeedsReplacement {
+                domain,
+                username: username.to_string(),
+            }));
+        }
+    }
     let id = format!("delete-{}-{}", username, account.created_at);
     if journal.has(&id, "applied") {
         return Ok(());
@@ -2416,6 +2428,19 @@ async fn finish_erasure(
     Ok(())
 }
 
+/// The group whose site this account owns, if any. A person's account, a group
+/// mailbox that does not own the site, and an account whose group record has
+/// gone all return `None`.
+async fn owning_group(store: &Store, account: &Account) -> Result<Option<String>, Transitions> {
+    let Some(domain) = account.group.as_deref() else {
+        return Ok(None);
+    };
+    let Some(group) = store.group(domain).await? else {
+        return Ok(None);
+    };
+    Ok((group.site_owner == account.username).then(|| domain.to_string()))
+}
+
 /// Apply one `close` intent: put the account into `closing` with its seven-day
 /// window. The deletion itself is the sweep's, so the account works normally
 /// until the window ends and a replayed intent changes nothing. The session that
@@ -2436,6 +2461,21 @@ pub async fn close_account(
         // closed request, not new work.
         return Ok(account_gone(&intent.username));
     };
+    // A body's site owner cannot leave through the account path: the tree, the
+    // vhost, the capsule map and the group's notice address all name their
+    // home. Refuse before the request line, the Stripe call or the state write,
+    // so a retry changes nothing and the account keeps working. `group remove`
+    // is the whole-body route; the address remove with a replacement is the
+    // handover route the message names.
+    if let Some(domain) = owning_group(store, &account).await? {
+        return Ok(Settlement::refused(
+            Error::SiteOwnerNeedsReplacement {
+                domain,
+                username: intent.username.clone(),
+            }
+            .to_string(),
+        ));
+    }
     // Every data-subject request gets one line, whether it arrived from the page
     // or the console. The id is the intent's, so a retry after the state write
     // sees the line already there rather than appending a second one.
@@ -4785,7 +4825,7 @@ pub(super) async fn erase_half_made(
         // Before the deletion, so the drift check never sees a key that is
         // published and no longer served.
         remove_published_key(cfg, username).await?;
-        delete_account(cfg, store, journal, username).await?;
+        delete_account(cfg, store, journal, username, false).await?;
         return Ok(true);
     }
     let on_box = account_on_box(cfg, username)?;
@@ -5632,7 +5672,7 @@ pub async fn purge_closing(
         if !due(journal, &id, OffsetDateTime::now_utc()) {
             continue;
         }
-        if let Err(e) = delete_account(cfg, store, journal, &username).await {
+        if let Err(e) = delete_account(cfg, store, journal, &username, true).await {
             report_failure(cfg, store, journal, &id, "delete", &e).await;
         }
     }

@@ -45,6 +45,8 @@ pub enum Error {
     },
     /// The group belongs to another site owner.
     NotOwnGroup { domain: String, username: String },
+    /// The account owns a group's site, so it cannot leave without a handover.
+    SiteOwnerNeedsReplacement { domain: String, username: String },
     /// The group asked for no charge, so it has no grace clock.
     NoCharge { domain: String },
     /// The group's payment window is not closed, so it has no grace clock.
@@ -172,6 +174,12 @@ impl fmt::Display for Error {
             Error::NotOwnGroup { domain, username } => write!(
                 f,
                 "{domain} is not {username}'s group, so this account cannot clear its stop"
+            ),
+            Error::SiteOwnerNeedsReplacement { domain, username } => write!(
+                f,
+                "{username} owns {domain}; hand the site to another mailbox with \
+                 `kyriakon-admin address --domain {domain} --action remove --mailbox \
+                 {username} --site-owner <replacement> --confirm-remove` first"
             ),
             Error::NoCharge { domain } => {
                 write!(
