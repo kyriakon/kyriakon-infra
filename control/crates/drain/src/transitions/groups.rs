@@ -1140,6 +1140,16 @@ pub async fn group_address(
             run_script(cfg, "reload-smtpd.sh", &[]).await?;
         }
         "add-mailbox" => {
+            // The account record, not the group list, is what proves this
+            // mailbox's creation finished: the list is written before the
+            // account, so an interrupted pass must still be allowed to finish.
+            // An existing mailbox keeps the key it has; adding an address is
+            // not approval for a rotation. A retry carrying that same key still
+            // writes it, which finishes a publish an earlier pass left behind.
+            let existing = store.account(&intent.mailbox).await?;
+            let existing_account = existing
+                .as_ref()
+                .filter(|a| a.group.as_deref() == Some(intent.domain.as_str()));
             // The record first, as a group's own provisioning does: it is what
             // tells a retry that an account on the box is this group's.
             if !in_group(&intent.mailbox) {
@@ -1156,9 +1166,13 @@ pub async fn group_address(
                     .await?;
             }
             let key = address_key(&intent).await?;
+            let keep_key = existing_account
+                .is_some_and(|a| a.mail_key.as_deref() != Some(key.fingerprint.as_str()));
             ensure_table_line(&cfg.virtuals, &entry, Some(&intent.mailbox))?;
             ensure_sender(&cfg.mail_from, &intent.mailbox, &entry)?;
-            publish_mail_keys(cfg, &intent.mailbox, std::slice::from_ref(&key)).await?;
+            if !keep_key {
+                publish_mail_keys(cfg, &intent.mailbox, std::slice::from_ref(&key)).await?;
+            }
             if !account_on_box(cfg, &intent.mailbox)? {
                 run_script_tolerating(cfg, "add-user.sh", &[&intent.mailbox], "already exists")
                     .await?;
@@ -1169,10 +1183,13 @@ pub async fn group_address(
                 &intent.mailbox,
                 &intent.domain,
                 &group.payment,
-                Some(&key),
+                (!keep_key).then_some(&key),
             )
             .await?;
-            publish_mail_keys_publicly(cfg, &intent.mailbox, std::slice::from_ref(&key)).await?;
+            if !keep_key {
+                publish_mail_keys_publicly(cfg, &intent.mailbox, std::slice::from_ref(&key))
+                    .await?;
+            }
         }
         "upgrade" => {
             if !in_group(&intent.mailbox) {
