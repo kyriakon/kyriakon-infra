@@ -158,7 +158,12 @@ self_test() {
 	printf 'self-test\n' > "$RESTIC_PASSWORD_FILE"
 	chmod 600 "$RESTIC_PASSWORD_FILE"
 	restic init >/dev/null
-	legacy_host=$(hostname)
+	# A fixed sentinel, not the box's hostname: on a box named kyriakon the
+	# fixture would alias BACKUP_HOST and its snapshots would count as current.
+	# Shadow hostname so the scope selects this legacy host exactly as it selects
+	# the box's real hostname in production.
+	legacy_host=legacy.invalid
+	hostname() { printf '%s\n' "$legacy_host"; }
 	src="$tree/src"
 	mkdir -p "$src/home/alice" "$src/etc/ssl/private" "$src/srv/other"
 	# Six months of five snapshot days each is exactly the default keep-daily
@@ -215,7 +220,7 @@ case "${1:-}" in
 --retention-inventory) mode=inventory ;;
 '') ;;
 *)
-	printf 'usage: %s [--retention-inventory]\n' "$0" >&2
+	printf 'usage: %s [--self-test|--retention-inventory]\n' "$0" >&2
 	exit 2
 	;;
 esac
