@@ -102,6 +102,7 @@ BACKUP_PATHS='/home
 /etc/httpd.d
 /etc/gmid.d
 /etc/acme-client.d
+/etc/onboard/static-hosts
 /etc/ssh/authorized_keys'
 export BACKUP_PATHS
 

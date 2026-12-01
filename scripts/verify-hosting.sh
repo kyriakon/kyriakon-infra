@@ -205,6 +205,12 @@ server "$HOST" {
 	key "$1/tls.key"
 	fastcgi socket "/run/static-gemini.sock"
 }
+server "parish.example" {
+	listen on 127.0.0.1 port $2
+	cert "$1/tls.crt"
+	key "$1/tls.key"
+	fastcgi socket "/run/static-gemini.sock"
+}
 EOF
 }
 
@@ -250,13 +256,14 @@ wait_http() {
 	return 1
 }
 
-# gemini_get <port> <path>: the whole response, CRs stripped. curl has no
+# gemini_get <port> <path> [host]: the whole response, CRs stripped. curl has no
 # gemini support, so the request line goes through openssl s_client. The name in
-# the request and the SNI is the member's, because that is what gmid routes and
-# the responder keys the tree on.
+# the request and the SNI is the member's by default, because that is what gmid
+# routes and the responder keys the tree on; a group site passes its own domain.
 gemini_get() {
-	printf 'gemini://%s:%s%s\r\n' "$HOST" "$1" "$2" |
-		"$openssl" s_client -connect "127.0.0.1:$1" -servername "$HOST" -quiet \
+	typeset host="${3:-$HOST}"
+	printf 'gemini://%s:%s%s\r\n' "$host" "$1" "$2" |
+		"$openssl" s_client -connect "127.0.0.1:$1" -servername "$host" -quiet \
 			2>/dev/null | tr -d '\r'
 }
 
@@ -307,10 +314,10 @@ expect_http_redirect() {
 	printf 'ok: http %s: GET %s -> 301 %s\n' "$what" "$path" "$location"
 }
 
-# expect_gemini <port> <path> <status> <pattern> <what>
+# expect_gemini <port> <path> <status> <pattern> <what> [host]
 expect_gemini() {
-	typeset port="$1" path="$2" want="$3" pattern="$4" what="$5" response status line
-	response=$(gemini_get "$port" "$path")
+	typeset port="$1" path="$2" want="$3" pattern="$4" what="$5" host="${6:-$HOST}" response status line
+	response=$(gemini_get "$port" "$path" "$host")
 	line=$(printf '%s\n' "$response" | sed -n 1p)
 	status=$(printf '%s\n' "$line" | cut -d' ' -f1)
 	if [ "$status" != "$want" ]; then
@@ -344,11 +351,11 @@ expect_http_denied() {
 	printf 'ok: http %s: GET %s refused as %s\n' "$what" "$path" "$status"
 }
 
-# expect_gemini_denied <port> <path> <secret> <what>: the capsule answers 51
-# (not found) and carries none of the bytes outside the member's tree.
+# expect_gemini_denied <port> <path> <secret> <what> [host]: the capsule answers
+# 51 (not found) and carries none of the bytes outside the member's tree.
 expect_gemini_denied() {
-	typeset port="$1" path="$2" secret="$3" what="$4" response status line
-	response=$(gemini_get "$port" "$path")
+	typeset port="$1" path="$2" secret="$3" what="$4" host="${5:-$HOST}" response status line
+	response=$(gemini_get "$port" "$path" "$host")
 	line=$(printf '%s\n' "$response" | sed -n 1p)
 	status=$(printf '%s\n' "$line" | cut -d' ' -f1)
 	if [ "$status" != "51" ]; then
@@ -463,6 +470,11 @@ full_run() {
 	expect_gemini_denied "$gemini_port" '/leak' "$BOB_SECRET" 'relative link'
 	expect_gemini_denied "$gemini_port" '/gitleak' 'repositoryformatversion' 'absolute .git link'
 	expect_gemini_denied "$gemini_port" '/.git/config' 'repositoryformatversion' 'direct .git'
+	# The group site on the capsule too: its own domain names the vhost, and the
+	# map is the only thing that names alice's tree.
+	expect_gemini "$gemini_port" '/index.gmi' 20 'alice capsule' \
+		'group site under its own domain' 'parish.example'
+	expect_gemini_denied "$gemini_port" '/leak' "$BOB_SECRET" 'group site link' 'parish.example'
 
 	printf '\nverify-hosting: httpd, gmid and the responder served the fixture as the contract says\n'
 }
@@ -545,8 +557,10 @@ self_test() {
 		"$(printf '%s\n' "$conf" | grep -cF "chroot \"$tree\"")" 1
 	check "gmid.conf serves the member's name" \
 		"$(printf '%s\n' "$conf" | grep -cF "server \"$HOST\"")" 1
+	check "and the group site's domain" \
+		"$(printf '%s\n' "$conf" | grep -cF 'server "parish.example"')" 1
 	check "gmid.conf hands every path to the responder" \
-		"$(printf '%s\n' "$conf" | grep -cF 'fastcgi socket "/run/static-gemini.sock"')" 1
+		"$(printf '%s\n' "$conf" | grep -cF 'fastcgi socket "/run/static-gemini.sock"')" 2
 	check "gmid.conf names no root" \
 		"$(printf '%s\n' "$conf" | grep -c '^[[:space:]]*root ')" 0
 	check "and no .git block" \
