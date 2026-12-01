@@ -161,11 +161,13 @@ check_capsule_pairs() {
 # /etc/onboard/static-hosts. The directory and every row must restore root-owned
 # and not group- or other-writable, so no member can add or rewrite the
 # name-to-tree map the responder trusts. A row is one valid hostname naming a
-# member tree that also restored under /home/www: a map whose tree is missing
-# answers 404 for a site the snapshot claimed to carry. The rows are copied as
-# they stood at backup time, so a domain removed before the snapshot has no row
-# here; this check never reconstructs one. The owner is a parameter because the
-# self-test runs as whoever invokes it, and only the live drill can prove root.
+# member tree whose www directory also restored under /home/www: a map whose
+# tree or www is missing answers 404 for a site the snapshot claimed to carry,
+# while a missing gemini directory is an empty capsule, not lost data. The rows
+# are copied as they stood at backup time, so a domain removed before the
+# snapshot has no row here; this check never reconstructs one. The owner is a
+# parameter because the self-test runs as whoever invokes it, and only the live
+# drill can prove root.
 check_static_hosts() {
 	typeset target="$1" owner="${2:-root}" dir row body mode
 	dir="$target/etc/onboard/static-hosts"
@@ -190,8 +192,8 @@ check_static_hosts() {
 		body=$(cat "$row")
 		{ valid_domain "$body" && case "$body" in *.kyriakon.net) true ;; *) false ;; esac; } ||
 			die "restored host map does not name a member tree: ${row#"$target"}"
-		if [ ! -d "$target/home/www/$body/www" ] || [ ! -d "$target/home/www/$body/gemini" ]; then
-			die "restored host map names a tree that did not restore: ${row#"$target"} -> $body"
+		if [ ! -d "$target/home/www/$body/www" ]; then
+			die "restored host map names a tree whose www did not restore: ${row#"$target"} -> $body"
 		fi
 	done
 }
@@ -362,6 +364,12 @@ self_test() {
 	code=0
 	( check_static_hosts "$tree" "$me" ) >/dev/null 2>&1 || code=$?
 	check "active host maps pass with their trees restored" "$code" 0
+	# The group-site contract requires www; gemini is optional, so a captain who
+	# removed the capsule still has a faithful backup and the drill must pass.
+	rm -rf "$tree/home/www/alice.kyriakon.net/gemini"
+	code=0
+	( check_static_hosts "$tree" "$me" ) >/dev/null 2>&1 || code=$?
+	check "a tree with no gemini capsule passes" "$code" 0
 	: > "$mapdir/removed.example"
 	rm "$mapdir/removed.example"
 	code=0
