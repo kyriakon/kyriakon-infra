@@ -365,6 +365,44 @@ ensure_virtual_address() {
 # that is interrupted, or that cannot be made at all, leaves the file with what it
 # had, never with half of a new one. The routing rules the installed config must
 # carry are checked here too, because smtpd -n cannot be run off an OpenBSD box.
+# lmtp_listener_ok <dovecot.conf>: the tracked listener must stay named and
+# empty. Dovecot's default unix_listener mode is the one the mda can use as the
+# recipient; a mode, user or group override tightens it back to root-only, and
+# an absolute path creates a second listener for the same socket, which Dovecot
+# refuses to start. The comment says why; this is the check.
+lmtp_listener_ok() {
+	typeset file=$1
+	awk '
+	/^[[:space:]]*service[[:space:]]+lmtp[[:space:]]*[{]/ {
+		in_service = 1
+		seen_service = 1
+		depth = 1
+		next
+	}
+	in_service {
+		if ($0 ~ /^[[:space:]]*unix_listener[[:space:]]+\//) bad = 1
+		if ($0 ~ /^[[:space:]]*unix_listener[[:space:]]+lmtp[[:space:]]*[{]/) named++
+		if ($0 ~ /^[[:space:]]*(mode|user|group)[[:space:]]*=/) bad = 1
+		# An override may share the line that opens the brace, where the
+		# anchored check above cannot see it. Fail closed on the remainder.
+		if (match($0, /[{]/)) {
+			rest = substr($0, RSTART + 1)
+			if (rest ~ /(^|[[:space:]])(mode|user|group)[[:space:]]*=/) bad = 1
+		}
+		depth += gsub(/[{]/, "{") - gsub(/[}]/, "}")
+		if (depth <= 0) {
+			in_service = 0
+			if (named != 1) bad = 1
+		}
+		next
+	}
+	END {
+		if (!seen_service || named != 1) bad = 1
+		exit bad
+	}
+	' "$file" >/dev/null
+}
+
 self_test() {
 	typeset tree code before after i got
 	self_test_begin
@@ -1060,6 +1098,45 @@ EOF
 	check "and lands as a colon line" \
 		"$(grep -c '^bob@kyriakon.net: bob$' "$virtuals")" 1
 
+	# The LMTP listener is left at Dovecot's default because the mda connects as
+	# the recipient. The tracked file and every override shape are checked here;
+	# this is the incident the comment records, pinned without a live Dovecot.
+	dovecot_conf="$repo_dir/openbsd/dovecot/dovecot.conf"
+	rc=0
+	lmtp_listener_ok "$dovecot_conf" || rc=$?
+	check "the tracked LMTP listener adds no override" "$rc" 0
+	printf 'service lmtp {\n  unix_listener lmtp {\n  }\n}\n' >"$tree/lmtp.good"
+	rc=0
+	lmtp_listener_ok "$tree/lmtp.good" || rc=$?
+	check "an empty named listener is accepted" "$rc" 0
+	printf 'service lmtp {\n  unix_listener lmtp {\n    mode = 0600\n  }\n}\n' >"$tree/lmtp.mode"
+	rc=0
+	lmtp_listener_ok "$tree/lmtp.mode" || rc=$?
+	check "a mode override is refused" "$rc" 1
+	printf 'service lmtp {\n  unix_listener lmtp {\n    user = root\n  }\n}\n' >"$tree/lmtp.user"
+	rc=0
+	lmtp_listener_ok "$tree/lmtp.user" || rc=$?
+	check "a user override is refused" "$rc" 1
+	printf 'service lmtp {\n  unix_listener lmtp {\n    group = wheel\n  }\n}\n' >"$tree/lmtp.group"
+	rc=0
+	lmtp_listener_ok "$tree/lmtp.group" || rc=$?
+	check "a group override is refused" "$rc" 1
+	printf 'service lmtp {\n  unix_listener lmtp { mode = 0600 }\n}\n' >"$tree/lmtp.same-mode"
+	rc=0
+	lmtp_listener_ok "$tree/lmtp.same-mode" || rc=$?
+	check "a same-line mode override is refused" "$rc" 1
+	printf 'service lmtp {\n  unix_listener lmtp { user = root }\n}\n' >"$tree/lmtp.same-user"
+	rc=0
+	lmtp_listener_ok "$tree/lmtp.same-user" || rc=$?
+	check "a same-line user override is refused" "$rc" 1
+	printf 'service lmtp {\n  unix_listener lmtp { group = wheel }\n}\n' >"$tree/lmtp.same-group"
+	rc=0
+	lmtp_listener_ok "$tree/lmtp.same-group" || rc=$?
+	check "a same-line group override is refused" "$rc" 1
+	printf 'service lmtp {\n  unix_listener lmtp {\n  }\n  unix_listener /var/dovecot/lmtp {\n  }\n}\n' >"$tree/lmtp.absolute"
+	rc=0
+	lmtp_listener_ok "$tree/lmtp.absolute" || rc=$?
+	check "an absolute-path listener is refused" "$rc" 1
 	self_test_end
 }
 
