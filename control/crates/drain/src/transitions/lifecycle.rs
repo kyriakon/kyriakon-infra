@@ -3109,6 +3109,20 @@ async fn send_rotation_notice(
              mail keeps arriving to it."
                 .to_string(),
         ),
+        RotationEvent::Refused => (
+            "rotation.refused",
+            format!(
+                "Your mail key replacement was not applied ({})",
+                notice.fingerprint
+            ),
+            format!(
+                "The replacement of the mail key for {} was not applied because the key did \
+                 not pass the check when its window ended. The key in use is unchanged, and \
+                 mail keeps arriving to it. If you still want a new key, request one from your \
+                 account page.",
+                account.username
+            ),
+        ),
     };
     rotation_notices(cfg, store, account, kind, &notice.request, &subject, &body).await
 }
@@ -3202,6 +3216,14 @@ fn interrupted_rotation(
     };
     old_key_matches.then_some(rotation.clone())
 }
+/// What inspecting a pending key at the window's end decided.
+enum RotationOutcome {
+    /// The key passed the check and was installed.
+    Applied,
+    /// The key was inspected and definitively refused. Nothing was written: the
+    /// working key, the keyring bytes and the account fingerprint are untouched.
+    Refused(String),
+}
 
 /// Apply a pending rotation: the new key into the keyring delivery reads, the
 /// fingerprint onto the account, the window cleared and the notice it owes left
@@ -3210,17 +3232,24 @@ fn interrupted_rotation(
 /// already on the default branch, because that is this rotation, so the operator
 /// publishes it (the runbook's "Replace a member's key") and is alerted here to
 /// do so. scripts/deploy-mail.sh keeps the rotated keyring file until they do.
+///
+/// The check runs again at the window's end. Its verdict is acted on, not just
+/// its fingerprint: a key that was only advisory when the request arrived can be
+/// definitively refused now (#1144). A definite refusal returns before any write.
 async fn apply_rotation(
     cfg: &DrainConfig,
     store: &Store,
     account: &mut Account,
     rotation: &store::Rotation,
-) -> Result<(), Transitions> {
+) -> Result<RotationOutcome, Transitions> {
     let checked = kyriakon_control_core::mail::pgp::public_key_async(&rotation.material)
         .await
         .map_err(|e| Transitions::context("the pending mail key", e))?;
     let key =
         kyriakon_control_core::mail::keycheck::mail_key_from_checked(String::new(), "", &checked);
+    if let Some(why) = checked.refusal() {
+        return Ok(RotationOutcome::Refused(why.to_string()));
+    }
     if key.fingerprint != rotation.fingerprint {
         return Err(Transitions::Lifecycle(Error::FingerprintMismatch {
             pending: rotation.fingerprint.clone(),
@@ -3299,7 +3328,7 @@ async fn apply_rotation(
         ),
     )
     .await;
-    Ok(())
+    Ok(RotationOutcome::Applied)
 }
 
 /// Start a mail-key replacement, or cancel one already waiting. A replacement
@@ -3473,7 +3502,24 @@ pub async fn mail_key(
             };
             account.rotation = Some(rotation.clone());
             if immediate {
-                apply_rotation(cfg, store, &mut account, &rotation).await?;
+                if let RotationOutcome::Refused(why) =
+                    apply_rotation(cfg, store, &mut account, &rotation).await?
+                {
+                    // The request persisted this rotation before applying it. A
+                    // definitive refusal changes no key, so clear the pending
+                    // record rather than retry it for the window.
+                    let username = account.username.clone();
+                    store
+                        .update_account(&username, |current| {
+                            if let Some(account) = current.as_mut() {
+                                account.rotation = None;
+                            }
+                            Ok::<(), Transitions>(())
+                        })
+                        .await?;
+                    account.rotation = None;
+                    return Ok(Settlement::refused(format!("the mail key: {why}")));
+                }
                 retry_rotation_notices(cfg, store, &mut account).await?;
             } else {
                 let body = format!(
@@ -3562,18 +3608,59 @@ pub async fn mail_key_rotations(
                 )
                 .await?;
             }
-            apply_rotation(cfg, store, &mut account, &rotation).await?;
-            write_journal(
-                store,
-                journal,
-                &cfg.release,
-                &id,
-                "rotation",
-                &application,
-                "applied",
-                Some("the new mail key is in the keyring"),
-            )
-            .await?;
+            match apply_rotation(cfg, store, &mut account, &rotation).await? {
+                RotationOutcome::Applied => {
+                    write_journal(
+                        store,
+                        journal,
+                        &cfg.release,
+                        &id,
+                        "rotation",
+                        &application,
+                        "applied",
+                        Some("the new mail key is in the keyring"),
+                    )
+                    .await?;
+                }
+                RotationOutcome::Refused(why) => {
+                    // A refusal is terminal: record it, then clear the
+                    // pending replacement in the same account write that
+                    // leaves the notice owed, so a failed enqueue retries
+                    // from the next pass. The working key and its keyring
+                    // bytes stay as they were, because this returned before
+                    // any key write.
+                    write_journal(
+                        store,
+                        journal,
+                        &cfg.release,
+                        &id,
+                        "rotation",
+                        &application,
+                        "refused",
+                        Some(&format!(
+                            "the pending mail key was refused when its window ended: {why}"
+                        )),
+                    )
+                    .await?;
+                    let notice = RotationNotice {
+                        fingerprint: rotation.fingerprint.clone(),
+                        request: rotation.requested_at.clone(),
+                        event: RotationEvent::Refused,
+                    };
+                    let username = account.username.clone();
+                    store
+                        .update_account(&username, |current| {
+                            if let Some(account) = current.as_mut() {
+                                account.rotation = None;
+                                account.rotation_notices.push(notice.clone());
+                            }
+                            Ok::<(), Transitions>(())
+                        })
+                        .await?;
+                    account.rotation = None;
+                    account.rotation_notices.push(notice);
+                }
+            }
             Ok(())
         }
         .await;

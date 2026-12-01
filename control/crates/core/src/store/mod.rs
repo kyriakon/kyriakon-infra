@@ -2367,12 +2367,14 @@ pub struct RotationNotice {
 
 /// Which notice a key change owes. The applied notice is sent after the new
 /// key is in the keyring; the cancelled one after the window closed with the
-/// key in use unchanged.
+/// key in use unchanged; the refused one after the pending key failed the
+/// check at its window's end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RotationEvent {
     Applied,
     Cancelled,
+    Refused,
 }
 
 /// One pinned client certificate, as a request described it.
