@@ -76,7 +76,7 @@ copy_tree() {
 			printf '%s is a symlink; refusing to copy through it\n' "$src/$sub" >&2
 			exit 1
 		fi
-		if [ -n "$(find "$src/$sub" -type l -print -quit)" ]; then
+		if [ -n "$(find "$src/$sub" -type l -print)" ]; then
 			printf '%s contains a symlink; refusing to copy through it\n' "$src/$sub" >&2
 			exit 1
 		fi
