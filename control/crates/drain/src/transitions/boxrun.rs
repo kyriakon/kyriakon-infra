@@ -11,7 +11,9 @@ use kyriakon_control_core::flow::validate;
 use kyriakon_control_core::flow::Reason;
 use kyriakon_control_core::store::{self, KeyRecord, Record, Store};
 use std::fmt;
-use std::os::unix::fs::PermissionsExt;
+use std::fs::{File, OpenOptions};
+use std::io::Write;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::PathBuf;
 use std::process::Stdio;
 use tokio::io::AsyncWriteExt;
@@ -340,11 +342,67 @@ pub(super) async fn publish_mail_keys(
             .map(|have| have == bytes)
             .unwrap_or(false);
         if !same {
-            std::fs::write(&path, &bytes).map_err(|source| Error::Io {
-                context: "write",
-                path: path.clone(),
-                source,
-            })?;
+            // A sibling candidate and a rename, never a write over the live
+            // file: the encrypting daemon reads the entry on every save and
+            // takes no lock, so it must see the complete old key or the
+            // complete new one, and a failed staging write must leave the old
+            // one live.
+            let dir = path.parent().unwrap_or_else(|| std::path::Path::new("."));
+            let candidate = dir.join(format!(
+                ".{}.drain.{}.{}",
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("key"),
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or_default()
+            ));
+            let result: Result<(), Error> = (|| {
+                let mut file = OpenOptions::new()
+                    .create_new(true)
+                    .write(true)
+                    .mode(0o644)
+                    .open(&candidate)
+                    .map_err(|source| Error::Io {
+                        context: "create the candidate for",
+                        path: candidate.clone(),
+                        source,
+                    })?;
+                file.write_all(&bytes).map_err(|source| Error::Io {
+                    context: "write the candidate for",
+                    path: candidate.clone(),
+                    source,
+                })?;
+                // `.mode` at creation is masked by the process umask; the
+                // encrypting daemon reads the entry as it finds it.
+                std::fs::set_permissions(&candidate, std::fs::Permissions::from_mode(0o644))
+                    .map_err(|source| Error::Io {
+                        context: "set the mode on the candidate for",
+                        path: candidate.clone(),
+                        source,
+                    })?;
+                file.sync_all().map_err(|source| Error::Io {
+                    context: "sync the candidate for",
+                    path: candidate.clone(),
+                    source,
+                })?;
+                std::fs::rename(&candidate, &path).map_err(|source| Error::Io {
+                    context: "replace",
+                    path: path.clone(),
+                    source,
+                })?;
+                // The rename is durable only after the directory is synced.
+                if let Ok(dir) = File::open(dir) {
+                    let _ = dir.sync_all();
+                }
+                Ok(())
+            })();
+            if result.is_err() {
+                let _ = std::fs::remove_file(&candidate);
+            }
+            result?;
         }
         // deploy-mail installs the tracked keys 0644, and the drift check and the
         // encrypting daemon both read them as they find them.
@@ -461,6 +519,67 @@ mod tests {
         let sent = std::fs::read_to_string(&log).unwrap();
         assert_eq!(sent.lines().count(), 1, "{sent}");
         assert!(sent.starts_with("cancel sub_example"), "{sent}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A rotation whose staging write fails leaves the live certificate exactly
+    /// as it was: a save reads the complete old key, never a truncated one.
+    #[tokio::test]
+    async fn a_failed_key_staging_leaves_the_live_key_untouched() {
+        use std::os::unix::fs::MetadataExt;
+
+        // Root ignores the read-only directory this test uses to make the
+        // candidate's creation fail, so there is no failure to observe.
+        if unsafe { libc::geteuid() } == 0 {
+            eprintln!("skipped: root can write in a read-only keyring directory");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "control-keyring-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let keyring = dir.join("keyring");
+        std::fs::create_dir_all(&keyring).unwrap();
+        let cfg = quota_config(&dir);
+        let key = |material: &str| KeyRecord {
+            mailbox: "alice".to_string(),
+            fingerprint: "fingerprint".to_string(),
+            material: material.to_string(),
+            verdict: "works".to_string(),
+        };
+        let live = keyring.join("alice.asc");
+
+        publish_mail_keys(&cfg, "alice", &[key("old")])
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(&live).unwrap(), b"old\n");
+        let first = std::fs::metadata(&live).unwrap();
+
+        // Publishing the same bytes again is a no-op: the drift check's age for
+        // an unpublished key is this file's, so a retry must not replace it.
+        publish_mail_keys(&cfg, "alice", &[key("old")])
+            .await
+            .unwrap();
+        assert_eq!(std::fs::metadata(&live).unwrap().ino(), first.ino());
+
+        // A staging write that cannot be made fails before the live file is
+        // touched, leaving the old certificate whole and readable.
+        std::fs::set_permissions(&keyring, std::fs::Permissions::from_mode(0o500)).unwrap();
+        assert!(publish_mail_keys(&cfg, "alice", &[key("new")])
+            .await
+            .is_err());
+        std::fs::set_permissions(&keyring, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(std::fs::read(&live).unwrap(), b"old\n");
+        assert_eq!(
+            std::fs::metadata(&live).unwrap().permissions().mode() & 0o777,
+            0o644
+        );
+
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
