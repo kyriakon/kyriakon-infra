@@ -4507,14 +4507,25 @@ pub async fn export_account(
             Some(format!("already settled: {delivered}")),
         ));
     }
-    // A member with no site or no upload key cannot reach a bundle written into
-    // the chroot, so the same written part goes by mail instead. An existing
-    // path that cannot be read is left to `materialise` to report rather than
-    // silently mailed around.
+    // A member who cannot open sftp cannot reach a bundle written into the
+    // chroot, whether the cause is a missing site, no upload key, or a lapse or
+    // suspension that removed the member from the `members` group. The same
+    // written part goes by mail instead. An existing path that cannot be read is
+    // left to `materialise` to report rather than silently mailed around.
     let chroot = std::path::Path::new(&cfg.public_root).join(format!("{username}.kyriakon.net"));
     let absent =
         std::fs::symlink_metadata(&chroot).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
-    let mailed = absent || account.upload_keys.is_empty();
+    // A closing account keeps sftp only if it had it before the closure. One
+    // closing from a lapse, suspension or hold has no access to write into.
+    let sftp_stopped = matches!(
+        account.state,
+        Standing::Lapsed | Standing::Suspended | Standing::Held
+    ) || (account.state == Standing::Closing
+        && matches!(
+            account.closing_prior_state(),
+            Standing::Lapsed | Standing::Suspended | Standing::Held
+        ));
+    let mailed = absent || account.upload_keys.is_empty() || sftp_stopped;
     if mailed && !export::has_mail_key(cfg, username) {
         // No published key cannot be fixed by retrying: close the request with
         // what is still reachable, so the docket settles and the operator is

@@ -1139,3 +1139,137 @@ fn a_page_export_with_no_mail_key_closes_with_what_is_reachable() {
     assert!(out.status.success(), "{}", body(&out));
     assert!(body(&out).contains("no open requests"), "{}", body(&out));
 }
+
+/// A lapsed or suspended member still has an upload key and a tree, but sftp is
+/// refused because the account left the `members` group. The page's export must
+/// use the mailed channel rather than close the request as delivered to a
+/// directory the member cannot open, and it must not write a bundle into that
+/// chroot.
+#[test]
+fn a_lapsed_or_suspended_members_page_export_is_mailed() {
+    for (state, reason, name) in [
+        ("lapsed", None, "data-export-lapsed"),
+        (
+            "suspended",
+            Some("the acceptable use policy"),
+            "data-export-suspended",
+        ),
+    ] {
+        let fix = Fix::new(name);
+        fix.member_tree("secretary");
+        approved_paid(&fix, "secretary", "cash");
+        fix.mail_key("secretary", EXPORT_TEST_KEY);
+        fix.amend_account("secretary", |account| {
+            account["state"] = json!(state);
+            if let Some(reason) = reason {
+                account["suspension_reason"] = json!(reason);
+            }
+        });
+        assert!(
+            !fix.account("secretary")["upload_keys"]
+                .as_array()
+                .unwrap_or(&Vec::new())
+                .is_empty(),
+            "the fixture must keep an upload key: {}",
+            fix.account("secretary")
+        );
+
+        fix.file_page_action("export", "secretary", json!({}));
+        let out = fix.drain();
+        assert!(out.status.success(), "{}", body(&out));
+        assert!(
+            !export_root(&fix, "secretary").exists(),
+            "{state} wrote a bundle into a chroot the member cannot open"
+        );
+        let requests = fix.read("accounts/secretary/requests.jsonl");
+        let line: Value = serde_json::from_str(requests.lines().next().unwrap()).unwrap();
+        assert!(
+            line["done"]
+                .as_str()
+                .is_some_and(|done| done.contains("mailed encrypted")),
+            "{state}: {line}"
+        );
+        assert!(
+            fix.sent()
+                .contains("Content-Disposition: attachment; filename=\"export-"),
+            "{state}: {}",
+            fix.sent()
+        );
+    }
+}
+
+/// A closure that began from a lapse keeps no sftp for its window: the member
+/// could not open the chroot before it closed and cannot now, so the page's
+/// export is mailed rather than written into that tree.
+#[test]
+fn a_closing_lapsed_members_page_export_is_mailed() {
+    let fix = Fix::new("data-export-closing-lapsed");
+    fix.member_tree("secretary");
+    approved_paid(&fix, "secretary", "cash");
+    fix.mail_key("secretary", EXPORT_TEST_KEY);
+    fix.amend_account("secretary", |account| {
+        account["state"] = json!("closing");
+        account["closing_until"] = json!(kyriakon_control_core::util::date_after_days(7));
+        account["closing_prior_state"] = json!("lapsed");
+    });
+    assert!(
+        !fix.account("secretary")["upload_keys"]
+            .as_array()
+            .unwrap_or(&Vec::new())
+            .is_empty(),
+        "the fixture must keep an upload key: {}",
+        fix.account("secretary")
+    );
+
+    fix.file_page_action("export", "secretary", json!({}));
+    let out = fix.drain();
+    assert!(out.status.success(), "{}", body(&out));
+    assert!(
+        !export_root(&fix, "secretary").exists(),
+        "a closing lapsed account wrote a bundle into a chroot it cannot open"
+    );
+    let requests = fix.read("accounts/secretary/requests.jsonl");
+    let line: Value = serde_json::from_str(requests.lines().next().unwrap()).unwrap();
+    assert!(
+        line["done"]
+            .as_str()
+            .is_some_and(|done| done.contains("mailed encrypted")),
+        "{line}"
+    );
+    assert!(
+        fix.sent()
+            .contains("Content-Disposition: attachment; filename=\"export-"),
+        "{}",
+        fix.sent()
+    );
+}
+
+/// A closing account still has sftp for its seven-day window, so it keeps the
+/// directory path rather than being mailed a copy.
+#[test]
+fn a_closing_members_page_export_still_lands_in_the_tree() {
+    let fix = Fix::new("data-export-closing");
+    fix.member_tree("secretary");
+    approved_paid(&fix, "secretary", "cash");
+    fix.amend_account("secretary", |account| {
+        account["state"] = json!("closing");
+        account["closing_until"] = json!(kyriakon_control_core::util::date_after_days(7));
+        account["closing_prior_state"] = json!("active");
+    });
+
+    fix.file_page_action("export", "secretary", json!({}));
+    let out = fix.drain();
+    assert!(out.status.success(), "{}", body(&out));
+    assert!(
+        export_root(&fix, "secretary").exists(),
+        "a closing account lost its sftp export path"
+    );
+    let requests = fix.read("accounts/secretary/requests.jsonl");
+    let line: Value = serde_json::from_str(requests.lines().next().unwrap()).unwrap();
+    assert!(
+        line["done"]
+            .as_str()
+            .is_some_and(|done| done.contains("export directory")),
+        "{line}"
+    );
+}
