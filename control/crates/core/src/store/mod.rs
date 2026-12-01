@@ -2951,6 +2951,45 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A filed application is handed to `applications/`'s owner, not the
+    /// drain's: the unprivileged handler renders the status page from that
+    /// record, and a root-owned 0600 file is invisible to it. Only root can
+    /// observe the handback, so the Ubuntu run skips it and the OpenBSD job runs
+    /// it explicitly.
+    #[tokio::test]
+    async fn a_filed_application_is_handed_to_the_applications_owner() {
+        use std::os::unix::fs::MetadataExt;
+        if unsafe { libc::geteuid() } != 0 {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("onboard-apphandback-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let applications = dir.join("applications");
+        std::fs::create_dir_all(&applications).unwrap();
+        let path = std::ffi::CString::new(applications.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::chown(path.as_ptr(), 12345, 12345) }, 0);
+
+        let store = Store::new(dir.to_str().unwrap());
+        let token = "0123456789abcdefghjkmnpqrs";
+        store
+            .write_filed_application(token, br#"{"status_token":"0123456789abcdefghjkmnpqrs"}"#)
+            .await
+            .unwrap();
+        let record = applications.join(format!("{token}.json"));
+        let md = std::fs::metadata(&record).unwrap();
+        assert_eq!(
+            (md.uid(), md.gid()),
+            (12345, 12345),
+            "the application stayed with the drain, not the handler"
+        );
+        assert_eq!(
+            md.permissions().mode() & 0o777,
+            0o600,
+            "the handback changed the record's mode"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[tokio::test]
     async fn a_128_bit_token_is_26_crockford_characters() {
         let t = status_token().await.unwrap();

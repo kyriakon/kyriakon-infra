@@ -358,6 +358,9 @@ jobs:
             # The shared wrapper's tests are cfg(openbsd), so the drain's run
             # alone never compiled them. Filter keeps this to the sandbox module.
             cargo test --manifest-path control/Cargo.toml -p kyriakon-control-core --lib -- sandbox::
+            # The application handback is observable only when the writer can
+            # chown, so the unprivileged Ubuntu run skips it. This job is root.
+            cargo test --manifest-path control/Cargo.toml -p kyriakon-control-core --lib -- store::tests::a_filed_application_is_handed_to_the_applications_owner
             # The fromcheck sandbox is cfg(openbsd), so only this run compiles
             # it. The plugin test also runs here because OpenBSD is the host
             # whose SIGCHLD disposition rules the grandchild case exercises.
