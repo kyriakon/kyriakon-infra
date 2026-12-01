@@ -3290,6 +3290,11 @@ fn a_card_renewal_writes_one_date_on_the_group() {
         json!("paid"),
         "{group}"
     );
+    // The status page reads the filed application, so the body's block has to
+    // be there and not only on the root-owned group record.
+    let app: Value =
+        serde_json::from_str(&fix.read(&format!("applications/{TOKEN}.json"))).unwrap();
+    assert_eq!(app["payment"]["paid_until"], json!(date), "{app}");
 
     let payments = payment_lines(&fix);
     assert_eq!(payments.len(), 1, "{payments:?}");

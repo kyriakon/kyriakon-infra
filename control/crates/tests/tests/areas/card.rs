@@ -215,6 +215,64 @@ fn a_replayed_event_id_or_invoice_extends_nothing() {
     );
 }
 
+/// The date is saved before the status page's copy, so a copy write that fails
+/// leaves the invoice for the replay. The replay finishes the copy and the one
+/// ledger line without moving the date again.
+#[test]
+fn a_replayed_invoice_finishes_a_payment_copy_that_failed() {
+    let fix = Fix::new("webhook-copy-replay");
+    fix.card_account("secretary", None);
+    // The retained copy the handler renders, written before the payment.
+    std::fs::write(
+        fix.dir.join("store/accounts/secretary/application.json"),
+        serde_json::to_vec_pretty(&json!({"username": "secretary"})).unwrap(),
+    )
+    .unwrap();
+    // A directory at the copy's temporary name refuses the rename, while the
+    // account record beside it still saves.
+    let blocked = fix
+        .dir
+        .join("store/accounts/secretary/.application.json.tmp");
+    std::fs::create_dir_all(&blocked).unwrap();
+
+    fix.webhook("evt_copy", "invoice.paid", invoice("in_copy_replay"));
+    let out = fix.drain();
+    assert!(out.status.success(), "{}", body(&out));
+    let date = paid_until(&fix, "secretary").expect("the date is saved before the copy");
+    let copy: Value =
+        serde_json::from_str(&fix.read("accounts/secretary/application.json")).unwrap();
+    assert!(
+        copy.get("payment").is_none(),
+        "the copy was written despite the failure: {copy}"
+    );
+    assert!(payment_lines(&fix).is_empty(), "{:?}", payment_lines(&fix));
+    assert!(
+        fix.webhooks()
+            .iter()
+            .any(|n| n.starts_with("evt_copy.body")),
+        "the invoice was dropped: {:?}",
+        fix.webhooks()
+    );
+
+    std::fs::remove_dir(&blocked).unwrap();
+    let out = fix.drain();
+    assert!(out.status.success(), "{}", body(&out));
+    let copy: Value =
+        serde_json::from_str(&fix.read("accounts/secretary/application.json")).unwrap();
+    assert_eq!(
+        copy["payment"]["paid_until"],
+        json!(date),
+        "the replay did not finish the copy: {copy}"
+    );
+    assert_eq!(
+        paid_until(&fix, "secretary").as_deref(),
+        Some(date.as_str()),
+        "the replay moved the date"
+    );
+    assert_eq!(payment_lines(&fix).len(), 1, "{:?}", payment_lines(&fix));
+    assert!(fix.webhooks().is_empty(), "{:?}", fix.webhooks());
+}
+
 #[test]
 fn a_first_payment_with_a_checkout_and_an_invoice_extends_one_year() {
     let fix = Fix::new("webhook-first");
