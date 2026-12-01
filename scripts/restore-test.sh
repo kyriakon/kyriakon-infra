@@ -92,7 +92,7 @@ count_nodes() {
 select_snapshot_id() {
 	typeset pinned=${2:-}
 	printf '%s' "$1" | jq -r --arg id "$pinned" '
-		if $id == "" then max_by(.time).id
+		if $id == "" then (max_by(.time).id // empty)
 		else (.[] | select(.id == $id) | .id) end'
 }
 
@@ -292,6 +292,10 @@ self_test() {
 		"$(snapshot_epoch "$later" "$selected")" 1767324600
 	check "a pinned id absent from the repository resolves to nothing" \
 		"$(select_snapshot_id "$first" 4444)" ''
+	# jq's max_by on [] yields null, which is not empty: without // empty the
+	# caller would name the snapshot "null" instead of reporting an empty repo.
+	check "an empty repository selects no snapshot" \
+		"$(select_snapshot_id '[]' '')" ''
 	# The count is the pinned snapshot's own. A count taken from "latest" would
 	# read 3333's number, which is what the drill must never compare against.
 	restic() {
