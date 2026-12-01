@@ -66,6 +66,15 @@ fn controlled_key_check(fix: &Fix) -> PathBuf {
              \tIFS= read -r answer < '{state}/'\"$token\"\n\
              fi\n\
              case \"$answer\" in\n\
+             \tadvisory-then-refuse:*)\n\
+             \t\tif [ -f '{state}/'\"${{token}}.used\" ]; then\n\
+             \t\t\tanswer=\"refuse:${{answer#advisory-then-refuse:}}\"\n\
+             \t\telse\n\
+             \t\t\t: > '{state}/'\"${{token}}.used\"\n\
+             \t\t\tanswer=advisory\n\
+             \t\tfi;;\n\
+             esac\n\
+             case \"$answer\" in\n\
              \tadvisory) echo uninspected; rm -f \"$tmp\"; exit 0;;\n\
              \tclean) echo ok; rm -f \"$tmp\"; exit 0;;\n\
              \trefuse:*) printf 'ok\\n%s\\n' \"${{answer#refuse:}}\"; rm -f \"$tmp\"; exit 0;;\n\
@@ -1467,6 +1476,115 @@ fn a_delayed_replacement_honours_a_refusal_when_its_window_ends() {
             .unwrap()
             .trim(),
         pending_key.trim()
+    );
+}
+
+/// The refusal notice is owed on the same record that clears the window, so a
+/// failed enqueue leaves it for the next pass rather than losing it.
+#[test]
+fn a_refused_rotation_notice_is_retried_after_an_enqueue_failure() {
+    let fix = Fix::new("account-rotation-refused-retry");
+    let state = controlled_key_check(&fix);
+    let current_key = replacement_key();
+    let current = kyriakon_control_core::mail::pgp::fingerprint(&current_key).unwrap();
+    fix.page_account("alice", json!({"mail_key": current}));
+    fix.mail_key("alice", &current_key);
+
+    let control = "delayed-refusal-retry";
+    let pending_key = controlled_key(&fixture("platform-uid.asc"), control);
+    key_check_says(&state, control, "advisory");
+    fix.file_page_action(
+        "mail-key",
+        "alice",
+        json!({"action": "replace", "material": pending_key, "signature": ""}),
+    );
+    assert!(fix.drain_binary().status.success());
+    fix.amend_account("alice", |account| {
+        account["rotation"]["applies_at"] = json!("2020-01-01T00:00:00Z");
+    });
+    key_check_says(
+        &state,
+        control,
+        "refuse:The key expires before the window ends",
+    );
+
+    fix.enqueuer_fails();
+    let out = fix.drain_binary();
+    assert!(out.status.success(), "{}", body(&out));
+    let account = fix.account("alice");
+    assert_eq!(account["mail_key"], json!(current));
+    assert!(
+        account.get("rotation").is_none_or(Value::is_null),
+        "the refused replacement is settled: {account}"
+    );
+    assert!(
+        !fix.sent()
+            .contains("Your mail key replacement was not applied"),
+        "the failed enqueue lost the notice: {}",
+        fix.sent()
+    );
+
+    fix.enqueuer_works();
+    let out = fix.drain_binary();
+    assert!(out.status.success(), "{}", body(&out));
+    assert!(
+        fix.sent()
+            .contains("Your mail key replacement was not applied"),
+        "the owed notice was not retried: {}",
+        fix.sent()
+    );
+}
+
+/// A signed request persists its rotation before applying it. When the final
+/// check refuses that application, the pending record is cleared so no later
+/// pass retries it, and the working key is untouched.
+#[test]
+fn an_immediate_signed_replacement_refused_at_apply_clears_its_record() {
+    let fix = Fix::new("account-rotation-signed-refused-at-apply");
+    let state = controlled_key_check(&fix);
+    let control = "signed-apply-refusal";
+    let pending_key = controlled_key(&fixture("platform-uid.asc"), control);
+    let pending = kyriakon_control_core::mail::pgp::fingerprint(&pending_key).unwrap();
+    let (_, public, signature, _) = signing_key(&pending);
+    let current = kyriakon_control_core::mail::pgp::fingerprint(&public).unwrap();
+    fix.page_account("alice", json!({"mail_key": current}));
+    fix.mail_key("alice", &public);
+    let before = std::fs::read_to_string(fix.dir.join("keyring/alice.asc")).unwrap();
+
+    key_check_says(
+        &state,
+        control,
+        "advisory-then-refuse:The key expires before the window ends",
+    );
+    fix.file_page_action(
+        "mail-key",
+        "alice",
+        json!({"action": "replace", "material": pending_key, "signature": signature}),
+    );
+    let out = fix.drain_binary();
+    assert!(out.status.success(), "{}", body(&out));
+    let account = fix.account("alice");
+    assert_eq!(
+        account["mail_key"],
+        json!(current),
+        "the refusal leaves the fingerprint alone: {account}"
+    );
+    assert!(
+        account.get("rotation").is_none_or(Value::is_null),
+        "the persisted pending rotation is cleared: {account}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(fix.dir.join("keyring/alice.asc")).unwrap(),
+        before,
+        "the keyring bytes are the working key's"
+    );
+    assert!(
+        fix.journal().contains("\"outcome\":\"refused\"")
+            && fix
+                .journal()
+                .contains("The key expires before the window ends"),
+        "{}",
+        fix.journal()
     );
 }
 
