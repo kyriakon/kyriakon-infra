@@ -463,13 +463,15 @@ self_test() {
 
 	# The predicate and the steps, recorded rather than run.
 	# require_member reads uid and home; the fixture accounts answer from the
-	# throwaway tree, and root is uid 0 so it must be refused.
+	# throwaway tree, and root is uid 0 so it must be refused. Alice is a lapsed
+	# member: her groups are empty because lapse-user.sh took the members group
+	# away, and the deletion must still recognise her (#1062).
 	id() {
 		case "$1:$2" in
 		-u:alice) printf '1001\n' ;;
 		-u:root) printf '0\n' ;;
 		-u:*) return 1 ;;
-		-Gn:alice) printf 'alice members\n' ;;
+		-Gn:alice) printf 'alice\n' ;;
 		-un:* | -gn:*) printf 'self-test\n' ;;
 		*) command id "$@" ;;
 		esac
