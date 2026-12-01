@@ -371,7 +371,7 @@ if [ "$dry_run" = yes ]; then
 	printf 'dry-run: hcloud image list -t snapshot -l %s -o noheader -o columns=id\n' "$image_label"
 	printf 'dry-run: hcloud server create --name %s --type %s --image <id> --location %s -o json\n' "$server_name" "$server_type" "$location"
 	printf 'dry-run: hcloud server ip <id>\n'
-	printf 'dry-run: restic stats latest --json against %s, to size the scratch from the snapshot\n' "$RESTORE_TEST_REPOSITORY"
+	printf 'dry-run: restic snapshots --json then stats <id> --json against %s, to pin one snapshot and size the scratch from it\n' "$RESTORE_TEST_REPOSITORY"
 	printf 'dry-run: mount_mfs -s <snapshot size + restic cache headroom> swap /root/scratch, with the credentials inside it; the restore target and the cache go there too when they fit, else the target goes to /home/restore-test and only the credentials stay in memory\n'
 	printf 'dry-run: ssh -i %s root@<address> mkdir -p /root/.ssh\n' "$ssh_key"
 	printf 'dry-run: scp-equivalent: %s -> root@<address>:/root/.ssh/id_ed25519\n' "$ro_key"
@@ -411,15 +411,30 @@ command -v restic >/dev/null 2>&1 || die "no restic on this box, run: doas pkg_a
 # test restores from. It cannot run on the throwaway, because the throwaway has no
 # credentials until the scratch exists, and the repository password is the one thing that
 # must not reach its disk.
-stats_json=$(RESTIC_REPOSITORY="$RESTORE_TEST_REPOSITORY" \
+#
+# The id is resolved once and read in both calls below, then handed to the test. A
+# nightly backup that lands while the drill runs must not size the scratch from one
+# snapshot and have the test restore the next one, whose data and node count the scratch
+# was never checked against.
+ro_restic() {
+	RESTIC_REPOSITORY="$RESTORE_TEST_REPOSITORY" \
 	RESTIC_PASSWORD_FILE="$ro_password" \
 	RESTIC_CACHE_DIR="${RESTIC_CACHE_DIR:-/root/.cache/restic}" \
-	restic -o "sftp.args=-i $ro_key -o IdentitiesOnly=yes" \
-	stats latest --json --no-lock) \
-	|| die "could not read the latest snapshot's size from $RESTORE_TEST_REPOSITORY; restic's own words are above"
+	restic -o "sftp.args=-i $ro_key -o IdentitiesOnly=yes" "$@"
+}
+
+snapshots_json=$(ro_restic snapshots --json --no-lock) \
+	|| die "could not list snapshots in $RESTORE_TEST_REPOSITORY; restic's own words are above"
+snapshot_id=$(printf '%s' "$snapshots_json" | jq -r 'max_by(.time).id')
+case "${snapshot_id:-}" in
+''|null) die "restic snapshots returned no snapshot id for $RESTORE_TEST_REPOSITORY: $snapshots_json" ;;
+*[!0-9a-fA-F]*) die "restic returned an unexpected snapshot id: $snapshot_id" ;;
+esac
+stats_json=$(ro_restic stats "$snapshot_id" --json --no-lock) \
+	|| die "could not read snapshot $snapshot_id's size from $RESTORE_TEST_REPOSITORY; restic's own words are above"
 snapshot_bytes=$(printf '%s' "$stats_json" | jq -r '.total_size // empty')
 case "${snapshot_bytes:-}" in
-''|*[!0-9]*) die "restic stats returned no total_size for the latest snapshot: $stats_json" ;;
+''|*[!0-9]*) die "restic stats returned no total_size for snapshot $snapshot_id: $stats_json" ;;
 esac
 snapshot_mb=$(( (snapshot_bytes + 1048575) / 1048576 ))
 # The restic cache and the restore target share the scratch, so the scratch carries a
@@ -428,8 +443,8 @@ snapshot_mb=$(( (snapshot_bytes + 1048575) / 1048576 ))
 headroom_mb=$(( snapshot_mb / 10 ))
 [ "$headroom_mb" -ge 128 ] || headroom_mb=128
 required_mb=$(( snapshot_mb + headroom_mb ))
-printf 'latest snapshot is %s MB; scratch needs %s MB, cache headroom included\n' \
-	"$snapshot_mb" "$required_mb"
+printf 'snapshot %s is %s MB; scratch needs %s MB, cache headroom included\n' \
+	"$snapshot_id" "$snapshot_mb" "$required_mb"
 
 # The image is looked up by label rather than pinned by id, so rebuilding the template is
 # snapshot and label with nothing to edit here. An empty answer stops the run, because
@@ -623,6 +638,7 @@ printf 'test scripts in place, from %s\n' "$test_script_dir"
 set +e
 remote "RESTIC_REPOSITORY='$RESTORE_TEST_REPOSITORY' \
 RESTIC_PASSWORD_FILE=$scratch/restic-pass \
+RESTORE_SNAPSHOT_ID='$snapshot_id' \
 RESTORE_TARGET_ROOT=$target_root \
 RESTIC_CACHE_DIR=$cache_dir \
 TMPDIR=$tmp_dir \

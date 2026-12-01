@@ -2,14 +2,17 @@
 # restore-test.sh — weekly automated restore test against the storage box.
 #
 # Runs on a SEPARATE read-only machine (never the live mail box): it restores the
-# latest snapshot and verifies the output, proving the repo is readable, the data
-# decryptable, and the files actually restorable to working state — the things a
-# green `restic backup` does not prove (research §5). The test machine talks only
-# to the storage box over SFTP; it never touches the live box.
+# newest snapshot, pinned by id for the whole run, and verifies the output,
+# proving the repo is readable, the data decryptable, and the files actually
+# restorable to working state — the things a green `restic backup` does not prove
+# (research §5). The test machine talks only to the storage box over SFTP; it
+# never touches the live box.
 #
 # Requires (pkg_add restic jq git) plus:
 #   RESTIC_REPOSITORY       sftp:… (a read-only sub-account restricted to the repo)
 #   RESTIC_PASSWORD_FILE    mode-0600 password file (offline copy of the key)
+#   RESTORE_SNAPSHOT_ID     snapshot the caller pinned and sized the scratch for
+#                           (optional; default: the newest snapshot)
 #   HEALTHCHECKS_URL        Healthchecks ping URL (optional). Failure pings /fail.
 #   SNAPSHOT_MAX_AGE_HOURS  staleness bound (default 30 — nightly cadence + margin)
 #   RESTORE_TARGET_ROOT     scratch root (default /var/restore-test)
@@ -81,6 +84,30 @@ maildir_ciphertext_ok() {
 # split into two and made the snapshot comparison fail by one.
 count_nodes() {
 	find "$1" -mindepth 1 -print0 | tr -cd '\0' | wc -c | tr -d ' '
+}
+
+# select_snapshot_id <snapshots-json> <pinned-id>: the snapshot this drill works
+# on. A caller that already sized the scratch pins the id it used; otherwise the
+# newest snapshot is selected here, and that id is what every later step names.
+select_snapshot_id() {
+	typeset pinned=${2:-}
+	printf '%s' "$1" | jq -r --arg id "$pinned" '
+		if $id == "" then (max_by(.time).id // empty)
+		else (.[] | select(.id == $id) | .id) end'
+}
+
+# snapshot_epoch <snapshots-json> <id>: the pinned snapshot's own time, so the
+# recency guard measures the snapshot being restored rather than a newer one.
+snapshot_epoch() {
+	printf '%s' "$1" | jq -r --arg id "$2" '
+		.[] | select(.id == $id) | .time | sub("\\..*Z$"; "Z") | fromdateiso8601'
+}
+
+# count_snapshot_nodes <id>: the node count from that snapshot's own stats. The
+# id is named rather than "latest", so a snapshot that lands mid-drill is not
+# counted in place of the one that was restored.
+count_snapshot_nodes() {
+	restic stats "$1" --json --no-lock | jq -r '.total_file_count'
 }
 
 # check_maildir_ciphertext <target-root>: every message in every mailbox, the
@@ -246,6 +273,39 @@ self_test() {
 	code=0
 	( check_capsule_pairs "$tree/nodes" ) >/dev/null 2>&1 || code=$?
 	check "no capsule pairs passes" "$code" 0
+	# A backup can land between the selection and the restore. The drill names
+	# one id, so the newer snapshot must not replace the one the scratch was
+	# sized from, and the recency guard reads the pinned snapshot's own time.
+	first='[
+		{"id":"1111","time":"2026-01-01T03:30:00.123456789Z"},
+		{"id":"2222","time":"2026-01-02T03:30:00.123456789Z"}
+	]'
+	later='[
+		{"id":"3333","time":"2026-01-03T03:30:00.123456789Z"},
+		{"id":"2222","time":"2026-01-02T03:30:00.123456789Z"}
+	]'
+	selected=$(select_snapshot_id "$first" '')
+	check "the newest snapshot is selected when none is pinned" "$selected" 2222
+	check "a snapshot that appears later does not displace the pinned id" \
+		"$(select_snapshot_id "$later" "$selected")" 2222
+	check "the pinned snapshot keeps its own timestamp" \
+		"$(snapshot_epoch "$later" "$selected")" 1767324600
+	check "a pinned id absent from the repository resolves to nothing" \
+		"$(select_snapshot_id "$first" 4444)" ''
+	# jq's max_by on [] yields null, which is not empty: without // empty the
+	# caller would name the snapshot "null" instead of reporting an empty repo.
+	check "an empty repository selects no snapshot" \
+		"$(select_snapshot_id '[]' '')" ''
+	# The count is the pinned snapshot's own. A count taken from "latest" would
+	# read 3333's number, which is what the drill must never compare against.
+	restic() {
+		case "$2" in
+		2222) printf '{"total_file_count": 2}\n' ;;
+		*) printf '{"total_file_count": 333}\n' ;;
+		esac
+	}
+	check "the node count comes from the pinned snapshot's statistics" \
+		"$(count_snapshot_nodes "$selected")" 2
 	self_test_end
 }
 
@@ -272,17 +332,35 @@ case "${target_root%/}" in
 	;;
 esac
 
-# --- 1. snapshot recency ------------------------------------------------
+# --- 1. snapshot selection and recency ----------------------------------
+# Resolve the snapshot once and name its id in every later step. The standup
+# reads the size and sizes the scratch before this box exists, and passes the id
+# it used; without one, this is the newest snapshot at this moment. Naming the id
+# rather than asking for "latest" again keeps a backup that lands mid-drill from
+# being restored and counted in place of the snapshot the scratch was sized for.
 # If the nightly backup silently stopped, snapshots/check/restore still pass on
-# whatever is there; only freshness proves the backup is actually still running.
-latest_epoch=$(restic snapshots --json --no-lock \
-	| jq -r 'max_by(.time).time | sub("\\..*Z$"; "Z") | fromdateiso8601')
+# whatever is there; only freshness proves the backup is actually still running,
+# measured against the pinned snapshot's own time.
+snapshots_json=$(restic snapshots --json --no-lock) \
+	|| die "could not list snapshots in $RESTIC_REPOSITORY; restic's own words are above"
+snapshot_id=$(select_snapshot_id "$snapshots_json" "${RESTORE_SNAPSHOT_ID:-}")
+if [ -z "$snapshot_id" ]; then
+	if [ -n "${RESTORE_SNAPSHOT_ID:-}" ]; then
+		die "RESTORE_SNAPSHOT_ID=$RESTORE_SNAPSHOT_ID is not in $RESTIC_REPOSITORY"
+	fi
+	die "the repository has no snapshots to restore"
+fi
+latest_epoch=$(snapshot_epoch "$snapshots_json" "$snapshot_id")
+case "${latest_epoch:-}" in
+''|*[!0-9]*) die "restic snapshots returned no timestamp for snapshot $snapshot_id" ;;
+esac
 now=$(date +%s)
 age=$(( now - latest_epoch ))
 max_age=$(( snapshot_max_age_hours * 3600 ))
 if [ "$age" -gt "$max_age" ]; then
-	die "latest snapshot is ${age}s old (max ${max_age}s) — nightly backup has stopped"
+	die "snapshot $snapshot_id is ${age}s old (max ${max_age}s) — nightly backup has stopped"
 fi
+printf 'verifying snapshot %s\n' "$snapshot_id"
 
 # --- 2. check (repo structure + pack integrity; cheap) ------------------
 # Full data re-read is covered by the restore below, so no nightly --read-data.
@@ -301,7 +379,7 @@ for d in "$target_root"/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]; do
 	fi
 done
 mkdir -p "$target"
-restic restore latest --target "$target" --no-lock
+restic restore "$snapshot_id" --target "$target" --no-lock
 
 # --- 4. canary byte-identical ------------------------------------------
 expected=$(mktemp) || die "mktemp failed"
@@ -395,7 +473,7 @@ fi
 # has to count nodes too, and -mindepth 1 drops the restore target itself, which
 # is not a snapshot node. The first real run caught this: a files-only count
 # reported 61 against a snapshot of 87, which is 61 files plus 26 directories.
-snapshot_nodes=$(restic stats latest --json --no-lock | jq -r '.total_file_count')
+snapshot_nodes=$(count_snapshot_nodes "$snapshot_id")
 restored_nodes=$(count_nodes "$target")
 if [ "$(( restored_nodes - snapshot_nodes ))" -ne 0 ]; then
 	die "node count mismatch: snapshot=$snapshot_nodes restored=$restored_nodes"
