@@ -814,6 +814,72 @@ mod tests {
         );
     }
 
+    /// A held approval has no instructions or deadline until its window opens,
+    /// so the page must not render an empty bullet list for it (#1120). The
+    /// running window still carries both.
+    #[test]
+    fn a_held_payment_renders_no_empty_instruction_list() {
+        use kyriakon_control_core::account::state::WindowState;
+        use kyriakon_control_core::store::{Payment, Window};
+        let now = OffsetDateTime::parse(
+            "2026-10-31T09:00:00Z",
+            &time::format_description::well_known::Rfc3339,
+        )
+        .unwrap();
+        let page = |payment| StatusPage {
+            stage: "approved: the account is held until 2026-11-14".into(),
+            filed_at: "2026-10-01T09:00:00Z".into(),
+            notice: String::new(),
+            password_link: None,
+            payment: Some(payment),
+        };
+        let block = |opened_at: &str, closes_at: &str| Payment {
+            token_ref: Some("KYR-4F2M-9QH7-XT3B".into()),
+            window: Some(Window {
+                opened_at: opened_at.into(),
+                closes_at: closes_at.into(),
+                state: WindowState::Open,
+                extensions: 0,
+            }),
+            ..Payment::default()
+        };
+
+        let held = payment(
+            "active",
+            "cash",
+            &block("2026-11-14T09:00:00Z", "2026-11-28T09:00:00Z"),
+            "20.00",
+            "1 Example Street",
+            None,
+            now,
+        );
+        assert!(held.instructions.is_empty());
+        assert!(held.deadline.is_none());
+        let html = page(held).render().unwrap();
+        assert!(
+            !html.contains("<ul>"),
+            "a held approval rendered an empty instruction list: {html}"
+        );
+        assert!(html.contains("opens on 2026-11-14"), "{html}");
+
+        let running = payment(
+            "active",
+            "cash",
+            &block("2026-10-20T09:00:00Z", "2026-11-03T09:00:00Z"),
+            "20.00",
+            "1 Example Street",
+            None,
+            now,
+        );
+        assert!(!running.instructions.is_empty());
+        let html = page(running).render().unwrap();
+        assert!(
+            html.contains("<ul>"),
+            "a running window lost its instructions: {html}"
+        );
+        assert!(html.contains("<li>"), "{html}");
+    }
+
     fn q(id: &str, branch: Branch, kind: Kind, required: bool, rule: Rule) -> Question {
         Question {
             id: id.into(),

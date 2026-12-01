@@ -185,6 +185,18 @@ pub fn status(page: &StatusPage) -> String {
                     if let Some(window) = &payment.window {
                         out.push_str(&format!("The payment window {window}.\n"));
                     }
+                    // A bare URL is text to every gemtext client, so the card
+                    // link is a `=>` line like the password link below.
+                    for line in &payment.instructions {
+                        if line.starts_with("http") {
+                            out.push_str(&format!("=> {line} Pay by card\n"));
+                        } else {
+                            out.push_str(&format!("{line}\n"));
+                        }
+                    }
+                    if let Some(deadline) = &payment.deadline {
+                        out.push_str(&format!("{deadline}\n"));
+                    }
                 }
             }
         }

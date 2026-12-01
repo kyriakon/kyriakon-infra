@@ -42,6 +42,20 @@
   {% if let Some(window) = p.window %}
   <p>The payment window {{ window }}.</p>
   {% endif %}
+  {% if !p.instructions.is_empty() %}
+  <ul>
+  {% for line in p.instructions %}
+    {% if line.starts_with("http") %}
+    <li><a href="{{ line }}">Pay by card</a></li>
+    {% else %}
+    <li>{{ line }}</li>
+    {% endif %}
+  {% endfor %}
+  </ul>
+  {% endif %}
+  {% if let Some(deadline) = p.deadline %}
+  <p>{{ deadline }}</p>
+  {% endif %}
   {% endif %}
   {% endif %}
   {% endif %}
