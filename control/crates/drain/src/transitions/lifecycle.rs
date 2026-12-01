@@ -1059,10 +1059,15 @@ pub async fn grace_sweep(
                     continue;
                 }
             }
-            // A card delivery that arrived on or after this grace date may be
-            // the payment that should stop the deletion. Only this account is
-            // deferred; an older event for another account does not hold it.
-            if crate::transitions::stripe::queued_on_or_after(store, grace).await? {
+            // This account's own card payment may still be queued unresolved:
+            // the renewal it carries stops the deletion, however long ago it
+            // arrived. A queued payment for another subscription does not.
+            let subscription = account
+                .payment_state()
+                .and_then(|payment| payment.stripe.subscription);
+            if crate::transitions::stripe::queued_payment_for(store, subscription.as_deref())
+                .await?
+            {
                 continue;
             }
             if let Err(e) = delete_account(cfg, store, journal, &username).await {
@@ -1220,9 +1225,15 @@ pub async fn grace_sweep(
                     continue;
                 }
             }
-            // A card delivery that arrived on or after this grace date may be
-            // the body's payment, so this group waits for the next pass.
-            if crate::transitions::stripe::queued_on_or_after(store, grace).await? {
+            // The body's own card payment may still be queued unresolved: the
+            // renewal it carries stops the deletion, however long ago it
+            // arrived. A queued payment for another subscription does not.
+            if crate::transitions::stripe::queued_payment_for(
+                store,
+                group.payment.stripe.subscription.as_deref(),
+            )
+            .await?
+            {
                 continue;
             }
             if let Err(e) = delete_group(cfg, store, journal, &group, &id).await {
