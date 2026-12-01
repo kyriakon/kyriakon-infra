@@ -856,6 +856,51 @@ fn a_failed_export_notice_reuses_the_one_bundle() {
     );
 }
 
+/// A recorded bundle the member has emptied is not reused. The notice must not
+/// claim a directory that is gone or blank, so the retry writes a fresh bundle
+/// and points the request line and the notice at it.
+#[test]
+fn a_retry_materialises_when_the_recorded_bundle_was_emptied() {
+    let fix = Fix::new("data-export-bundle-emptied");
+    fix.member_tree("secretary");
+    approved_paid(&fix, "secretary", "cash");
+    fix.mail_key("secretary", EXPORT_TEST_KEY);
+
+    fix.file_page_action("export", "secretary", json!({}));
+    fix.enqueuer_fails();
+    let out = fix.drain();
+    assert!(out.status.success(), "{}", body(&out));
+    let first = bundle(&fix, "secretary");
+    assert!(first.join("MANIFEST.txt").is_file());
+
+    // The member owns the stamp directory after handoff, so they can remove
+    // everything in it. The directory itself stays, because `export/` is root's.
+    std::fs::remove_dir_all(&first).unwrap();
+    std::fs::create_dir(&first).unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(1));
+
+    fix.enqueuer_works();
+    fix.age_failures();
+    let out = fix.drain();
+    assert!(out.status.success(), "{}", body(&out));
+    let after = bundle(&fix, "secretary");
+    assert_ne!(after, first, "the emptied bundle was reused");
+    assert!(
+        after.join("MANIFEST.txt").is_file(),
+        "the fresh bundle is complete: {after:?}"
+    );
+    let name = after.file_name().unwrap().to_string_lossy().into_owned();
+    let record = fix.read("accounts/secretary/requests.jsonl");
+    let line: Value = serde_json::from_str(record.lines().last().unwrap()).unwrap();
+    assert_eq!(line["bundle"], json!(format!("export/{name}/")), "{line}");
+    assert!(line["done"].is_string(), "{line}");
+    let sent = fix.sent();
+    assert!(
+        sent.contains(&format!("export/{name}/")),
+        "the notice names the fresh bundle: {sent}"
+    );
+}
+
 /// A planted `export` symlink is refused before anything is written through
 /// it, and no ready notice claims a bundle exists.
 #[test]

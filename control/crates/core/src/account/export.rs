@@ -598,6 +598,31 @@ fn bundle_name(bundle: &str) -> Result<&str, Error> {
         })
 }
 
+/// Whether a recorded page bundle is still the tree [`write_tree`] left behind:
+/// a real directory, not a symlink, holding the `MANIFEST.txt` written with the
+/// rest. A bundle is handed to the member after it is written, so the member can
+/// empty the stamp directory; a retry must not send a ready notice for what is
+/// no longer there.
+pub fn bundle_complete(cfg: &DrainConfig, username: &str, bundle: &str) -> bool {
+    let Ok(name) = bundle_name(bundle) else {
+        return false;
+    };
+    let stamp = Path::new(&cfg.public_root)
+        .join(format!("{username}.kyriakon.net"))
+        .join("export")
+        .join(name);
+    let Ok(md) = std::fs::symlink_metadata(&stamp) else {
+        return false;
+    };
+    if !md.file_type().is_dir() {
+        return false;
+    }
+    matches!(
+        std::fs::symlink_metadata(stamp.join("MANIFEST.txt")),
+        Ok(manifest) if manifest.file_type().is_file()
+    )
+}
+
 /// Write the written part into the member's sftp chroot. Returns the bundle's
 /// path relative to the chroot, which is the shape the request record's
 /// `bundle` field carries. The ready notice is [`notify`]'s, because the caller

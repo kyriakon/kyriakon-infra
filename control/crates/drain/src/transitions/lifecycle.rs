@@ -4298,12 +4298,15 @@ pub async fn export_account(
     } else {
         // A page bundle recorded by a pass whose notice failed is complete.
         // Finish the notice from it rather than writing the member a second
-        // copy of their data; only a first pass materialises a bundle.
+        // copy of their data; only a first pass materialises a bundle. The
+        // member owns the stamp directory after it is handed over, so confirm
+        // the tree is still there before the notice claims it is.
         let bundle = match existing
             .as_ref()
             .and_then(|line| line.bundle.clone())
-            .filter(|bundle| bundle.starts_with("export/"))
-        {
+            .filter(|bundle| {
+                bundle.starts_with("export/") && export::bundle_complete(cfg, username, bundle)
+            }) {
             Some(bundle) => bundle,
             None => {
                 let bundle = export::materialise(cfg, store, username).await?;
