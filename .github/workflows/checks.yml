@@ -29,6 +29,12 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      self_test_only:
+        description: "Run one <name> self-test from scripts/ on OpenBSD, then stop"
+        required: false
+        type: string
 
 # Every job here compiles or runs pull-request-controlled code, so the default
 # token gets read access and nothing more; a job that needs to push overrides it.
@@ -324,6 +330,20 @@ jobs:
             set -eu
             ksh scripts/install-packages.sh --ci
             ksh scripts/install-packages.sh --check
+            # A workflow_dispatch run can ask one OpenBSD question and stop, so
+            # an OpenBSD-only failure does not wait behind the other 41
+            # self-tests. The input is a basename under scripts/.
+            only='${{ inputs.self_test_only }}'
+            case "$only" in
+            *[!A-Za-z0-9._-]*)
+              printf 'self_test_only must be a script name under scripts/: %s\n' "$only" >&2
+              exit 1
+              ;;
+            esac
+            if [ -n "$only" ]; then
+              SELF_TEST_ONLY="$only" ksh scripts/self-test-all.sh
+              exit 0
+            fi
             ksh scripts/self-test-all.sh
             # The daemon half no self-test runs: a real httpd and gmid against a
             # two-member fixture chroot, handing every request to the member

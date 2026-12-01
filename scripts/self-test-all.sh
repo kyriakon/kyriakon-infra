@@ -9,6 +9,8 @@
 # Usage:
 #   ksh self-test-all.sh            # the checkout this script is in
 #   ksh self-test-all.sh <repo>     # another checkout, or a box's own
+#   SELF_TEST_ONLY=lapse-user.sh ksh self-test-all.sh
+#                                   # one script, for an OpenBSD-only question
 #
 # One line per script, the failures' own output under each, and the exit status
 # is 1 if any failed. That shape is what makes it safe in cron: a passing run
@@ -57,13 +59,29 @@ self_test() {
 	work=$(mktemp -d "${TMPDIR:-/tmp}/self-test-all.XXXXXX") || exit 1
 	trap 'rm -rf "$work"' EXIT
 	printf '#!/bin/ksh\nself_test() { :; }\n' > "$work/good.sh"
-	if ! SELF_TEST_ALL_DIR="$work" "$ksh_bin" "$0" >/dev/null 2>&1; then
+	if ! SELF_TEST_ONLY='' SELF_TEST_ALL_DIR="$work" "$ksh_bin" "$0" >/dev/null 2>&1; then
 		printf 'self-test: a script with a self_test() should pass\n' >&2
 		exit 1
 	fi
 	printf '#!/bin/ksh\n: no self-test here\n' > "$work/missing.sh"
-	if SELF_TEST_ALL_DIR="$work" "$ksh_bin" "$0" >/dev/null 2>&1; then
+	if SELF_TEST_ONLY='' SELF_TEST_ALL_DIR="$work" "$ksh_bin" "$0" >/dev/null 2>&1; then
 		printf 'self-test: a script with no self_test() should fail\n' >&2
+		exit 1
+	fi
+	if ! SELF_TEST_ONLY=good.sh SELF_TEST_ALL_DIR="$work" "$ksh_bin" "$0" >/dev/null 2>&1; then
+		printf 'self-test: SELF_TEST_ONLY should run the named script\n' >&2
+		exit 1
+	fi
+	if SELF_TEST_ONLY=missing.sh SELF_TEST_ALL_DIR="$work" "$ksh_bin" "$0" >/dev/null 2>&1; then
+		printf 'self-test: SELF_TEST_ONLY should not hide a missing self_test()\n' >&2
+		exit 1
+	fi
+	if SELF_TEST_ONLY=absent.sh SELF_TEST_ALL_DIR="$work" "$ksh_bin" "$0" >/dev/null 2>&1; then
+		printf 'self-test: SELF_TEST_ONLY should refuse an unknown script\n' >&2
+		exit 1
+	fi
+	if SELF_TEST_ONLY=../good.sh SELF_TEST_ALL_DIR="$work" "$ksh_bin" "$0" >/dev/null 2>&1; then
+		printf 'self-test: SELF_TEST_ONLY should refuse a path\n' >&2
 		exit 1
 	fi
 	printf 'self-test: ok\n'
@@ -74,11 +92,31 @@ if [ "${1:-}" = --self-test ]; then
 	exit 0
 fi
 
+# One named script, for an OpenBSD-only question that should not wait behind the
+# other 41. CI passes this from a workflow_dispatch input; the value is a
+# basename under this directory, never a path.
+only=${SELF_TEST_ONLY:-}
+if [ -n "$only" ]; then
+	case "$only" in
+	*/* | .*)
+		printf 'SELF_TEST_ONLY: not a script name: %s\n' "$only" >&2
+		exit 1
+		;;
+	esac
+	[ -f "$here/$only" ] || {
+		printf 'SELF_TEST_ONLY: no script at %s/%s\n' "$here" "$only" >&2
+		exit 1
+	}
+fi
+
 # A script is a self-test if it defines self_test(), not if it mentions the
 # flag: every comment that says "--self-test" would otherwise match, including
 # this one, which is how the first version of this file ran itself.
 for file in "$here"/*.sh; do
 	name=$(basename "$file")
+	if [ -n "$only" ] && [ "$name" != "$only" ]; then
+		continue
+	fi
 	if ! grep -q '^self_test()' "$file"; then
 		if printf '%s\n' "$self_test_optional" | grep -qx -- "$name"; then
 			continue
