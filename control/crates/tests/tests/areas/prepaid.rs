@@ -449,6 +449,142 @@ fn a_credit_applied_twice_leaves_one_line_and_one_year() {
     );
 }
 
+/// A credit whose receipt cannot be enqueued leaves the money recorded. The
+/// retry sends that receipt once, from the journal the first pass wrote, without
+/// appending a second ledger line or moving the date again.
+#[test]
+fn a_credit_receipt_that_cannot_leave_is_sent_once_on_the_retry() {
+    let fix = Fix::new("credit-receipt-retry");
+    let token = approved_paid(&fix, "secretary", "cash");
+    let out = fix.ctl(&[
+        "credit",
+        "--token",
+        &token,
+        "--rail",
+        "cash",
+        "--amount",
+        "20.00",
+        "--received",
+        "2026-10-04",
+    ]);
+    assert!(out.status.success(), "{}", body(&out));
+
+    // The mail path is broken. The credit still settles, and the retryable send
+    // takes its notice line back so a later pass does not read it as sent.
+    fix.enqueuer_fails();
+    let out = fix.drain();
+    assert!(out.status.success(), "{}", body(&out));
+    assert_eq!(payment_lines(&fix).len(), 1, "the ledger was not written");
+    assert!(
+        !fix.read("accounts/secretary/notices.jsonl")
+            .contains("prepaid.receipt"),
+        "a failed enqueue left a notice line: {}",
+        fix.read("accounts/secretary/notices.jsonl")
+    );
+    assert_eq!(fix.intents().len(), 1, "the intent was not kept for retry");
+
+    fix.enqueuer_works();
+    fix.age_failures();
+    let out = fix.drain();
+    assert!(out.status.success(), "{}", body(&out));
+    assert!(fix.intents().is_empty(), "{:?}", fix.intents());
+    assert_eq!(
+        payment_lines(&fix).len(),
+        1,
+        "the retry appended a second ledger line"
+    );
+    assert_eq!(
+        fix.account("secretary")["payment"]["paid_until"],
+        json!("2027-10-04"),
+        "the retry moved the date again"
+    );
+    assert_eq!(
+        fix.read("accounts/secretary/notices.jsonl")
+            .matches("prepaid.receipt")
+            .count(),
+        1,
+        "the retry did not send exactly one receipt: {}",
+        fix.read("accounts/secretary/notices.jsonl")
+    );
+    assert_eq!(
+        fix.sent()
+            .matches("Your payment to kyriakon.net was received")
+            .count(),
+        1,
+        "the receipt did not leave exactly once: {}",
+        fix.sent()
+    );
+}
+
+/// Two shortfalls for one token in the same pass: the first's receipt cannot
+/// leave, and the second changes the balance before the first is retried. The
+/// retry must finish the receipt from the ledger line, not apply its money a
+/// second time.
+#[test]
+fn a_partial_credit_retry_after_another_shortfall_does_not_apply_twice() {
+    let fix = Fix::new("credit-shortfall-receipt-retry");
+    let token = approved_paid(&fix, "secretary", "cash");
+    for received in ["2026-10-04", "2026-10-05"] {
+        let out = fix.ctl(&[
+            "credit",
+            "--token",
+            &token,
+            "--rail",
+            "cash",
+            "--amount",
+            "5.00",
+            "--received",
+            received,
+        ]);
+        assert!(out.status.success(), "{}", body(&out));
+    }
+    assert_eq!(fix.intents().len(), 2, "{:?}", fix.intents());
+
+    // Both receipts fail on the first pass. The money and its ledger lines are
+    // recorded, and the second credit moves the balance after the first.
+    fix.enqueuer_fails();
+    let out = fix.drain();
+    assert!(out.status.success(), "{}", body(&out));
+    assert_eq!(
+        payment_lines(&fix).len(),
+        2,
+        "{}",
+        fix.read("ledger/payments.jsonl")
+    );
+    assert_eq!(
+        fix.account("secretary")["payment"]["balance_gbp"],
+        json!("10.00"),
+        "the second shortfall did not change the balance"
+    );
+    assert_eq!(fix.intents().len(), 2, "an intent was not kept for retry");
+
+    fix.enqueuer_works();
+    fix.age_failures();
+    let out = fix.drain();
+    assert!(out.status.success(), "{}", body(&out));
+    assert!(fix.intents().is_empty(), "{:?}", fix.intents());
+    assert_eq!(
+        payment_lines(&fix).len(),
+        2,
+        "the retry appended a second ledger line: {}",
+        fix.read("ledger/payments.jsonl")
+    );
+    assert_eq!(
+        fix.account("secretary")["payment"]["balance_gbp"],
+        json!("10.00"),
+        "the retry applied the first shortfall again: {}",
+        fix.account("secretary")
+    );
+    assert_eq!(
+        fix.read("accounts/secretary/notices.jsonl")
+            .matches("prepaid.receipt")
+            .count(),
+        2,
+        "the retry did not send both receipts: {}",
+        fix.read("accounts/secretary/notices.jsonl")
+    );
+}
+
 /// Every credit appends the next `seq`, and the line holds no username, contact
 /// address or name: the token is the only join.
 #[test]
