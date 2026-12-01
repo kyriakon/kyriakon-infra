@@ -5376,3 +5376,211 @@ fn group_bootstrap_password() {
         fix.journal()
     );
 }
+
+/// A body whose payment window has closed cannot gain a new mailbox: the
+/// account would be made active and never join the lapse or a later
+/// restoration. The intent settles as a refusal before any account or table is
+/// written, while aliases and upgrades aimed at existing mailboxes leave their
+/// lapsed standing alone.
+#[test]
+fn a_lapsed_group_refuses_a_new_mailbox_but_keeps_existing_ones_lapsed() {
+    let fix = Fix::new("group-lapsed-add");
+    fix.file_group(
+        "parish.example",
+        "parish-secretary",
+        &[
+            ("secretary", "parish-secretary"),
+            ("shared", "parish-secretary"),
+        ],
+        &["parish-secretary", "parish-office"],
+        None,
+    );
+    assert!(fix.drain().status.success());
+    // Let the group's own window reach its close date. Setting the state to
+    // closed directly would skip the pass that stops every mailbox.
+    let path = fix.dir.join("store/groups/parish.example/group.json");
+    let mut group: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    group["payment"]["window"]["closes_at"] = json!("2020-01-01T00:00:00Z");
+    std::fs::write(&path, serde_json::to_vec_pretty(&group).unwrap()).unwrap();
+    assert!(fix.drain().status.success());
+    assert_eq!(fix.account("parish-secretary")["state"], json!("lapsed"));
+    assert_eq!(fix.account("parish-office")["state"], json!("lapsed"));
+
+    let id = fix.file_address(
+        "parish.example",
+        "add-mailbox",
+        "warden",
+        "parish-warden",
+        Some(GOOD_KEY),
+        None,
+    );
+    let out = fix.drain();
+    assert!(out.status.success(), "{}", body(&out));
+    assert!(fix.intents().is_empty(), "{:?}", fix.intents());
+    assert!(
+        fix.journal()
+            .contains("parish.example has lapsed, so parish-warden cannot be added"),
+        "{}",
+        fix.journal()
+    );
+    assert!(
+        !fix.dir
+            .join("store/accounts/parish-warden/account.json")
+            .exists(),
+        "the refused add wrote an account"
+    );
+    assert!(
+        !fix.passwd_file().contains("parish-warden:"),
+        "{}",
+        fix.passwd_file()
+    );
+    let virtuals = fix.table("virtuals");
+    assert!(
+        !virtuals.contains("warden@parish.example"),
+        "the refused add wrote an address: {virtuals}"
+    );
+    assert!(
+        !fix.dir.join("host/authorized_keys/parish-warden").exists(),
+        "the refused add installed a key"
+    );
+    assert!(
+        !fix.dir
+            .join("store/intents")
+            .join(format!("{id}.json"))
+            .exists(),
+        "the settled refusal left its intent"
+    );
+
+    // An alias and an upgrade change tables, not a mailbox's standing: the
+    // existing lapsed mailboxes stay lapsed.
+    fix.file_address(
+        "parish.example",
+        "add-alias",
+        "warden-alias",
+        "parish-secretary",
+        None,
+        None,
+    );
+    fix.file_address(
+        "parish.example",
+        "upgrade",
+        "shared",
+        "parish-office",
+        Some(GOOD_KEY),
+        None,
+    );
+    let out = fix.drain();
+    assert!(out.status.success(), "{}", body(&out));
+    assert_eq!(fix.account("parish-secretary")["state"], json!("lapsed"));
+    assert_eq!(fix.account("parish-office")["state"], json!("lapsed"));
+    assert!(
+        fix.table("virtuals")
+            .contains("warden-alias@parish.example: parish-secretary"),
+        "{}",
+        fix.table("virtuals")
+    );
+}
+
+/// A free body has no payment window, so adding a mailbox is not blocked by the
+/// lapse guard.
+#[test]
+fn a_free_group_still_adds_a_mailbox() {
+    let fix = Fix::new("group-free-add");
+    fix.file_group(
+        "parish.example",
+        "parish-secretary",
+        &[("secretary", "parish-secretary")],
+        &["parish-secretary"],
+        None,
+    );
+    assert!(fix.drain().status.success());
+    let path = fix.dir.join("store/groups/parish.example/group.json");
+    let mut group: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    group["payment"]["no_charge"] = json!(true);
+    group["payment"]["window"] = Value::Null;
+    group["payment"]["paid_until"] = Value::Null;
+    std::fs::write(&path, serde_json::to_vec_pretty(&group).unwrap()).unwrap();
+
+    fix.file_address(
+        "parish.example",
+        "add-mailbox",
+        "office",
+        "parish-office",
+        Some(GOOD_KEY),
+        None,
+    );
+    let out = fix.drain();
+    assert!(out.status.success(), "{}", body(&out));
+    assert_eq!(fix.account("parish-office")["state"], json!("active"));
+    assert!(
+        fix.table("virtuals")
+            .contains("office@parish.example: parish-office"),
+        "{}",
+        fix.table("virtuals")
+    );
+}
+
+/// A first pass can push a mailbox into the group's list before it writes the
+/// account record. A retry after the group lapses must judge the mailbox by the
+/// record, not the list, or the retry creates an active account in a lapsed
+/// body.
+#[test]
+fn a_lapsed_group_refuses_a_listed_mailbox_with_no_account() {
+    let fix = Fix::new("group-lapsed-listed-accountless");
+    fix.file_group(
+        "parish.example",
+        "parish-secretary",
+        &[
+            ("secretary", "parish-secretary"),
+            ("warden", "parish-warden"),
+        ],
+        &["parish-secretary", "parish-warden"],
+        None,
+    );
+    assert!(fix.drain().status.success());
+    // The failed first pass: the group lists the mailbox, but no record says
+    // the mailbox exists.
+    std::fs::remove_dir_all(fix.dir.join("store/accounts/parish-warden")).unwrap();
+    let path = fix.dir.join("store/groups/parish.example/group.json");
+    let mut group: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    group["payment"]["window"]["closes_at"] = json!("2020-01-01T00:00:00Z");
+    std::fs::write(&path, serde_json::to_vec_pretty(&group).unwrap()).unwrap();
+    assert!(fix.drain().status.success());
+    assert_eq!(fix.account("parish-secretary")["state"], json!("lapsed"));
+    assert!(!fix
+        .dir
+        .join("store/accounts/parish-warden/account.json")
+        .exists());
+
+    for action in ["add-mailbox", "upgrade"] {
+        let id = fix.file_address(
+            "parish.example",
+            action,
+            "warden",
+            "parish-warden",
+            Some(GOOD_KEY),
+            None,
+        );
+        let out = fix.drain();
+        assert!(out.status.success(), "{action}: {}", body(&out));
+        assert!(
+            fix.journal()
+                .contains("parish.example has lapsed, so parish-warden cannot be added"),
+            "{action}: {}",
+            fix.journal()
+        );
+        assert!(
+            !fix.dir
+                .join("store/accounts/parish-warden/account.json")
+                .exists(),
+            "{action}: the refused change wrote an account"
+        );
+        assert!(
+            !fix.dir
+                .join("store/intents")
+                .join(format!("{id}.json"))
+                .exists(),
+            "{action}: the settled refusal left its intent"
+        );
+    }
+}
