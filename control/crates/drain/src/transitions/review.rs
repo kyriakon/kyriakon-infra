@@ -1011,7 +1011,7 @@ async fn approve_group(
     // The recipient is read before the journal and the intent for the same
     // reason the person path does it: an address that cannot be mailed is a
     // refusal, not a group half-made and an applicant never told.
-    let to = group_recipient(record, &site_owner, &domain)?;
+    let to = group_recipient(record, &addresses, &site_owner, &domain)?;
     // Names, before the journal line and the intent: a reserved or taken name is
     // a refusal the reviewer has to take back to the applicant, not an approval
     // that started.
@@ -1821,8 +1821,8 @@ fn with_confirmation(
 
 /// The body's approval mail: the payment note and the DNS recipe, plus the
 /// durable-medium confirmation when no address outside the platform was given.
-/// `group_recipient` falls back to the site owner's mailbox on the body's own
-/// domain, so that mailbox is where the confirmation has to reach.
+/// `group_recipient` falls back to the address the group's table gives the site
+/// owner, so that mailbox is where the confirmation has to reach.
 fn group_approval_body(
     cfg: &DrainConfig,
     record: &Record,
@@ -2147,9 +2147,9 @@ mod tests {
         assert!(body.contains("the whole group"), "{body}");
     }
 
-    /// `group_recipient` falls back to the site owner's mailbox on the body's
-    /// domain, so a body with no outside address gets the same confirmation
-    /// there, in its approval mail.
+    /// `group_recipient` falls back to the address the group's table gives the
+    /// site owner, so a body with no outside address gets the same
+    /// confirmation there, in its approval mail.
     #[test]
     fn a_group_approval_mail_carries_the_confirmation_when_there_is_no_outside_address() {
         let cfg = test_config();

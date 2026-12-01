@@ -2403,6 +2403,11 @@ pub struct Certificate {
 pub struct GroupAddress {
     pub address: String,
     pub mailbox: String,
+    /// Whether the address is the mailbox's own (`localpart: own`) rather than
+    /// an alias into it. Not part of the signed payload: provisioning acts on
+    /// the route, and the only reader is the choice of a notice recipient.
+    #[serde(default)]
+    pub own: bool,
 }
 
 /// The payment block `groups/<domain>/group.json` carries: the rail the

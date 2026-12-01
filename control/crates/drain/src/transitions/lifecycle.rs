@@ -10,8 +10,9 @@ use super::boxrun::{
     run_script, run_script_with_stdin, write_public_key,
 };
 use super::groups::{
-    account_on_box, application_token, close_group_tokens, group_record, hold_name,
-    remove_addresses, remove_group_record, remove_senders_for_domain, take_group_down,
+    account_on_box, application_token, close_group_tokens, delivering_addresses, group_addresses,
+    group_record, hold_name, remove_addresses, remove_group_record, remove_senders_for_domain,
+    take_group_down,
 };
 use super::payments::{resolve_payment, token_join};
 use super::Error as Transitions;
@@ -32,8 +33,8 @@ use kyriakon_control_core::payments::rails::rail_instructions;
 use kyriakon_control_core::payments::target::PaymentTarget;
 use kyriakon_control_core::store::journal::Journal;
 use kyriakon_control_core::store::{
-    self, Account, ApplicationRef, GroupRecord, PasswordLink, Payment, Record, RotationEvent,
-    RotationNotice, Store, UploadKey, Window,
+    self, Account, ApplicationRef, GroupAddress, GroupRecord, PasswordLink, Payment, Record,
+    RotationEvent, RotationNotice, Store, UploadKey, Window,
 };
 use kyriakon_control_core::util;
 use serde_json::json;
@@ -48,15 +49,33 @@ mod error;
 pub use self::error::Error;
 
 /// The address a body's approval notice goes to. A body has no account of the
-/// applicant's own, so the fallback is the site owner's mailbox on the body's
-/// domain rather than the person path's `username@kyriakon.net`, which the drain
-/// never makes for a body.
+/// applicant's own, so the fallback is the address the group's table gives the
+/// site owner, never the person path's `username@kyriakon.net` or a localpart
+/// invented from the login: neither is a route the drain makes.
 pub(super) fn group_recipient(
     record: &Record,
+    addresses: &[GroupAddress],
     site_owner: &str,
     domain: &str,
 ) -> Result<String, Transitions> {
-    Ok(outside_address(record)?.unwrap_or_else(|| format!("{site_owner}@{domain}")))
+    if let Some(to) = outside_address(record)? {
+        return Ok(to);
+    }
+    addresses
+        .iter()
+        .find(|address| address.own && address.mailbox == site_owner)
+        .or_else(|| {
+            addresses
+                .iter()
+                .find(|address| address.mailbox == site_owner)
+        })
+        .map(|address| format!("{}@{domain}", address.address))
+        .ok_or_else(|| {
+            Transitions::Lifecycle(Error::NoRoute {
+                owner: site_owner.to_string(),
+                domain: domain.to_string(),
+            })
+        })
 }
 
 /// The site owner's mailbox on the body's own domain. Unlike the person path's
@@ -1264,16 +1283,54 @@ fn valid_contact(address: Option<&str>) -> Option<String> {
         .map(str::to_string)
 }
 
+/// The address a group's mail table currently delivers to `mailbox`. The `own`
+/// row the group provisioned is preferred while the retained application copy
+/// still names it, and only when the table still delivers there: an alias may
+/// have been repointed since its mailbox was made. `None` when no line on the
+/// domain delivers into the mailbox.
+fn group_route(
+    cfg: &DrainConfig,
+    copy: Option<&Record>,
+    domain: &str,
+    mailbox: &str,
+) -> Result<Option<String>, Transitions> {
+    let own = copy
+        .and_then(|copy| group_addresses(copy).ok())
+        .and_then(|(addresses, _)| {
+            addresses
+                .into_iter()
+                .find(|address| address.own && address.mailbox == mailbox)
+        })
+        .map(|address| format!("{}@{domain}", address.address));
+    let delivering =
+        delivering_addresses(&cfg.virtuals, domain, mailbox).map_err(Transitions::from)?;
+    if let Some(own) = own {
+        if delivering.iter().any(|route| route == &own) {
+            return Ok(Some(own));
+        }
+    }
+    Ok(delivering.into_iter().next())
+}
+
 /// The address a group's lifecycle notice goes to: the site owner's account
 /// first, then the application copy the approval left in their directory,
 /// because provisioning writes a group mailbox's account without an outside
 /// address of its own. Both are read through the typed accessors of #554, and
-/// both are held to the same validation rule as a person's notice.
+/// both are held to the same validation rule as a person's notice. Without an
+/// outside address the notice follows the route the mail table actually
+/// delivers, not a localpart formed from the account name.
 async fn group_notice_address(
+    cfg: &DrainConfig,
     store: &Store,
     group: &GroupRecord,
-) -> Result<Option<String>, store::Error> {
-    let Some(account) = store.account(&group.site_owner).await? else {
+) -> Result<Option<String>, Transitions> {
+    let Some(account) = store.account(&group.site_owner).await.map_err(|source| {
+        Transitions::Lifecycle(Error::NoAddressee {
+            domain: group.domain.clone(),
+            source,
+        })
+    })?
+    else {
         return Ok(None);
     };
     if let Some(to) = valid_contact(account.outside_address.as_deref()) {
@@ -1281,12 +1338,27 @@ async fn group_notice_address(
     }
     let copy = store
         .account_application_text(&group.site_owner)
-        .await?
+        .await
+        .map_err(|source| {
+            Transitions::Lifecycle(Error::NoAddressee {
+                domain: group.domain.clone(),
+                source,
+            })
+        })?
         .and_then(|text| serde_json::from_str::<Record>(&text).ok());
-    let from_copy = copy.and_then(|copy| valid_contact(copy.outside_address.as_deref()));
-    Ok(Some(
-        from_copy.unwrap_or_else(|| account.platform_address()),
-    ))
+    if let Some(to) = copy
+        .as_ref()
+        .and_then(|copy| valid_contact(copy.outside_address.as_deref()))
+    {
+        return Ok(Some(to));
+    }
+    match group_route(cfg, copy.as_ref(), &group.domain, &group.site_owner)? {
+        Some(to) => Ok(Some(to)),
+        None => Err(Transitions::Lifecycle(Error::NoRoute {
+            owner: group.site_owner.clone(),
+            domain: group.domain.clone(),
+        })),
+    }
 }
 
 /// The recipient a group's lifecycle notice takes, or `None` when the site
@@ -1300,7 +1372,7 @@ async fn group_notice_recipient(
     journal: &Journal,
     group: &GroupRecord,
 ) -> Option<String> {
-    match group_notice_address(store, group).await {
+    match group_notice_address(cfg, store, group).await {
         Ok(Some(to)) => Some(to),
         Ok(None) => {
             report_record(
@@ -1317,19 +1389,8 @@ async fn group_notice_recipient(
             .await;
             None
         }
-        Err(source) => {
-            report_record(
-                cfg,
-                store,
-                journal,
-                "account",
-                &group.site_owner,
-                &Transitions::Lifecycle(Error::NoAddressee {
-                    domain: group.domain.clone(),
-                    source,
-                }),
-            )
-            .await;
+        Err(error) => {
+            report_record(cfg, store, journal, "account", &group.site_owner, &error).await;
             None
         }
     }
@@ -3031,19 +3092,34 @@ pub async fn test_mail(
     ))
 }
 
-/// The addresses a notice about this account goes to: its own platform
-/// address, and the contact address when the member gave one. The platform
-/// address is derived from the mailbox and its group's domain, so a body's
-/// mailbox is not told to write to `@kyriakon.net`.
-fn account_addresses(account: &Account) -> Vec<String> {
-    let own = account.platform_address();
+/// The addresses a notice about this account goes to: the route the mail table
+/// currently delivers to its mailbox, and the contact address when the member
+/// gave one. A group mailbox's route is read from the table, because its
+/// localpart need not be the account name and an alias may have been
+/// repointed; a person's is their own platform address. A group mailbox the
+/// table no longer delivers to is an error, not an address invented from the
+/// login that would silently reach nobody.
+fn account_addresses(cfg: &DrainConfig, account: &Account) -> Result<Vec<String>, Transitions> {
+    let own = match account.group.as_deref() {
+        Some(domain) => delivering_addresses(&cfg.virtuals, domain, &account.username)
+            .map_err(Transitions::from)?
+            .into_iter()
+            .next()
+            .ok_or_else(|| {
+                Transitions::Lifecycle(Error::NoRoute {
+                    owner: account.username.clone(),
+                    domain: domain.to_string(),
+                })
+            })?,
+        None => account.platform_address(),
+    };
     let mut out = vec![own];
     if let Some(outside) = account.outside_address.as_deref() {
         if out.iter().all(|own| own != outside) {
             out.push(outside.to_string());
         }
     }
-    out
+    Ok(out)
 }
 
 /// One notice to every address the account holds. The record is deduplicated on
@@ -3061,7 +3137,8 @@ async fn rotation_notices(
     subject: &str,
     body: &str,
 ) -> Result<(), Transitions> {
-    for (i, to) in account_addresses(account).iter().enumerate() {
+    let addresses = account_addresses(cfg, account)?;
+    for (i, to) in addresses.iter().enumerate() {
         let kind = if i == 0 {
             format!("{notice_type}.{request}")
         } else {

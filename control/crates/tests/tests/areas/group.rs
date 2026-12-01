@@ -173,10 +173,7 @@ fn a_body_approval_without_an_outside_address_carries_the_confirmation() {
 
     let sent = fix.sent();
     assert_eq!(sent.matches("was confirmed").count(), 0, "{sent}");
-    assert!(
-        sent.contains("To: parish-secretary@parish.example"),
-        "{sent}"
-    );
+    assert!(sent.contains("To: secretary@parish.example"), "{sent}");
     assert!(sent.contains("GBP 40.00"), "{sent}");
     assert!(
         sent.contains("consumer\nright to cancel within fourteen days does not apply"),
@@ -844,12 +841,10 @@ fn a_body_approval_email_carries_the_dns_recipe() {
     ] {
         assert!(sent.contains(needle), "{needle:?} missing:\n{sent}");
     }
-    // A body has no account of the applicant's own, so the fallback is the site
-    // owner's mailbox on the body's domain.
-    assert!(
-        sent.contains("To: parish-secretary@parish.example"),
-        "{sent}"
-    );
+    // A body has no account of the applicant's own, so the fallback is the
+    // address the group's table gives the site owner, not one formed from the
+    // account name.
+    assert!(sent.contains("To: secretary@parish.example"), "{sent}");
 }
 
 /// A broken zone is notified once per outage to the application's DNS contact,
@@ -4003,10 +3998,11 @@ fn a_group_notice_follows_the_site_owners_outside_address() {
     }
 }
 
-/// With no address outside the platform the group notices still reach the site
-/// owner at their mailbox on the group's own domain.
+/// With no address outside the platform the group notices reach the site owner
+/// at the address the mail table delivers to their mailbox, not at a localpart
+/// formed from the account name.
 #[test]
-fn a_group_notice_without_an_outside_address_goes_to_the_platform_mailbox() {
+fn a_group_notice_without_an_outside_address_goes_to_the_mailboxs_own_address() {
     let fix = Fix::new("group-notice-platform");
     fix.file_group(
         "parish.example",
@@ -4035,9 +4031,192 @@ fn a_group_notice_without_an_outside_address_goes_to_the_platform_mailbox() {
         .find(|line| line.contains("group.lapsed"))
         .unwrap_or_else(|| panic!("group.lapsed is not recorded: {notices}"))
         .to_string();
+    assert!(lapsed.contains("secretary@parish.example"), "{lapsed}");
     assert!(
-        lapsed.contains("parish-secretary@parish.example"),
+        !lapsed.contains("parish-secretary@parish.example"),
+        "the notice invented an address from the login: {lapsed}"
+    );
+}
+
+/// A body's address localpart need not be the account name: the approval and
+/// the group's later notices follow the route the table actually delivers, not
+/// an address formed from the login.
+#[test]
+fn a_group_whose_address_differs_from_the_login_notices_its_own_address() {
+    let fix = Fix::new("group-address-not-login");
+    let mut record = fix.filed_body("warden");
+    record["domain"] = json!("example.invalid");
+    record["answers"]["body_domain"] = json!("example.invalid");
+    record["answers"]["body_addresses"] = json!("office: own");
+    record["answers"]["body_account_names"] = json!("parish-office");
+    record["mail_keys"] = json!([{
+        "mailbox": "parish-office",
+        "fingerprint": "1111 2222 3333 4444",
+        "material": "-----BEGIN PGP PUBLIC KEY BLOCK-----\nxx\n-----END PGP PUBLIC KEY BLOCK-----",
+        "verdict": "works"
+    }]);
+    fix.rewrite_record(&record);
+    fix.file_application(&record);
+    assert!(fix.drain().status.success());
+    fix.decide("approve", "warden");
+    let out = fix.drain();
+    assert!(out.status.success(), "{}", body(&out));
+    assert!(!fix.journal().contains("\"failed\""), "{}", fix.journal());
+
+    // The table routes the address to the mailbox, and no address is formed
+    // from the account name.
+    let virtuals = fix.table("virtuals");
+    assert!(
+        virtuals.contains("office@example.invalid: parish-office"),
+        "{virtuals}"
+    );
+    assert!(
+        !virtuals.contains("parish-office@example.invalid"),
+        "{virtuals}"
+    );
+
+    // The approval mail's fallback is the site owner's own address.
+    let sent = fix.sent();
+    assert!(sent.contains("To: office@example.invalid"), "{sent}");
+    assert!(
+        !sent.contains("To: parish-office@example.invalid"),
+        "{sent}"
+    );
+
+    // The lapse notice follows the same route.
+    let mut group: Value =
+        serde_json::from_str(&fix.read("groups/example.invalid/group.json")).unwrap();
+    group["payment"]["window"]["closes_at"] = json!(kyriakon_control_core::util::after_days(-10));
+    std::fs::write(
+        fix.dir.join("store/groups/example.invalid/group.json"),
+        serde_json::to_vec_pretty(&group).unwrap(),
+    )
+    .unwrap();
+    assert!(fix.drain().status.success());
+    let notices = fix.read("accounts/parish-office/notices.jsonl");
+    let lapsed = notices
+        .lines()
+        .find(|line| line.contains("group.lapsed"))
+        .unwrap_or_else(|| panic!("group.lapsed is not recorded: {notices}"))
+        .to_string();
+    assert!(lapsed.contains("office@example.invalid"), "{lapsed}");
+    assert!(
+        !lapsed.contains("parish-office@example.invalid"),
         "{lapsed}"
+    );
+}
+
+/// A handover changes which address delivers to the site owner. The next
+/// notice follows the new owner's route, and the departing mailbox's address is
+/// gone with its account.
+#[test]
+fn a_group_notice_follows_the_owners_delivering_address_after_a_handover() {
+    let fix = Fix::new("group-notice-handover");
+    fix.file_group(
+        "example.invalid",
+        "parish-office",
+        &[("office", "parish-office"), ("clerk", "parish-clerk")],
+        &["parish-office", "parish-clerk"],
+        None,
+    );
+    assert!(fix.drain().status.success());
+
+    let mut group: Value =
+        serde_json::from_str(&fix.read("groups/example.invalid/group.json")).unwrap();
+    group["payment"]["window"]["closes_at"] = json!(kyriakon_control_core::util::after_days(-10));
+    std::fs::write(
+        fix.dir.join("store/groups/example.invalid/group.json"),
+        serde_json::to_vec_pretty(&group).unwrap(),
+    )
+    .unwrap();
+    assert!(fix.drain().status.success());
+    let notices = fix.read("accounts/parish-office/notices.jsonl");
+    let lapsed = notices
+        .lines()
+        .find(|line| line.contains("group.lapsed"))
+        .unwrap_or_else(|| panic!("group.lapsed is not recorded: {notices}"))
+        .to_string();
+    assert!(lapsed.contains("office@example.invalid"), "{lapsed}");
+    assert!(
+        !lapsed.contains("parish-office@example.invalid"),
+        "{lapsed}"
+    );
+
+    // The site owner hands over to the other mailbox. The old route goes with
+    // the old account.
+    fix.file_address(
+        "example.invalid",
+        "remove",
+        "",
+        "parish-office",
+        None,
+        Some("parish-clerk"),
+    );
+    let out = fix.drain();
+    assert!(out.status.success(), "{}", body(&out));
+    let virtuals = fix.table("virtuals");
+    assert!(!virtuals.contains("office@example.invalid"), "{virtuals}");
+    assert!(
+        virtuals.contains("clerk@example.invalid: parish-clerk"),
+        "{virtuals}"
+    );
+
+    let mut group: Value =
+        serde_json::from_str(&fix.read("groups/example.invalid/group.json")).unwrap();
+    group["grace_until"] = json!(kyriakon_control_core::util::date_after_days(29));
+    std::fs::write(
+        fix.dir.join("store/groups/example.invalid/group.json"),
+        serde_json::to_vec_pretty(&group).unwrap(),
+    )
+    .unwrap();
+    assert!(fix.drain().status.success());
+    let notices = fix.read("accounts/parish-clerk/notices.jsonl");
+    let grace = notices
+        .lines()
+        .find(|line| line.contains("group.grace"))
+        .unwrap_or_else(|| panic!("group.grace is not recorded: {notices}"))
+        .to_string();
+    assert!(grace.contains("clerk@example.invalid"), "{grace}");
+    assert!(!grace.contains("parish-clerk@example.invalid"), "{grace}");
+    assert!(!grace.contains("office@example.invalid"), "{grace}");
+}
+
+/// A group mailbox's mail-key notice goes to the address the table delivers to
+/// it, not to its account name at the group's domain.
+#[test]
+fn a_group_mailbox_rotation_notice_follows_its_delivering_address() {
+    let fix = Fix::new("group-rotation-address");
+    fix.file_group(
+        "example.invalid",
+        "parish-office",
+        &[("office", "parish-office")],
+        &["parish-office"],
+        None,
+    );
+    assert!(fix.drain().status.success());
+    fix.amend_account("parish-office", |account| {
+        account["outside_address"] = Value::Null;
+        account["mail_key"] = json!("AAAA");
+    });
+    std::fs::write(fix.dir.join("sent"), "").unwrap();
+
+    let key = fixture("generated-clean.asc");
+    fix.file_page_action(
+        "mail-key",
+        "parish-office",
+        json!({"action": "replace", "material": key, "signature": ""}),
+    );
+    let out = fix.drain();
+    assert!(out.status.success(), "{}", body(&out));
+    let sent = fix.sent();
+    assert!(
+        sent.contains("Confirm the replacement of your mail key"),
+        "{sent}"
+    );
+    assert!(sent.contains("To: office@example.invalid"), "{sent}");
+    assert!(
+        !sent.contains("To: parish-office@example.invalid"),
+        "{sent}"
     );
 }
 
