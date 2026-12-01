@@ -991,7 +991,7 @@ async fn invoice_paid(
     journal: &Journal,
     object: &Value,
 ) -> Result<Settled, Transitions> {
-    let Some(subscription) = object.get("subscription").and_then(Value::as_str) else {
+    let Some(subscription) = invoice_subscription(object) else {
         return Ok(Settled::Ignored);
     };
     let Some(invoice) = object.get("id").and_then(Value::as_str) else {
@@ -1289,7 +1289,7 @@ async fn invoice_payment_failed(
     journal: &Journal,
     object: &Value,
 ) -> Result<Settled, Transitions> {
-    let Some(subscription) = object.get("subscription").and_then(Value::as_str) else {
+    let Some(subscription) = invoice_subscription(object) else {
         return Ok(Settled::Ignored);
     };
     let Some(target) = target_for_subscription(cfg, store, journal, subscription).await? else {
@@ -1346,7 +1346,7 @@ async fn invoice_payment_action_required(
     journal: &Journal,
     object: &Value,
 ) -> Result<Settled, Transitions> {
-    let Some(subscription) = object.get("subscription").and_then(Value::as_str) else {
+    let Some(subscription) = invoice_subscription(object) else {
         return Ok(Settled::Ignored);
     };
     let Some(target) = target_for_subscription(cfg, store, journal, subscription).await? else {
@@ -1463,7 +1463,7 @@ async fn invoice_upcoming(
     journal: &Journal,
     object: &Value,
 ) -> Result<Settled, Transitions> {
-    let Some(subscription) = object.get("subscription").and_then(Value::as_str) else {
+    let Some(subscription) = invoice_subscription(object) else {
         return Ok(Settled::Ignored);
     };
     let Some(target) = target_for_subscription(cfg, store, journal, subscription).await? else {
@@ -1642,6 +1642,231 @@ mod tests {
         ] {
             assert_eq!(link(url), None, "{url:?} was offered as the invoice page");
         }
+    }
+
+    /// A paid invoice as endpoints pinned before `2025-03-31.basil` send it.
+    fn legacy_invoice(invoice: &str) -> Value {
+        json!({
+            "id": invoice,
+            "currency": "gbp",
+            "amount_paid": 2000,
+            "status_transitions": { "paid_at": 1_760_000_000 },
+            "subscription": "sub_1088",
+        })
+    }
+
+    /// The same invoice in the `2025-03-31.basil` shape: the top-level field
+    /// is gone and the id lives under the subscription parent.
+    fn basil_invoice(invoice: &str) -> Value {
+        json!({
+            "id": invoice,
+            "currency": "gbp",
+            "amount_paid": 2000,
+            "status_transitions": { "paid_at": 1_760_000_000 },
+            "parent": {
+                "type": "subscription_details",
+                "subscription_details": { "subscription": "sub_1088" }
+            },
+        })
+    }
+
+    #[test]
+    fn an_invoice_names_its_subscription_in_both_endpoint_shapes() {
+        assert_eq!(
+            invoice_subscription(&legacy_invoice("in_1088_legacy")),
+            Some("sub_1088")
+        );
+        assert_eq!(
+            invoice_subscription(&basil_invoice("in_1088_basil")),
+            Some("sub_1088")
+        );
+        // A manual invoice has nothing billing it, and a quote parent is not a
+        // subscription even when a look-alike block is beside it.
+        assert_eq!(
+            invoice_subscription(&json!({ "id": "in_manual", "parent": null })),
+            None
+        );
+        assert_eq!(
+            invoice_subscription(&json!({
+                "id": "in_quote",
+                "parent": {
+                    "type": "quote_details",
+                    "subscription_details": { "subscription": "sub_quote" }
+                },
+            })),
+            None
+        );
+    }
+
+    /// A card account already attached to `sub_1088`, with no paid year yet.
+    fn billing_account() -> Account {
+        Account {
+            version: 1,
+            username: "basil".to_string(),
+            state: Standing::Active,
+            decision: "approve".to_string(),
+            decided_at: "2026-01-01T00:00:00Z".to_string(),
+            rail: "card".to_string(),
+            no_charge: false,
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+            hold_until: None,
+            payment: Some(store::Payment {
+                token_ref: Some("KYR-1088-TEST".to_string()),
+                paid_until: None,
+                stripe: store::StripeBilling {
+                    subscription: Some("sub_1088".to_string()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
+            legacy_payment: store::FlatPayment::default(),
+            outside_address: None,
+            certificates: Vec::new(),
+            site_served: None,
+            capsule_served: None,
+            space_used: None,
+            upload_keys: Vec::new(),
+            mail_key: None,
+            rotation: None,
+            rotation_notices: Vec::new(),
+            suspension_reason: None,
+            password_link: None,
+            group: None,
+            closing_until: None,
+            closing_prior_state: None,
+            closing_refunded: false,
+            closing_stopped_renewal: false,
+            grace_until: None,
+            notice_stopped: None,
+        }
+    }
+
+    /// The scripts the drain shells out to: one answers as the Stripe API for
+    /// `sub_1088`, the other accepts a notice. Neither is the script's own
+    /// self-test: these are process stubs for the transition, which really does
+    /// spawn them.
+    fn stripe_cfg(name: &str) -> DrainConfig {
+        let dir = std::env::temp_dir().join(format!("stripe-1088-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cfg = quota_config(&dir);
+        std::fs::create_dir_all(&cfg.scripts).unwrap();
+        for (script, body) in [
+            (
+                "stripe-api.sh",
+                "#!/bin/sh\nprintf '%s' '{\"id\":\"sub_1088\",\"status\":\"active\",\"customer\":\"cus_1088\",\"current_period_end\":1790000000}'\n",
+            ),
+            // Drain stdin before exiting. A stub that exits without reading can
+            // close the pipe while the parent is still writing the message, and
+            // the write then fails with EPIPE on a host where the child wins
+            // that race (seen on OpenBSD).
+            ("enqueuer.sh", "#!/bin/sh\ncat >/dev/null\nexit 0\n"),
+        ] {
+            let path = std::path::Path::new(&cfg.scripts).join(script);
+            std::fs::write(&path, body).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        cfg
+    }
+
+    async fn stored_paid_until(store: &Store) -> Option<String> {
+        store
+            .account("basil")
+            .await
+            .unwrap()
+            .unwrap()
+            .payment
+            .unwrap()
+            .paid_until
+    }
+
+    /// The defect: under `2025-03-31.basil` the subscription is only under the
+    /// invoice's parent. Each shape must extend the year once, and settle the
+    /// same invoice a second time without moving it again.
+    #[tokio::test]
+    async fn a_paid_invoice_credits_one_year_in_either_endpoint_shape() {
+        for (name, invoice) in [
+            ("legacy", legacy_invoice("in_1088_legacy")),
+            ("basil", basil_invoice("in_1088_basil")),
+        ] {
+            let cfg = stripe_cfg(name);
+            let store = Store::new_for_test(&cfg.store_root);
+            store
+                .write_account_record(&billing_account())
+                .await
+                .unwrap();
+            let journal = Journal::load(&store).await.unwrap();
+
+            assert!(
+                matches!(
+                    invoice_paid(&cfg, &store, &journal, &invoice).await,
+                    Ok(Settled::Applied)
+                ),
+                "{name}: the invoice did not settle"
+            );
+            let credited = stored_paid_until(&store).await;
+            assert!(credited.is_some(), "{name}: no year was credited");
+
+            assert!(matches!(
+                invoice_paid(&cfg, &store, &journal, &invoice).await,
+                Ok(Settled::Applied)
+            ));
+            assert_eq!(
+                stored_paid_until(&store).await,
+                credited,
+                "{name}: the same invoice credited a second year"
+            );
+        }
+    }
+
+    /// A failed and an action-required invoice carry the same subscription as a
+    /// paid one, so both must find the account through the basil parent.
+    #[tokio::test]
+    async fn basil_failed_and_action_required_invoices_reach_the_subscription() {
+        let cfg = stripe_cfg("states");
+        let store = Store::new_for_test(&cfg.store_root);
+        store
+            .write_account_record(&billing_account())
+            .await
+            .unwrap();
+        let journal = Journal::load(&store).await.unwrap();
+
+        let mut failed = basil_invoice("in_1088_failed");
+        failed["attempt_count"] = json!(2);
+        assert!(matches!(
+            invoice_payment_failed(&cfg, &store, &journal, &failed).await,
+            Ok(Settled::Applied)
+        ));
+        assert_eq!(
+            store
+                .account("basil")
+                .await
+                .unwrap()
+                .unwrap()
+                .payment
+                .unwrap()
+                .stripe
+                .failed_attempts,
+            2
+        );
+
+        let mut action = basil_invoice("in_1088_action");
+        action["attempt_count"] = json!(3);
+        assert!(matches!(
+            invoice_payment_action_required(&cfg, &store, &journal, &action).await,
+            Ok(Settled::Applied)
+        ));
+        assert_eq!(
+            store
+                .account("basil")
+                .await
+                .unwrap()
+                .unwrap()
+                .payment
+                .unwrap()
+                .stripe
+                .failed_attempts,
+            3
+        );
     }
 
     /// The event id becomes a filename under `verified/`, so a body that names
