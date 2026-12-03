@@ -12,24 +12,30 @@
 #
 # Fetch path
 #
-# The default is ssh(1) to the mail box, running exactly `cat` on the report.
-# The narrow scope lives in the box's authorized_keys, not in this script: a
-# dedicated key, forced to that one cat, so the credential cannot open a shell,
-# forward a port, allocate a pty or write anything. Provision it once:
+# The mail box runs one read-only command for a dedicated SSH key.
+# Keep PermitRootLogin off. On the mail box, create a non-wheel account named
+# keyinventory with a locked password and /bin/ksh as its shell.
 #
 #   on the operator host:
 #     ssh-keygen -t ed25519 -N '' -f ~/.ssh/kyriakon-inventory
 #
-#   on the mail box, as root, one line in /root/.ssh/authorized_keys:
-#     restrict,from="<operator address>",command="cat /var/db/kyriakon/key-inventory.json" ssh-ed25519 AAAA... inventory@operator
+#   in the account's root-managed .ssh/authorized_keys:
+#     restrict,from="<operator address>",command="/usr/bin/doas -n /bin/cat /var/db/kyriakon/key-inventory.json" ssh-ed25519 AAAA... inventory@operator
+#
+#   in /etc/doas.conf, after any broader rules:
+#     permit nopass keyinventory as root cmd /bin/cat args /var/db/kyriakon/key-inventory.json
+#
+#   Keep the account home and .ssh root-owned and not group- or world-writable.
+#   Check the doas rule with doas -C and pin the mail box's verified host key in
+#   the operator's known_hosts before the first run.
 #
 #   in the operator's environment file:
-#     export INVENTORY_HOST='mail.kyriakon.net'
+#     export INVENTORY_HOST='keyinventory@mail.kyriakon.net'
 #     export INVENTORY_SSH_ARGS='-i /home/operator/.ssh/kyriakon-inventory'
 #
 # `restrict` is OpenBSD sshd's shorthand for no pty, no forwarding, no agent, no
 # user rc. The forced command ignores whatever the client asks for, so the
-# client's `cat` is replaced by the fixed one. The key cannot write the store
+# client's request is replaced by the fixed command. The key cannot write the store
 # below, and the box holds no credential for the operator host at all. A
 # different transport is INVENTORY_FETCH_CMD, a shell command that prints the
 # report on stdout; the self-test uses it, and an operator whose box is reached
@@ -49,12 +55,14 @@
 #                    accounts and fingerprints only
 #   last-run         the epoch of the last collect run, for --check-liveness
 #   pending/         alerts recorded but not yet handed to the mailer
+#   observation.json an observation being committed after an interrupted run
 #
 # A run that cannot fetch, parse, validate or trust a report alerts and returns
 # 1 without touching last-good.json. The first complete report is recorded as a
 # baseline, not as a change. A later report is compared with the last good
 # point; changes are appended to history and the alert is written to pending/
 # before last-good.json advances, so a change is never lost to a failed alert.
+# A run interrupted between those writes resumes that observation first.
 # Reprocessing the same report is a no-op: identical observations add neither
 # history nor alerts, and a pending alert is retried. A report older than the
 # last good point is treated as stale rather than compared backwards.
@@ -83,9 +91,9 @@
 #
 # Recovery
 #
-#   Fetch or report failure: last-good.json is unchanged. Check the operator
-#   key line on the box, that check-keyring-inventory.sh ran (its crontab is
-#   15 4 * * *), and that the report is mode 0600 root:wheel. Rerun by hand.
+#   Fetch or report failure: last-good.json is unchanged. Check the forced
+#   command, the SSH host key, the doas rule, the daily inventory check at
+#   04:15, and the report's 0600 mode. Rerun collection by hand.
 #
 #   Failed alert: the change is in history.jsonl and pending/. Rerun the same
 #   report (or wait for the next scheduled run) and the pending alert is
@@ -103,11 +111,9 @@
 #
 # Env:
 #   INVENTORY_STORE        operator store (default $HOME/.kyriakon-key-inventory)
-#   INVENTORY_REMOTE       report path on the box
-#                          (default KEYRING_INVENTORY, else /var/db/kyriakon/key-inventory.json)
-#   INVENTORY_HOST         ssh destination (default mail.kyriakon.net)
+#   INVENTORY_HOST         ssh destination (default keyinventory@mail.kyriakon.net)
 #   INVENTORY_SSH          ssh binary (default ssh)
-#   INVENTORY_SSH_ARGS     ssh arguments, word-split (default -o BatchMode=yes -o ConnectTimeout=15)
+#   INVENTORY_SSH_ARGS     extra trusted ssh arguments (word-split)
 #   INVENTORY_FETCH_CMD    command that prints the report, instead of ssh (tests, other transports)
 #   INVENTORY_ALERT_CMD    command that receives an alert body on stdin and must exit 0
 #   MAX_REPORT_AGE         oldest accepted report, seconds (default 129600)
@@ -145,10 +151,9 @@ fi
 . "$script_dir/lib.sh"
 
 store=${INVENTORY_STORE:-${HOME:-/home/operator}/.kyriakon-key-inventory}
-remote_path=${INVENTORY_REMOTE:-${KEYRING_INVENTORY:-/var/db/kyriakon/key-inventory.json}}
-ssh_host=${INVENTORY_HOST:-mail.kyriakon.net}
+ssh_host=${INVENTORY_HOST:-keyinventory@mail.kyriakon.net}
 ssh_cmd=${INVENTORY_SSH:-ssh}
-ssh_args=${INVENTORY_SSH_ARGS:--o BatchMode=yes -o ConnectTimeout=15}
+ssh_args=${INVENTORY_SSH_ARGS:-}
 fetch_cmd=${INVENTORY_FETCH_CMD:-}
 alert_cmd=${INVENTORY_ALERT_CMD:-}
 max_report_age=${MAX_REPORT_AGE:-129600}
@@ -157,7 +162,9 @@ max_run_age=${MAX_RUN_AGE:-129600}
 history_keep=${HISTORY_KEEP:-200}
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/key-inventory-collect.XXXXXX") || exit 2
-trap 'rm -rf "$tmp"' EXIT HUP INT TERM
+locked=no
+trap '[ "$locked" != yes ] || unlock_dir "$store/.lock"; rm -rf "$tmp"' EXIT
+trap 'exit 2' HUP INT TERM
 
 usage() {
 	cat <<'EOF'
@@ -214,9 +221,9 @@ ensure_store() {
 		mkdir "$store/pending" || fatal "cannot create the pending alerts directory"
 	fi
 	chmod 0700 "$store/pending" || fatal "cannot set the pending alerts mode"
-	for file in last-good.json history.jsonl last-run; do
-		[ -e "$store/$file" ] || continue
+	for file in last-good.json history.jsonl last-run observation.json; do
 		[ -L "$store/$file" ] && fatal "the store file is a symlink: $store/$file"
+		[ -e "$store/$file" ] || continue
 		[ -f "$store/$file" ] || fatal "the store file is not regular: $store/$file"
 		chmod 0600 "$store/$file" || fatal "cannot set the store file mode: $store/$file"
 	done
@@ -235,17 +242,54 @@ append_history() {
 	write_atomic "$store/history.jsonl" "" 0600 "$source"
 }
 
-# history_has_observation <observed_at>: a run that recorded the history line
-# but died before advancing last-good must not append the same observation
-# again on the retry.
-history_has_observation() {
-	typeset last
-	[ -s "$store/history.jsonl" ] || return 1
-	last=$(tail -n 1 "$store/history.jsonl") || return 1
-	printf '%s\n' "$last" |
-		jq -e --argjson at "$1" --slurpfile new "$tmp/new.json" \
-			'.observed_at == $at and .accounts == $new[0].accounts' \
-			>/dev/null 2>&1
+# Resume the history, outbox and comparison writes from one private record.
+finish_observation() {
+	typeset record="$store/observation.json" last line kind body
+	[ -f "$record" ] || return 0
+	line=$(cat "$record") || fatal "cannot read the interrupted observation"
+	kind=$(jq -er '.kind | select(. == "baseline" or . == "change")' "$record") ||
+		fatal "cannot read the interrupted observation's kind"
+	last=''
+	if [ -f "$store/history.jsonl" ]; then
+		last=$(tail -n 1 "$store/history.jsonl") || fatal "cannot read the inventory history"
+	fi
+	if [ "$last" != "$line" ]; then
+		append_history "$line" || fatal "cannot record the observation in history"
+	fi
+	if [ "$kind" = change ]; then
+		body=$(jq -r '
+			def row: "  \(.account) \(.fingerprint)";
+			(
+				["delivery key inventory changed (observed_at \(.observed_at))."]
+				+ (if (.added | length) > 0 then ["added:"] + [.added[] | row] else [] end)
+				+ (if (.removed | length) > 0 then ["removed:"] + [.removed[] | row] else [] end)
+				+ (if (.replaced | length) > 0 then
+					["replaced:"] + [.replaced[] | "  \(.account) \(.from) -> \(.to)"]
+					else [] end)
+			) | join("\n")
+		' "$record") || fatal "cannot build the change alert"
+		printf '%s\n' "$body" >&2
+		queue_alert "delivery keys changed" "$body" \
+			"Check whether these changes were expected. If not, compare with the approved accounts and reconcile the keyring." ||
+			fatal "cannot record the change alert; the comparison point was not advanced"
+	fi
+	jq -cS '{version:1, complete:true, observed_at, accounts}' "$record" >"$tmp/advance.json" ||
+		fatal "cannot prepare the comparison point"
+	write_atomic "$store/last-good.json" "" 0600 "$tmp/advance.json" ||
+		fatal "cannot advance the comparison point"
+	rm -f "$record" || fatal "cannot remove the completed observation"
+}
+
+record_observation() {
+	printf '%s\n' "$1" >"$tmp/observe.json" || fatal "cannot prepare the observation"
+	write_atomic "$store/observation.json" "" 0600 "$tmp/observe.json" ||
+		fatal "cannot stage the observation"
+	finish_observation
+}
+
+lock_store() {
+	lock_dir "$store/.lock" 1 || return 1
+	locked=yes
 }
 
 # --- alerts -----------------------------------------------------------------
@@ -351,20 +395,14 @@ fetch_report() {
 		fi
 		return 1
 	fi
-	case "$remote_path" in
-	'' | -* | *[!A-Za-z0-9._/-]*)
-		fatal "INVENTORY_REMOTE is not a plain absolute or relative path: $remote_path"
-		;;
-	esac
 	case "$ssh_host" in
 	'' | -* | *[!A-Za-z0-9._:@-]*)
 		fatal "INVENTORY_HOST is not a plain ssh destination: $ssh_host"
 		;;
 	esac
-	# The remote word is built from a validated path and single-quoted, because
-	# ssh joins the arguments into one remote command line.
 	# shellcheck disable=SC2086 # INVENTORY_SSH_ARGS is a word list by contract
-	if "$ssh_cmd" $ssh_args "$ssh_host" "cat '$remote_path'" \
+	if "$ssh_cmd" -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=yes \
+		-o ServerAliveInterval=15 -o ServerAliveCountMax=2 $ssh_args "$ssh_host" 'read-inventory' \
 		>"$tmp/report.raw" 2>"$err"; then
 		return 0
 	fi
@@ -375,7 +413,9 @@ fetch_report() {
 # account/fingerprint shapes with no repeated account. Sets observed_at.
 validate_report() {
 	typeset report="$1" verdict shape
-	verdict=$(jq -r '
+	verdict=$(jq -rs '
+		if length != 1 then "bad:the input must contain one report only"
+		else .[0] |
 		if type != "object" then "bad:the report is not a JSON object"
 		elif (.version | type) != "number" or .version != 1 then
 			"bad:version is not 1"
@@ -384,11 +424,11 @@ validate_report() {
 		elif .complete != true then
 			"incomplete:the box reported an incomplete inventory"
 		elif (.observed_at | type) != "number" or
-			(.observed_at | floor) != .observed_at then
-			"bad:observed_at is not a whole number"
+			(.observed_at | floor) != .observed_at or .observed_at < 0 then
+			"bad:observed_at is not a non-negative whole number"
 		elif (.accounts | type) != "array" then
 			"bad:accounts is not an array"
-		else "ok:" end
+		else "ok:" end end
 	' "$report" 2>/dev/null) ||
 		report_problem "inventory report malformed" \
 			"The report does not parse as JSON. The last good point was kept."
@@ -415,9 +455,7 @@ validate_report() {
 		elif any(.[]; (.account | type) != "string") then
 			"bad:an account name is not a string"
 		elif any(.[];
-			((.account | test("^[A-Za-z0-9][A-Za-z0-9._+-]*$")) | not)
-			or (.account | length) > 64
-			or (.account | contains("\n"))) then
+			(.account | test("\\A[a-z0-9]([a-z0-9-]{0,29}[a-z0-9])?\\z") | not)) then
 			"bad:an account name has an unexpected shape"
 		elif any(.[]; (.fingerprint | type) != "string") then
 			"bad:a fingerprint is not a string"
@@ -444,7 +482,8 @@ validate_report() {
 	esac
 
 	observed_at=$(jq -r '.observed_at' "$report") || fatal "cannot read observed_at"
-	is_uint "$observed_at" || fatal "observed_at is not a non-negative integer"
+	is_uint "$observed_at" ||
+		report_problem "inventory report malformed" "The observation time is not usable."
 }
 
 # check_freshness <report>: plausible relative to now, and not older than the
@@ -482,10 +521,12 @@ check_freshness() {
 
 collect() {
 	typeset report="$tmp/report.raw" new="$tmp/new.json" line change body
-	typeset last_at detail
+	typeset last_at=-1 detail
 
 	validate_config
 	ensure_store
+	lock_store || fatal "another collection or alert delivery holds the store lock"
+	finish_observation
 	printf '%s\n' "$(date +%s)" >"$tmp/last-run" ||
 		fatal "cannot record the run marker"
 	write_atomic "$store/last-run" "" 0600 "$tmp/last-run" ||
@@ -545,6 +586,10 @@ $detail"
 		fi
 		exit 0
 	fi
+	if [ "$observed_at" -eq "$last_at" ]; then
+		report_problem "inventory report malformed" \
+			"Two different inventories have the same observation time. The last good point was kept."
+	fi
 
 	if [ ! -f "$store/last-good.json" ]; then
 		[ -s "$store/history.jsonl" ] &&
@@ -555,9 +600,7 @@ $detail"
 			 observed_at: $new[0].observed_at, accounts: $new[0].accounts,
 			 added: [], removed: [], replaced: []}
 		') || fatal "cannot build the baseline history record"
-		append_history "$line" || fatal "cannot write the baseline history"
-		write_atomic "$store/last-good.json" "" 0600 "$new" ||
-			fatal "cannot install the baseline comparison point"
+		record_observation "$line"
 		if ! deliver_pending; then
 			exit 1
 		fi
@@ -567,19 +610,15 @@ $detail"
 	change="$tmp/change.json"
 	jq -cS -n --slurpfile old "$store/last-good.json" --slurpfile new "$new" '
 		($old[0].accounts) as $o | ($new[0].accounts) as $n |
+		INDEX($o[]; .account) as $old_by_name |
+		INDEX($n[]; .account) as $new_by_name |
 		{
-			added: [
-				$n[] | . as $row
-				| select(all($o[]; .account != $row.account))
-			],
-			removed: [
-				$o[] | . as $row
-				| select(all($n[]; .account != $row.account))
-			],
+			added: [$n[] | select($old_by_name[.account] == null)],
+			removed: [$o[] | select($new_by_name[.account] == null)],
 			replaced: [
-				$n[] | . as $newrow
-				| $o[] | select(.account == $newrow.account and .fingerprint != $newrow.fingerprint)
-				| {account: .account, from: .fingerprint, to: $newrow.fingerprint}
+				$n[] | . as $row | $old_by_name[.account] |
+				select(. != null and .fingerprint != $row.fingerprint) |
+				{account: .account, from: .fingerprint, to: $row.fingerprint}
 			]
 		}
 	' >"$change" || fatal "cannot compare the report with the last good point"
@@ -603,56 +642,40 @@ $detail"
 		+ {added: $change[0].added, removed: $change[0].removed,
 		   replaced: $change[0].replaced}
 	') || fatal "cannot build the change history record"
-	if ! history_has_observation "$observed_at"; then
-		append_history "$line" || fatal "cannot write the change history"
-	fi
-
-	body=$(jq -r --argjson at "$observed_at" '
-		def row: "  \(.account) \(.fingerprint)";
-		(
-			["delivery key inventory changed (observed_at \($at))."]
-			+ (if (.added | length) > 0 then ["added:"] + [.added[] | row] else [] end)
-			+ (if (.removed | length) > 0 then ["removed:"] + [.removed[] | row] else [] end)
-			+ (if (.replaced | length) > 0 then
-				["replaced:"] + [.replaced[] | "  \(.account) \(.from) -> \(.to)"]
-				else [] end)
-		) | join("\n")
-	' "$change") || fatal "cannot build the change alert"
-
-	# Recorded before the comparison point moves: a failed mail leaves the
-	# alert pending, and last-good still advances so the change is not reported
-	# twice. The pending file is the durable copy. The body is also cron output.
-	printf '%s\n' "$body" >&2
-	if ! queue_alert "delivery keys changed" "$body" \
-		"review the change. If it was not a planned rotation, replace the key on the box from the approved set or correct the account record, then let the next inventory report confirm it. This collector never changes delivery."; then
-		fatal "cannot record the change alert; the comparison point was not advanced"
-	fi
-	write_atomic "$store/last-good.json" "" 0600 "$new" ||
-		fatal "cannot advance the comparison point"
+	record_observation "$line"
 	deliver_pending || true
 	exit 1
 }
 
+report_missing_run() {
+	typeset event='inventory run missing'
+	typeset todo='Check the operator crontab and its environment file, then run the collector by hand.'
+	if lock_store; then
+		raise_alert "$event" "$1" "$todo"
+	else
+		printf 'collect-key-inventory: %s\n%s\n' "$event" "$1" >&2
+		deliver_alert "$event" "$1" "$todo" || true
+	fi
+	exit 1
+}
+
 check_liveness() {
-	typeset last now age body
+	typeset last now age
 	validate_config
 	ensure_store
 	if [ ! -f "$store/last-run" ]; then
-		raise_alert "inventory run missing" \
-			"No run marker exists at $store/last-run. The scheduled collector has never run, or its store was moved. The last good point is unchanged." \
-			"check the operator crontab and the environment file the cron line sources, then run the collector by hand"
-		exit 1
+		report_missing_run "No run marker exists at $store/last-run. The scheduled collector has never run, or its store was moved. The last good point is unchanged."
 	fi
 	last=$(cat "$store/last-run") || fatal "cannot read the run marker"
 	is_uint "$last" || fatal "the run marker is not an epoch: $store/last-run"
 	now=$(date +%s)
 	age=$((now - last))
 	if [ "$age" -gt "$max_run_age" ]; then
-		body="The scheduled collector has not run since $last, over the ${max_run_age}s limit. The last good point is unchanged."
-		raise_alert "inventory run missing" "$body" \
-			"check the operator crontab and the environment file the cron line sources, then run the collector by hand"
-		exit 1
+		report_missing_run "The scheduled collector has not run since $last, over the ${max_run_age}s limit. The last good point is unchanged."
 	fi
+	# An active collection owns the outbox. It can finish it without this run.
+	lock_store || return 0
+	finish_observation
 	if ! deliver_pending; then
 		exit 1
 	fi
@@ -679,7 +702,7 @@ self_test() {
 	export KYRIAKON_ENV=/dev/null
 	export ALERT_EMAIL='' ALERT_FROM=''
 	unset INVENTORY_STORE INVENTORY_FETCH_CMD INVENTORY_ALERT_CMD
-	unset INVENTORY_HOST INVENTORY_SSH INVENTORY_SSH_ARGS INVENTORY_REMOTE
+	unset INVENTORY_HOST INVENTORY_SSH INVENTORY_SSH_ARGS
 	unset MAX_REPORT_AGE MAX_CLOCK_SKEW MAX_RUN_AGE HISTORY_KEEP
 
 	fpr_a=$(printf '%40s' '' | tr ' ' A)
@@ -896,6 +919,14 @@ self_test() {
 		fail 'the bad fingerprint was not named'
 	[ "$(cksum "$case_dir/store/last-good.json")" = "$last_good_before" ] ||
 		fail 'a malformed report displaced the last good point'
+	write_report "$case_dir/report.json" "$later" true 1 "alice:$fpr_b"
+	run_collect 1 'different report at the same observation time'
+	grep -q 'same observation time' "$case_dir/out" || fail 'same-time conflict was not named'
+	write_report "$case_dir/report.json" "$((later + 1))" true 1 "alice:$fpr_b"
+	printf '%s\n' '{}' >>"$case_dir/report.json"
+	run_collect 1 'multiple JSON reports'
+	[ "$(cksum "$case_dir/store/last-good.json")" = "$last_good_before" ] ||
+		fail 'ambiguous observations displaced the last good point'
 
 	# --- fetch failure ---
 	last_good_before=$(cksum "$case_dir/store/last-good.json")
@@ -937,6 +968,20 @@ self_test() {
 		fail 'the retried alert does not name the change'
 	[ "$(wc -l <"$case_dir/store/history.jsonl")" -eq 2 ] ||
 		fail 'the retry duplicated history'
+	# Recreate the files a killed collector leaves after history, before outbox
+	# or last-good. The following report is newer and does not repeat the addition.
+	tail -n 1 "$case_dir/store/history.jsonl" >"$case_dir/store/observation.json"
+	head -n 1 "$case_dir/store/history.jsonl" |
+		jq -cS '{version:1, complete:true, observed_at, accounts}' >"$case_dir/store/last-good.json"
+	: >"$case_dir/alerts"
+	write_report "$case_dir/report.json" "$((later + 1))" true 1 "alice:$fpr_a"
+	run_collect 1 'resume interrupted observation before a newer report'
+	if ! grep -q 'added:' "$case_dir/alerts" || ! grep -q 'removed:' "$case_dir/alerts"; then
+		fail 'the interrupted addition or following removal did not alert'
+	fi
+	jq -se '[.[].kind] == ["baseline","change","change"] and .[2].removed[0].account == "bob"' \
+		"$case_dir/store/history.jsonl" >/dev/null ||
+		fail 'the interrupted observation was duplicated or the removal was missed'
 
 	# --- retention ---
 	new_case retention
