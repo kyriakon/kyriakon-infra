@@ -43,6 +43,10 @@
 # HEALTHCHECKS_URL above: that period belongs to the fifteen-minute monitor, and a
 # second, daily pinger would make its liveness say nothing.
 #   export KEYRING_HEALTHCHECKS_URL='https://hc-ping.com/<uuid>'
+# check-keyring-inventory.sh has its own, optional URL. It is not in the required
+# set because the check runs and compares without it; set it and the daily run
+# also proves it is alive.
+#   export KEYRING_INVENTORY_HEALTHCHECKS_URL='https://hc-ping.com/<uuid>'
 #   export RESTIC_REPOSITORY='sftp://<user>@<host>:23/<repo>'
 #   export RESTIC_PASSWORD_FILE='/root/.restic-pass'
 #   export HCLOUD_TOKEN='...'                                  # restore-standup.sh
