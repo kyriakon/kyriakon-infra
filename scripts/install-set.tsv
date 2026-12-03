@@ -31,6 +31,7 @@ lib/tls-acme.sh	/root/bin	-		mail	-	active
 lib/identity.sh	/root/bin	-		mail	-	active
 lib/manifest.sh	/root/bin	-		mail	-	active
 lib/paths.sh	/root/bin	-		mail	-	active
+lib/recovery.sh	/root/bin	-		mail	-	active
 abuse-monitor.sh	/root/bin	*/15 * * * *		mail	-	active
 check-keyring-drift.sh	/root/bin	0 4 * * *	--box	mail	-	active
 # The local inventory compared against applied account records, independent of
@@ -44,6 +45,9 @@ backup.sh	/root/bin	30 2 * * *		mail	-	active
 # one nobody can act on until Monday anyway: the day is chosen for the morning
 # the mail is read, not for the test.
 restore-standup.sh	/root/bin	45 3 * * 1		mail	-	active
+# Operator-run: no-Git verification and empty-keyring seeding for an isolated
+# install or a rebuild before the #1213 cutover. Not scheduled.
+seed-keyring.sh	/root/bin	-		mail	-	active
 acme-queue.sh	/root/bin	*/15 * * * *	--run	mail	-	active
 # Read from the checkout rather than installed, so a pull that fixes one is the
 # whole change. Both are weekly and an hour apart, so a failure is one mail.
@@ -90,6 +94,7 @@ lib/tls-acme.sh	drain	-		control	-	active
 lib/identity.sh	drain	-		control	-	active
 lib/manifest.sh	drain	-		control	-	active
 lib/paths.sh	drain	-		control	-	active
+lib/recovery.sh	drain	-		control	-	active
 add-user.sh	drain	-		control	-	active
 provision-member.sh	drain	-		control	-	active
 handover-site.sh	drain	-		control	-	active
@@ -132,6 +137,7 @@ lib/tls-acme.sh	/usr/local/libexec	-		control	-	active
 lib/identity.sh	/usr/local/libexec	-		control	-	active
 lib/manifest.sh	/usr/local/libexec	-		control	-	active
 lib/paths.sh	/usr/local/libexec	-		control	-	active
+lib/recovery.sh	/usr/local/libexec	-		control	-	active
 # The checker runs as root under a doas rule, so it is installed under a name
 # without the .sh suffix; the name is the row's, not a private rename table's.
 kyriakon-authcheck.sh	/usr/local/libexec	-		control	kyriakon-authcheck	active

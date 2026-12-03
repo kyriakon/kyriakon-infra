@@ -26,14 +26,21 @@
 #   HCLOUD_TOKEN                    the Hetzner Cloud token the hcloud CLI reads
 #   RESTORE_TEST_REPOSITORY         READ-ONLY sub-account url, not the backup one
 #   RESTORE_TEST_HEALTHCHECKS_URL   the restore check, whose period is weekly
+#   RESTORE_RECOVERY_RECORD         optional off-box key inventory to compare
+#                                   with the snapshot (the operator's
+#                                   last-good.json from collect-key-inventory.sh)
 #
 # Also requires the hcloud CLI and jq (doas pkg_add hcloud jq), a private key at
 # /root/.ssh/kyriakon-standup whose public half is in the template's
 # /root/.ssh/authorized_keys, and two files this box already has: the restic password at
 # /root/.restic-pass, and the READ-ONLY storage sub-account's private key.
 #
+# The test verifies the restored delivery keyring with gpg, which the plain template
+# does not carry for the restore itself, so gnupg is installed on the throwaway after
+# boot and before the test. It is not part of the payload.
+#
 # The test script is not taken from the image as the source of truth: this copies the
-# checkout's scripts/restore-test.sh, scripts/lib.sh and the five modules under
+# checkout's scripts/restore-test.sh, scripts/lib.sh and the six modules under
 # scripts/lib/ over after every boot, so a fix to the test takes effect on the next
 # weekly run without rebuilding a snapshot. RESTORE_TEST_SCRIPT_DIR overrides where
 # that checkout is.
@@ -188,7 +195,7 @@ stage_test_scripts() {
 	remote "mkdir -p -m 0755 $dest $dest/lib"
 	push "$dest/restore-test.sh" "$src/restore-test.sh" 755
 	push "$dest/lib.sh" "$src/lib.sh" 755
-	for module in atomic-fs tls-acme identity manifest paths; do
+	for module in atomic-fs tls-acme identity manifest paths recovery; do
 		push "$dest/lib/$module.sh" "$src/lib/$module.sh" 755
 	done
 }
@@ -212,7 +219,7 @@ self_test() {
 		"$([ -e "$dest" ] && printf present || printf absent)" absent
 	stage_test_scripts "$dest" "$src"
 	for f in restore-test.sh lib.sh lib/atomic-fs.sh lib/tls-acme.sh \
-		lib/identity.sh lib/manifest.sh lib/paths.sh; do
+		lib/identity.sh lib/manifest.sh lib/paths.sh lib/recovery.sh; do
 		check "$f reached the empty destination" \
 			"$([ -f "$dest/$f" ] && printf yes || printf no)" yes
 		check "$f keeps mode 755" "$(stat -f '%Lp' "$dest/$f" 2>/dev/null)" 755
@@ -220,8 +227,12 @@ self_test() {
 	# The failure in #1063 was restore-test.sh exiting while it sourced lib.sh, so
 	# run the staged copy. Its own self-test needs no repository and reaches lib.sh's
 	# module loop first, which also catches a module added here but not staged.
+	staged_status=0
+	"$dest/restore-test.sh" --self-test >"$work/staged-restore.out" 2>&1 ||
+		staged_status=$?
 	check "the staged restore-test.sh runs from the empty destination" \
-		"$("$dest/restore-test.sh" --self-test >/dev/null 2>&1 && printf yes || printf no)" yes
+		"$([ "$staged_status" -eq 0 ] && printf yes || printf no)" yes
+	[ "$staged_status" -eq 0 ] || cat "$work/staged-restore.out" >&2
 
 	# The teardown cases. The hcloud, mail and ping helpers are stubs, so no server
 	# or mail is touched.
@@ -341,6 +352,7 @@ ssh_key="${RESTORE_TEST_SSH_KEY:-/root/.ssh/kyriakon-standup}"
 known_hosts="${RESTORE_TEST_KNOWN_HOSTS:-/root/.ssh/known_hosts.standup}"
 ro_key="${RESTORE_TEST_RO_KEY:-/root/.ssh/kyriakon-restore-readonly}"
 ro_password="${RESTORE_TEST_PASSWORD_FILE:-/root/.restic-pass}"
+recovery_record="${RESTORE_RECOVERY_RECORD:-}"
 test_script_dir="${RESTORE_TEST_SCRIPT_DIR:-/usr/local/src/kyriakon-infra/scripts}"
 healthchecks="${RESTORE_TEST_HEALTHCHECKS_URL:-}"
 server_ip=''
@@ -355,11 +367,14 @@ esac
 [ -f "$ssh_key" ] || die "no ssh key at $ssh_key"
 [ -f "$ro_key" ] || die "no read-only storage key at $ro_key"
 [ -f "$ro_password" ] || die "no restic password file at $ro_password"
-# lib.sh exits unless all five modules are beside the script that sources it, so a
+if [ -n "$recovery_record" ] && [ ! -f "$recovery_record" ]; then
+	die "RESTORE_RECOVERY_RECORD=$recovery_record is not a file"
+fi
+# lib.sh exits unless all six modules are beside the script that sources it, so a
 # checkout missing one is a run that would die on the throwaway after the box was
 # created. Check the whole set here, on the terminal, before anything is billed.
 for s in restore-test.sh lib.sh \
-	lib/atomic-fs.sh lib/tls-acme.sh lib/identity.sh lib/manifest.sh lib/paths.sh; do
+	lib/atomic-fs.sh lib/tls-acme.sh lib/identity.sh lib/manifest.sh lib/paths.sh lib/recovery.sh; do
 	[ -f "$test_script_dir/$s" ] \
 		|| die "no $test_script_dir/$s: the weekly test runs the checkout's script, and the checkout is what this box deploys from"
 done
@@ -376,7 +391,10 @@ if [ "$dry_run" = yes ]; then
 	printf 'dry-run: ssh -i %s root@<address> mkdir -p /root/.ssh\n' "$ssh_key"
 	printf 'dry-run: scp-equivalent: %s -> root@<address>:/root/.ssh/id_ed25519\n' "$ro_key"
 	printf 'dry-run: scp-equivalent: %s -> root@<address>:/root/scratch/restic-pass\n' "$ro_password"
-	printf 'dry-run: copy %s/restore-test.sh, %s/lib.sh and %s/lib/{atomic-fs,tls-acme,identity,manifest,paths}.sh to root@<address>:/root/bin, the modules under /root/bin/lib\n' \
+	if [ -n "$recovery_record" ]; then
+		printf 'dry-run: scp-equivalent: %s -> root@<address>:/root/scratch/recovery-record.json, compared with the snapshot\n' "$recovery_record"
+	fi
+	printf 'dry-run: copy %s/restore-test.sh, %s/lib.sh and %s/lib/{atomic-fs,tls-acme,identity,manifest,paths,recovery}.sh to root@<address>:/root/bin, the modules under /root/bin/lib\n' \
 		"$test_script_dir" "$test_script_dir" "$test_script_dir"
 	printf 'dry-run: ssh -i %s root@<address> RESTIC_REPOSITORY=... /root/bin/restore-test.sh\n' "$ssh_key"
 	printf 'dry-run: hcloud server delete <id>       # the id this run created, never a name\n'
@@ -621,7 +639,18 @@ push /root/.ssh/known_hosts /root/.ssh/known_hosts
 # encrypted; the password is what makes it readable, which is why that one has to be
 # somewhere the box does not keep.
 push "$scratch/restic-pass" "$ro_password"
+if [ -n "$recovery_record" ]; then
+	push "$scratch/recovery-record.json" "$recovery_record"
+	printf 'recovery record in place\n'
+fi
 printf 'credentials in place\n'
+
+# The restored keyring is compared with the account records by gpg, which the
+# plain template does not carry. It runs on the throwaway, not the backup, and
+# installs nothing into the restore target.
+remote 'pkg_info -q -e gnupg >/dev/null 2>&1 || pkg_add -I gnupg' \
+	|| die "could not install gnupg on $server_ip, which the restored-key verification needs"
+printf 'gnupg present for the key verification\n'
 
 # The test script and the library come from this box's checkout, not from the
 # image. A copy in an image drifts: the weekly run would test whatever the template
@@ -630,7 +659,8 @@ printf 'credentials in place\n'
 # the deploy names. lib.sh resolves its modules from restore-test.sh's directory, so
 # lib/ travels beside it; a clean throwaway has no /root/bin at all.
 stage_test_scripts /root/bin "$test_script_dir"
-printf 'test scripts in place, from %s\n' "$test_script_dir"
+printf 'test scripts in place, from %s at revision %s\n' \
+	"$test_script_dir" "$(git -C "$test_script_dir/.." rev-parse --short HEAD 2>/dev/null || printf unknown)"
 
 # The healthcheck URL is deliberately not passed to the test: it would ping success
 # before this run deletes the box. A failed test is reported to the healthcheck here,
@@ -642,6 +672,7 @@ RESTORE_SNAPSHOT_ID='$snapshot_id' \
 RESTORE_TARGET_ROOT=$target_root \
 RESTIC_CACHE_DIR=$cache_dir \
 TMPDIR=$tmp_dir \
+${recovery_record:+RESTORE_RECOVERY_RECORD=$scratch/recovery-record.json} \
 /root/bin/restore-test.sh"
 test_status=$?
 set -e

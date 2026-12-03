@@ -19,13 +19,13 @@
 PATH="/usr/local/bin:$PATH"
 export PATH
 
-# The three deep modules, installed beside lib.sh in <dir>/lib. $0 is the
+# The deep modules, installed beside lib.sh in <dir>/lib. $0 is the
 # calling script, which sources this file from its own directory, so the
 # modules resolve from there. A missing module is a broken install rather than
 # a helper that silently does not exist.
 lib_sh_dir=${0%/*}
 [ "$lib_sh_dir" = "$0" ] && lib_sh_dir=.
-for lib_module in atomic-fs tls-acme identity manifest paths; do
+for lib_module in atomic-fs tls-acme identity manifest paths recovery; do
 	if [ ! -f "$lib_sh_dir/lib/$lib_module.sh" ]; then
 		printf '%s: lib/%s.sh is missing; install lib.sh with its lib/ directory\n' \
 			"$0" "$lib_module" >&2

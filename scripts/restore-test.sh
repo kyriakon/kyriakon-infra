@@ -8,7 +8,7 @@
 # (research §5). The test machine talks only to the storage box over SFTP; it
 # never touches the live box.
 #
-# Requires (pkg_add restic jq git) plus:
+# Requires (pkg_add restic jq git gnupg) plus:
 #   RESTIC_REPOSITORY       sftp:… (a read-only sub-account restricted to the repo)
 #   RESTIC_PASSWORD_FILE    mode-0600 password file (offline copy of the key)
 #   RESTORE_SNAPSHOT_ID     snapshot the caller pinned and sized the scratch for
@@ -16,10 +16,15 @@
 #   HEALTHCHECKS_URL        Healthchecks ping URL (optional). Failure pings /fail.
 #   SNAPSHOT_MAX_AGE_HOURS  staleness bound (default 30 — nightly cadence + margin)
 #   RESTORE_TARGET_ROOT     scratch root (default /var/restore-test)
+#   RESTORE_RECOVERY_RECORD optional off-box key inventory to compare with
+#                           (the operator's last-good.json); a difference is a
+#                           change after the snapshot and fails the run
 #
 # Verification order (spec §26): snapshot-recency → check → full restore → canary
 # byte-identical + Maildir-is-PGP-ciphertext + git fsck + stats count + the
-# control store, account database and generated configs present → HC ping.
+# control store, account database and generated configs present → restored
+# delivery keys, account/group state, accepted refreshes and WKD invalidation →
+# HC ping.
 
 set -euo pipefail
 
@@ -400,7 +405,85 @@ self_test() {
 		check "a map owned by another account fails" "$code" 1
 		chown root "$mapdir/parish.example"
 	fi
+	# Restored delivery authority: the same check the live run makes, on a
+	# target-prefixed fixture. A key missing from the keyring fails the mailbox,
+	# a refresh whose address is no longer routed is withheld rather than
+	# resurrected, and a prepared WKD generation is removed before any rebuild.
+	gnupg=$(mktemp -d /tmp/kyriakon-restore-gnupg.XXXXXX) || exit 1
+	GNUPGHOME="$gnupg"
+	export GNUPGHOME
+	gpg --batch --pinentry-mode loopback --passphrase '' \
+		--quick-generate-key 'restored@kyriakon.net' ed25519 cert 0 >/dev/null 2>&1
+	restored_fpr=$(gpg --batch --with-colons --list-keys 'restored@kyriakon.net' 2>/dev/null |
+		awk -F: '$1 == "fpr" { print $10; exit }')
+	gpg --batch --pinentry-mode loopback --passphrase '' \
+		--quick-add-key "$restored_fpr" cv25519 encr 0 >/dev/null 2>&1
+	gpg --batch --pinentry-mode loopback --passphrase '' \
+		--quick-add-uid "$restored_fpr" 'Restored Alias <restored-alias@kyriakon.net>' \
+		>/dev/null 2>&1
+	gpg --batch --armor --export "$restored_fpr" >"$tree/restored.asc" 2>/dev/null
+	recovery_fixture="$tree/recovery"
+	mkdir -p "$recovery_fixture/store/accounts/alice" \
+		"$recovery_fixture/keys" "$recovery_fixture/www/wkd/kyriakon.net/01ARZ3NDEKTSV4RRFFQ69G5FAV"
+	printf 'alice:*:1000:1000:Restored:/home/restored:/sbin/nologin\n' \
+		>"$recovery_fixture/passwd"
+	printf 'restored@kyriakon.net: alice\nrestored-alias@kyriakon.net: alice\n' \
+		>"$recovery_fixture/virtuals"
+	cp "$tree/restored.asc" "$recovery_fixture/keys/alice.asc"
+	chmod 0755 "$recovery_fixture/keys"
+	chmod 0644 "$recovery_fixture/keys/alice.asc"
+	jq -n --arg fpr "$restored_fpr" --rawfile body "$tree/restored.asc" '
+		{version: 1, request: "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+		 primary: $fpr, instance: "2026-01-01T00:00:00Z",
+		 addresses: ["restored-alias@kyriakon.net"],
+		 digest: "PLACEHOLDER", export: $body,
+		 accepted_at: "2026-01-02T00:00:00Z"}' \
+		>"$recovery_fixture/store/accounts/alice/wkd-refresh.json"
+	digest=$(recovery_sha256 "$tree/restored.asc")
+	jq --arg digest "$digest" '.digest = $digest' \
+		"$recovery_fixture/store/accounts/alice/wkd-refresh.json" >"$tree/refresh.tmp"
+	mv "$tree/refresh.tmp" "$recovery_fixture/store/accounts/alice/wkd-refresh.json"
+	chmod 0600 "$recovery_fixture/store/accounts/alice/wkd-refresh.json"
+	jq -n --arg fpr "$restored_fpr" '
+		{version: 1, username: "alice", state: "active",
+		 decision: "approve", decided_at: "2026-01-01T00:00:00Z",
+		 rail: "no_charge", no_charge: true,
+		 created_at: "2026-01-01T00:00:00Z", mail_key: $fpr}' \
+		>"$recovery_fixture/store/accounts/alice/account.json"
+	chmod 0640 "$recovery_fixture/store/accounts/alice/account.json"
+	code=0
+	( recovery_verify "$recovery_fixture/store" "$recovery_fixture/keys" \
+		"$recovery_fixture/virtuals" "$recovery_fixture/passwd" ) \
+		>/dev/null 2>&1 || code=$?
+	check "restored keys and an accepted refresh verify" "$code" 0
+	printf 'restored@kyriakon.net: alice\n' >"$recovery_fixture/virtuals"
+	code=0
+	( recovery_verify "$recovery_fixture/store" "$recovery_fixture/keys" \
+		"$recovery_fixture/virtuals" "$recovery_fixture/passwd" ) \
+		>"$tree/removed-address.out" 2>&1 || code=$?
+	check "a refresh naming a removed address fails" "$code" 1
+	[ "$code" -eq 1 ] || cat "$tree/removed-address.out" >&2
+	check "and the removed address is withheld, not added back" \
+		"$(grep -c 'not routed to this mailbox' "$tree/removed-address.out")" 1
+	# A prepared generation that carried the removed address is invalidated.
+	wkd="$recovery_fixture/www/wkd/kyriakon.net"
+	printf 'stale\n' >"$wkd/01ARZ3NDEKTSV4RRFFQ69G5FAV/stale.pgp"
+	printf '{"account":"alice","instance":"x","source":{}}\n' >"$wkd/01ARZ3NDEKTSV4RRFFQ69G5FAV/stale.json"
+	printf '{"generation":"01ARZ3NDEKTSV4RRFFQ69G5FAV","virtuals":{"device":1,"inode":1,"bytes":1,"modified":[0,0],"changed":[0,0]},"checked_until":1}\n' \
+		>"$wkd/active"
+	: >"$wkd/enabled"
+	chmod 0755 "$wkd" "$wkd/01ARZ3NDEKTSV4RRFFQ69G5FAV"
+	chmod 0644 "$wkd/active" "$wkd/enabled" "$wkd/01ARZ3NDEKTSV4RRFFQ69G5FAV/stale.pgp" "$wkd/01ARZ3NDEKTSV4RRFFQ69G5FAV/stale.json"
+	recovery_wkd_invalidate "$recovery_fixture/www" "$recovery_fixture/store" >/dev/null 2>&1
+	check "invalidation removes the pre-restore active pointer" \
+		"$([ -e "$wkd/active" ] && printf present || printf absent)" absent
+	check "and removes the prepared generation" \
+		"$([ -e "$wkd/01ARZ3NDEKTSV4RRFFQ69G5FAV" ] && printf present || printf absent)" absent
+	check "and keeps the enable marker for the rebuild" \
+		"$([ -e "$wkd/enabled" ] && printf present || printf absent)" present
+	rm -rf "$gnupg"
 	self_test_end
+
 }
 
 case "${1:-}" in
@@ -414,6 +497,13 @@ esac
 
 : "${RESTIC_REPOSITORY:?RESTIC_REPOSITORY is required}"
 : "${RESTIC_PASSWORD_FILE:?RESTIC_PASSWORD_FILE is required}"
+
+# The delivery-key verification reads the restored keyring with gpg. On the
+# throwaway this is installed by restore-standup.sh after boot; a hand run needs
+# pkg_add gnupg. Say so before a full restore, rather than reporting every key
+# unreadable at the end.
+command -v gpg >/dev/null 2>&1 \
+	|| die "gpg is not on PATH; the restored keyring cannot be verified (pkg_add gnupg)"
 
 # Before anything is restored or removed. `${target_root:?}` refuses unset and
 # empty, not `/`, so the root is refused here by name. The removal below is
@@ -542,6 +632,54 @@ check_capsule_pairs "$target"
 # runs `pwd_mkdb -p /etc/master.passwd` before it starts anything, which is the
 # step that makes the restored files the database the daemons and sshd read.
 printf 'verified /etc/mail, control state and the account database are in the snapshot and /root secrets are not\n'
+
+# --- 5b. delivery authority and WKD -------------------------------------
+# Git is not the source of truth here: the restored keyring, account records,
+# group records, accepted wkd-refresh state and address table are. Verify them
+# before this run can say a mailbox is restored. A finding names the account and
+# never key bytes; any finding fails the run, so an unreconciled mailbox is not
+# reported restored.
+recovery_store="$target$KYRIAKON_STORE_ROOT"
+recovery_keyring="$target$KYRIAKON_KEYRING_DIR"
+recovery_virtuals="$target$KYRIAKON_VIRTUALS"
+recovery_passwd="$target/etc/passwd"
+recovery_public="$target/home/www"
+if ! recovery_verify "$recovery_store" "$recovery_keyring" \
+	"$recovery_virtuals" "$recovery_passwd" root; then
+	die "restored delivery authority is unreconciled (see the findings above); do not start the affected mailboxes or routes"
+fi
+printf 'verified restored delivery keys, account/group state and accepted WKD refreshes\n'
+
+# The off-box record is the operator's last good observation. A difference is a
+# change after the snapshot, and this restore must not overwrite it silently.
+if [ -n "${RESTORE_RECOVERY_RECORD:-}" ]; then
+	[ -f "$RESTORE_RECOVERY_RECORD" ] \
+		|| die "RESTORE_RECOVERY_RECORD=$RESTORE_RECOVERY_RECORD is not there"
+	recovery_actual=$(mktemp) || die "mktemp failed"
+	trap 'rm -f "$recovery_actual"' EXIT
+	recovery_record "$recovery_keyring" >"$recovery_actual" \
+		|| die "cannot read the restored keyring for comparison"
+	if ! recovery_compare "$RESTORE_RECOVERY_RECORD" "$recovery_actual"; then
+		die "the snapshot differs from the recovery record; reconcile the accounts above before starting services"
+	fi
+	rm -f "$recovery_actual"
+	printf 'the snapshot matches the recovery record\n'
+fi
+
+# A prepared or served generation proves nothing about the restored authority.
+# Check its shape, then remove it: the drain builds a new one from the verified
+# state, and an answer for an address removed before the snapshot cannot survive.
+if [ -d "$recovery_public/wkd" ]; then
+	recovery_wkd_verify "$recovery_public" root \
+		|| die "the restored WKD view is not structurally valid"
+	recovery_wkd_invalidate "$recovery_public" "$recovery_store" \
+		|| die "could not invalidate the pre-restore WKD view"
+	if find "$recovery_public/wkd" -mindepth 2 -maxdepth 2 -name active \
+		-print -quit | grep -q .; then
+		die "a pre-restore WKD active pointer survived invalidation"
+	fi
+	printf 'invalidated the pre-restore WKD view; the drain rebuilds it from the verified state\n'
+fi
 
 # --- 6. Maildir-is-PGP-ciphertext --------------------------------------
 # Zero-access regression guard: every restored message must be the envelope this
