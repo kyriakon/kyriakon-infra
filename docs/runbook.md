@@ -812,7 +812,38 @@ The weekly test runs on a box that exists for the length of the run. From the ma
 
 The first form creates a throwaway box from the snapshot labelled `kind=restore`, runs `scripts/restore-test.sh` on it over ssh, and destroys it on every exit path. The second prints what it would run and touches nothing. The test restores with a read-only storage sub-account, so a fault on the throwaway box cannot damage the repository it is testing.
 
-The test already runs these checks, in this order: the newest snapshot is less than 30 hours old, which catches a backup that silently stopped; `restic check` for repository structure and pack integrity; a full restore; the canary byte-identical, which catches a backup that stopped including `/home`; that `/etc/mail/dkim/private.rsa.key` and `/etc/mail/smtpd.conf` are in the snapshot while `/root/.kyriakon-env` and `/root/.restic-pass` are not; that the control store, the keyring, the account database, the generated daemon directories and the certificate queue restored, and that each responder host map restored root-owned and names a member tree that also restored; that every restored Maildir message is PGP ciphertext; `git fsck` on every restored repository; and that the restored node count matches the snapshot's. It pings its Healthchecks check on success and its failure URL on error, so a run that never happens alerts on its own.
+The test already runs these checks, in this order: the newest snapshot is less than 30 hours old, which catches a backup that silently stopped; `restic check` for repository structure and pack integrity; a full restore; the canary byte-identical, which catches a backup that stopped including `/home`; that `/etc/mail/dkim/private.rsa.key` and `/etc/mail/smtpd.conf` are in the snapshot while `/root/.kyriakon-env` and `/root/.restic-pass` are not; that the control store, the keyring, the account database, the generated daemon directories and the certificate queue restored, and that each responder host map restored root-owned and names a member tree that also restored; that every restored Maildir message is PGP ciphertext; `git fsck` on every restored repositoryy; that the restored node count matches the snapshot's; and that the delivery keyring matches every applied account record, accepted WKD refreshes still qualify, and the pre-restore WKD view is invalidated. It pings its Healthchecks check on success and its failure URL on error, so a run that never happens alerts on its own.
+
+### Rebuild without tracked key exports
+
+Before the #1213 cutover, an isolated install or rebuild can deliver and publish without `keys/` in Git. Run the verifier from the checkout (`/usr/local/src/kyriakon-infra`) before `deploy-mail.sh` starts mail services; the deploy also installs it at `/root/bin/seed-keyring.sh` for later hand runs. The authority is what the encrypted snapshot carries: the applied account records and their `mail_key` fingerprint, the delivery keyring, the group records, the exact `/etc/mail` routes, the root-only `wkd-refresh.json` beside an account, and the WKD tree. `scripts/seed-keyring.sh` verifies that authority and refuses to invent a key from Git, an old snapshot, another account or WKD output. `scripts/deploy-mail.sh` keeps its existing Git seeding until the release ticket; this is the path for a box where those exports are absent.
+
+1. Restore the snapshot into the box's real paths, then rebuild the password databases as in the rehearsal below. Do not start smtpd, the drain or the WKD publisher yet.
+
+2. On a genuinely clean install with no mailboxes, run `deploy-control.sh` first so it creates the store, then create the empty keyring. The store must exist and hold no account record; a missing `/var/db/onboard` or a missing keyring is not an empty installation and is refused.
+
+		doas ksh scripts/seed-keyring.sh --empty
+
+3. On a rebuild, verify the restored keys, account and group state, accepted refreshes and the WKD tree's structure and ownership. Every applied, provisioned mailbox must have the fingerprint its record names; every accepted refresh must still name the delivery key and instance, match its digest, carry the same encryption subkeys, and route every address to that mailbox. Name the snapshot in the log when it is known:
+
+		doas env RESTORE_SNAPSHOT_ID=<id> ksh scripts/seed-keyring.sh
+
+4. Compare the snapshot with the operator's off-box recovery record, which is the last complete `key-inventory.json` the collector accepted. Run the collector's store path where it lives, then copy `last-good.json` to the box for the comparison. A difference is a key or account that changed after the snapshot and must not be declared restored. The weekly test can make the same comparison by exporting `RESTORE_RECOVERY_RECORD` before `restore-standup.sh`.
+
+		doas ksh scripts/seed-keyring.sh --compare /root/last-good.json
+
+5. Immediately before starting services, invalidate every prepared WKD answer. The next drain pass rebuilds an enabled domain from the verified authority, so a generation prepared before the restore cannot outlive it and an address removed before the snapshot is not resurrected. The command keeps the domain's `enabled` marker, removes the active pointer and generations, and clears a stale `published_generation` claim on the account records.
+
+		doas ksh scripts/seed-keyring.sh --invalidate-wkd
+
+6. Start the daemons only when steps 3 to 5 pass. The drain's next pass publishes WKD from the current state; a refresh it cannot re-verify is withheld (its addresses get a fault marker) rather than served stale.
+
+Leave an unreconciled mailbox or route disabled rather than declaring the restore a success. `seed-keyring.sh` never substitutes a key and never edits the mail tables. Reconcile from trusted current evidence:
+
+- Missing key. Stop. The mailbox has no key delivery can encrypt to. Restore `/etc/kyriakon/keys/<account>.asc` from the same snapshot only if its fingerprint matches the restored `mail_key`. If the member's current key is different, take it through the ordinary rotation or signed-refresh path. Never copy a key from Git, another snapshot, another account or WKD output.
+- Stale or mismatched key. The account record and the keyring disagree, or the refresh names a different primary or instance. Do not overwrite the record to make the check pass. Compare the off-box recovery record and the member's signed current evidence; if the key changed after the snapshot, apply the current key through the normal transition. Until then the mailbox stays disabled.
+- Removed or changed address. A refresh naming an address with no route is withheld whole; do not add the route back from the snapshot's WKD tree. If the member says the address should exist, it is a new signed request applied through the normal approval path. If it was removed, it stays absent and no WKD answer for it is published.
+- Key with no account record. The keyring holds material nobody approved. Quarantine the file and investigate before starting the drain; do not adopt it into an account.
 
 To prove a restored copy becomes a working mail server, rather than merely restoring, run the rehearsal on a throwaway box provisioned from the template.
 
