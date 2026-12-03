@@ -272,7 +272,7 @@ verify_wkd_apex() {
 	# already has open to it. Copying the source files would invalidate stamps.
 	if ! ksh "$script_dir/verify-drain-sandbox.sh" --with-hosting "$work/drain" "$chroot_dir" \
 		> "$work/drain-fixture.log" 2>&1; then
-		sed -n '1,120p' "$work/drain-fixture.log" >&2
+		tail -n 120 "$work/drain-fixture.log" >&2
 		die "could not publish the approved WKD fixture for HTTPS"
 	fi
 	uri="$ns/hu/$alice_hash?l=alice"

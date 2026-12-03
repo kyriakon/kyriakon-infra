@@ -541,6 +541,7 @@ case "${1:-}" in
 	[ "$#" -eq 3 ] || usage
 	# The captured log is the only way to see which step a daemon fixture failed
 	# at; the harness keeps it for the caller and discards it on success.
+	PS4='+${LINENO}: '
 	set -x
 	full_run "$2" "$3"
 	;;
