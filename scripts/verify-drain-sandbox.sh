@@ -66,7 +66,7 @@ case $keygen_check in /*) ;; *) keygen_check=$PWD/$keygen_check ;; esac
 # an environment variable a release build does not consult.
 config_src=$repo/openbsd/etc/onboard/drain.toml
 key_src=$repo/keygen/fixtures/generated-clean.asc
-wkd_key=$repo/keygen/fixtures/platform-uid.asc
+wkd_key=$repo/keygen/fixtures/wkd-alice.asc
 refused_key=$repo/keygen/fixtures/gpg-no-encryption-subkey.asc
 # The application's status token: 26 Crockford characters, the shape
 # Store::is_status_token accepts.

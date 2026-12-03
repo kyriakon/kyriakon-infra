@@ -71,6 +71,10 @@ jobs:
       - name: test
         env:
           KYRIAKON_KEYGEN_CHECK: ${{ github.workspace }}/keygen/target/debug/keygen-check
+          # The group drain fixture nests enough async state that a test thread's
+          # 2 MiB stack overflows under debug. The test harness spawns each test,
+          # so this is the thread that needs the room.
+          RUST_MIN_STACK: "16777216"
         run: cargo test --manifest-path control/Cargo.toml
       # Warnings are errors: the crate is clean at this bar today, so a new one
       # fails the check rather than scrolling past.
