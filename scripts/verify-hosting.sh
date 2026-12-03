@@ -273,7 +273,7 @@ wkd_https() {
 }
 
 verify_wkd_apex() {
-	typeset tls_port="$1" acme_port="$2" uri size actual
+	typeset tls_port="$1" acme_port="$2" uri size actual view generation
 	typeset ns='/.well-known/openpgpkey'
 	typeset hash='iffe93qcsgp4c8ncbb378rxjo6cn9q6u'
 	typeset alice_hash='kei1q4tipxxu1yj79k9kfukdhfy631xe'
@@ -332,6 +332,21 @@ verify_wkd_apex() {
 	[ ! -s "$work/wkd-body" ] || die "apex WKD policy was not empty"
 	wkd_https GET "$ns/hu/$hash?l=$secret" 404
 	[ ! -s "$work/wkd-body" ] || die "apex WKD known miss served a body"
+	# The responder reads these as _onboard, not root: root-owned 0755
+	# directories and 0644 files are the relation production relies on, and a
+	# member-writable step in the path would pass every request assertion.
+	view="$chroot_dir/wkd/kyriakon.net"
+	generation=$(jq -er '.generation' "$view/active")
+	for dir in "$chroot_dir/wkd" "$view" "$view/$generation"; do
+		[ "$(stat -f '%u:%Lp' "$dir" 2>/dev/null)" = '0:755' ] ||
+			die "a WKD directory is not root-owned 0755: $dir"
+	done
+	for file in "$work/drain/fixture/etc/mail/virtuals" \
+		"$work/drain/fixture/keyring/alice.asc" \
+		"$view/$generation/$alice_hash.json" "$view/$generation/$alice_hash.pgp"; do
+		[ "$(stat -f '%Lp' "$file" 2>/dev/null)" = '644' ] ||
+			die "the responder cannot read a WKD source: $file"
+	done
 	if grep -rE "$hash|$alice_hash|$secret" "$chroot_dir/logs" "$chroot_dir/httpd.log" "$chroot_dir/static.log"; then
 		die "a WKD request exposed recipient information in a log"
 	fi

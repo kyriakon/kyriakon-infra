@@ -336,6 +336,56 @@ async fn expired_and_signing_only_encryption_material_are_ineligible() {
     );
 }
 
+#[test]
+fn an_unrelated_identitys_expiry_does_not_cap_the_answer() {
+    let now = now_secs();
+    let fingerprint = "ABCDEF0123456789ABCDEF0123456789ABCDEF01";
+    let row = |kind: &str, keyid: &str, expires: &str, uid: &str, class: &str, caps: &str| {
+        format!(
+            "{kind}:-:22:18:{keyid}:{}:{expires}:::{uid}:{class}:{caps}",
+            now - 10
+        )
+    };
+    let listing = [
+        row("pub", fingerprint, "", "", "", "scESC"),
+        format!("fpr:::::::::{fingerprint}"),
+        row(
+            "uid",
+            fingerprint,
+            &(now + 100).to_string(),
+            "old@example.invalid",
+            "13",
+            "",
+        ),
+        row("uid", fingerprint, "", "alice@example.invalid", "13", ""),
+        row(
+            "sub",
+            "0123456789ABCDEF0123456789ABCDEF01234567",
+            "",
+            "",
+            "18",
+            "e",
+        ),
+    ]
+    .join("\n");
+    assert_eq!(
+        valid_until(
+            &listing,
+            fingerprint,
+            None,
+            Some("alice@example.invalid"),
+            now
+        )
+        .unwrap(),
+        Some(NEVER)
+    );
+    assert_eq!(
+        valid_until(&listing, fingerprint, None, None, now).unwrap(),
+        Some(now + 100),
+        "without the address filter the unrelated expiry caps the answer"
+    );
+}
+
 #[tokio::test]
 async fn an_expired_certification_is_excluded_and_binding_expiry_limits_the_answer() {
     // Disposable GnuPG key created at 1600000000, then certified with signed

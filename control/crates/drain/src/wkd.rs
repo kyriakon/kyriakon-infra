@@ -24,7 +24,10 @@ use time::OffsetDateTime;
 use crate::transitions::{self, Error};
 use error::Error as WkdError;
 
-const VIEW_LIFETIME: u64 = 180;
+// A lease, not the pass's cadence: every answer also depends on the table and
+// key stamps, so this only bounds how long a stopped drain can leave the last
+// good view up. It must outlast a slow pass (a forge publish, a queued notice).
+const VIEW_LIFETIME: u64 = 900;
 // shortcut: one pass builds the apex view; move it to its own worker if the
 // keyring outgrows the budget between drain ticks.
 const REBUILD_BUDGET: Duration = Duration::from_secs(30);
@@ -46,15 +49,7 @@ pub(super) async fn publish(cfg: &DrainConfig, store: &Store, journal: &Journal)
     match result {
         Ok(faults) => {
             for (name, error) in faults {
-                transitions::report_failure(
-                    cfg,
-                    store,
-                    journal,
-                    &format!("wkd:{name}"),
-                    "wkd",
-                    &error,
-                )
-                .await;
+                report_once(cfg, store, journal, &format!("wkd:{name}"), &error).await;
             }
         }
         Err(e) => {
@@ -65,9 +60,20 @@ pub(super) async fn publish(cfg: &DrainConfig, store: &Store, journal: &Journal)
                     at("withdraw the failed WKD view", &dir, withdraw).report("WKD");
                 }
             }
-            transitions::report_failure(cfg, store, journal, DOMAIN, "wkd", &e).await;
+            report_once(cfg, store, journal, DOMAIN, &e).await;
         }
     }
+}
+
+/// Report a fault once per distinct message. The journal keeps every failure
+/// line and is read whole at the start of each pass, so re-writing an unchanged
+/// fault every minute would grow it without telling the operator anything new.
+async fn report_once(cfg: &DrainConfig, store: &Store, journal: &Journal, id: &str, error: &Error) {
+    let message = error.to_string();
+    if journal.failures(id).2.as_deref() == Some(message.as_str()) {
+        return;
+    }
+    transitions::report_failure(cfg, store, journal, id, "wkd", error).await;
 }
 
 async fn reconcile(

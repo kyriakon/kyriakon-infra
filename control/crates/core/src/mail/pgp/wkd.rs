@@ -89,7 +89,9 @@ pub async fn wkd_certificate(
         }
         return Err(Error::WkdExpectedCertificateNotImported);
     }
-    let Some(original_until) = valid_until(imported, &cert.fingerprint, None, now_secs())? else {
+    let Some(original_until) =
+        valid_until(imported, &cert.fingerprint, None, Some(address), now_secs())?
+    else {
         return Ok(None);
     };
 
@@ -147,7 +149,13 @@ pub async fn wkd_certificate(
         stage: WkdGpgStage::InspectExport,
         source,
     })?;
-    let Some(filtered_until) = valid_until(listed, &cert.fingerprint, Some(uid_count), now_secs())?
+    let Some(filtered_until) = valid_until(
+        listed,
+        &cert.fingerprint,
+        Some(uid_count),
+        Some(address),
+        now_secs(),
+    )?
     else {
         return Ok(None);
     };
@@ -256,6 +264,7 @@ fn valid_until(
     listing: &str,
     fingerprint: &str,
     expected_uids: Option<usize>,
+    address: Option<&str>,
     now: u64,
 ) -> Result<Option<u64>, Error> {
     let mut primary = None;
@@ -295,6 +304,7 @@ fn valid_until(
             "sig" => (),
             _ => continue,
         }
+        let uid = fields.clone().nth(9).unwrap_or_default();
         let [Some(validity), _, _, Some(keyid), Some(created), Some(expires), .., Some(class), Some(caps)] =
             std::array::from_fn::<_, 11, _>(|_| fields.next())
         else {
@@ -324,9 +334,14 @@ fn valid_until(
                 } else if expected_uids.is_some() {
                     return Err(Error::WkdListingExportedAttribute { line });
                 }
+                // Another identity's expiry must not withhold the requested one:
+                // only the mailbox being answered may cap the deadline.
+                let answered =
+                    address.is_none_or(|address| kind != "uid" || uid_matches(uid, address));
                 if active {
-                    // The original key's other certifications may determine its primary validity.
-                    deadline = deadline.min(until);
+                    if answered {
+                        deadline = deadline.min(until);
+                    }
                 } else if expected_uids.is_some() {
                     eligible = false;
                 }
