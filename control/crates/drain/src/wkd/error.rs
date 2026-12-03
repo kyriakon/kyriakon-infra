@@ -1,18 +1,68 @@
 use std::fmt;
+use std::io;
 use std::path::PathBuf;
 use std::time::Duration;
 
 #[derive(Debug)]
 pub enum Error {
-    AccountNameMismatch { directory: String, recorded: String },
-    AmbiguousRoute { path: PathBuf },
-    RouteTableChanged { path: PathBuf },
-    SourceKeyChanged { path: PathBuf },
-    SourceKeyTooLarge { path: PathBuf, limit: u64 },
-    EmptyCertificate { path: PathBuf },
-    CertificateTooLarge { path: PathBuf, limit: usize },
-    ReconcileTimedOut { budget: Duration },
-    VerifyKeyTimedOut { path: PathBuf, budget: Duration },
+    AccountNameMismatch {
+        directory: String,
+        recorded: String,
+    },
+    AmbiguousRoute {
+        domain: String,
+        path: PathBuf,
+    },
+    RouteTableChanged {
+        path: PathBuf,
+    },
+    SourceKeyChanged {
+        path: PathBuf,
+    },
+    SourceKeyTooLarge {
+        path: PathBuf,
+        limit: u64,
+    },
+    EmptyCertificate {
+        path: PathBuf,
+    },
+    CertificateTooLarge {
+        path: PathBuf,
+        limit: usize,
+    },
+    ReconcileTimedOut {
+        domain: String,
+        budget: Duration,
+    },
+    VerifyKeyTimedOut {
+        path: PathBuf,
+        budget: Duration,
+    },
+    VhostMissing {
+        domain: String,
+        path: PathBuf,
+    },
+    VhostNotServing {
+        domain: String,
+        path: PathBuf,
+    },
+    ResolverFailed {
+        domain: String,
+        name: String,
+        record_type: &'static str,
+        source: io::Error,
+    },
+    ResolverRefused {
+        domain: String,
+        name: String,
+        record_type: &'static str,
+        stderr: String,
+    },
+    AdvancedNameResolves {
+        domain: String,
+        name: String,
+        record_type: &'static str,
+    },
 }
 
 impl fmt::Display for Error {
@@ -25,10 +75,10 @@ impl fmt::Display for Error {
                 f,
                 "WKD account {directory:?} contains a record for {recorded:?}"
             ),
-            Self::AmbiguousRoute { path } => {
+            Self::AmbiguousRoute { domain, path } => {
                 write!(
                     f,
-                    "the WKD address has no unique target in {}",
+                    "the WKD address has no unique target for {domain} in {}",
                     path.display()
                 )
             }
@@ -53,10 +103,10 @@ impl fmt::Display for Error {
                 "WKD certificate for {} exceeds {limit} bytes",
                 path.display()
             ),
-            Self::ReconcileTimedOut { budget } => {
+            Self::ReconcileTimedOut { domain, budget } => {
                 write!(
                     f,
-                    "WKD reconciliation exceeded {} seconds",
+                    "WKD reconciliation for {domain} exceeded {} seconds",
                     budget.as_secs()
                 )
             }
@@ -65,6 +115,44 @@ impl fmt::Display for Error {
                 "WKD key verification for {} exceeded {} seconds",
                 path.display(),
                 budget.as_secs()
+            ),
+            Self::VhostMissing { domain, path } => write!(
+                f,
+                "WKD for {domain} is off because its vhost {} is missing",
+                path.display()
+            ),
+            Self::VhostNotServing { domain, path } => write!(
+                f,
+                "WKD for {domain} is off because {} does not listen on the loopback",
+                path.display()
+            ),
+            Self::ResolverFailed {
+                domain,
+                name,
+                record_type,
+                source,
+            } => write!(
+                f,
+                "WKD for {domain} is off because the {record_type} lookup for {name} \
+                 did not run: {source}"
+            ),
+            Self::ResolverRefused {
+                domain,
+                name,
+                record_type,
+                stderr,
+            } => write!(
+                f,
+                "WKD for {domain} is off because the {record_type} lookup for {name} \
+                 failed: {stderr}"
+            ),
+            Self::AdvancedNameResolves {
+                domain,
+                name,
+                record_type,
+            } => write!(
+                f,
+                "WKD for {domain} is off because {name} has an {record_type} record"
             ),
         }
     }

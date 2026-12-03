@@ -178,6 +178,17 @@ group_conf_body() {
 	# over sftp, so a link planted in it would reach a neighbour's tree or the
 	# landing checkout (#815). Every path goes to the responder, which resolves
 	# it from the owner's own tree and refuses links and dot components.
+	#
+	# The WKD namespace is reserved ahead of the site: the same responder answers
+	# it from the domain's own tree, so an uploaded file of that name is never
+	# served and a miss does not fall through to member content. The exact path
+	# and its subtree are separate httpd locations.
+	printf '\tlocation "/.well-known/openpgpkey" {\n'
+	printf '\t\tfastcgi socket "/run/onboard-static-httpd/static.sock"\n'
+	printf '\t}\n'
+	printf '\tlocation "/.well-known/openpgpkey/*" {\n'
+	printf '\t\tfastcgi socket "/run/onboard-static-httpd/static.sock"\n'
+	printf '\t}\n'
 	printf '\tlocation "/*" {\n'
 	printf '\t\tfastcgi socket "/run/onboard-static-httpd/static.sock"\n'
 	printf '\t}\n'
@@ -322,8 +333,14 @@ self_test() {
 	write_group_conf > "$tree/certrun.out"
 	check "the apex block is still first" "$(awk 'NR == 1' "$conf")" 'server "parish.example" {'
 	check "both names now have a loopback block" "$(grep -c 'listen on 127.0.0.1 port 8080' "$conf")" 2
+	check "the apex site hands the reserved WKD paths to the responder" \
+		"$(grep -cF 'location "/.well-known/openpgpkey"' "$conf")" 1
+	check "and its subtree" \
+		"$(grep -cF 'location "/.well-known/openpgpkey/*"' "$conf")" 1
+	check "the reserved paths come before the catch-all" \
+		"$(awk '/openpgpkey\/\*/ {a=NR} /location "\/\*"/ {b=NR} END { print (a && b && a < b) ? "yes" : "no" }' "$conf")" yes
 	check "the apex site hands every path to the responder" \
-		"$(grep -c 'fastcgi socket "/run/onboard-static-httpd/static.sock"' "$conf")" 1
+		"$(grep -c 'fastcgi socket "/run/onboard-static-httpd/static.sock"' "$conf")" 3
 	check "and names no root" "$(grep -c '^[[:space:]]*root "/parish' "$conf")" 0
 	check "and no .git block to match a path the responder refuses" \
 		"$(grep -c 'location "/.git/' "$conf")" 0

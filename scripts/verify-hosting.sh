@@ -87,6 +87,49 @@ USAGE
 
 die() {
 	printf 'verify-hosting: %s\n' "$*" >&2
+	# The responder names the invariant it refused in its own log; without the
+	# line a 503 is indistinguishable from any other refusal.
+	if [ -n "${chroot_dir:-}" ] && [ -s "$chroot_dir/static.log" ]; then
+		printf '%s\n' '--- static.log' >&2
+		tail -n 20 "$chroot_dir/static.log" >&2
+	fi
+	if [ -n "${work:-}" ] && [ -s "$work/drain/fixture/store/journal.jsonl" ]; then
+		printf '%s\n' '--- drain journal' >&2
+		tail -n 20 "$work/drain/fixture/store/journal.jsonl" >&2
+		find "$work/drain/fixture/home/www/wkd" -name '*.fault' -print >&2 2>/dev/null || true
+		ls -l "$work/drain/fixture/keyring" >&2 2>/dev/null || true
+	fi
+	if [ -n "${work:-}" ] && [ -s "$work/drain/group-out" ]; then
+		printf '%s\n' '--- last group pass output' >&2
+		tail -n 20 "$work/drain/group-out" >&2
+	fi
+	if [ -n "${work:-}" ] && [ -f "$work/drain/wkd.toml" ]; then
+		grep -E '^(gpg|keyring_dir|virtuals|public_root) =' "$work/drain/wkd.toml" >&2 || true
+		jq -r '.mail_key // "none"' "$work/drain/fixture/store/accounts/alice/account.json" >&2 || true
+	fi
+	if [ -n "${work:-}" ] && [ -f "$work/drain/group.toml" ]; then
+		printf '%s\n' '--- group config' >&2
+		grep -E '^(gpg|public_root|virtuals|group_conf_dir) =' "$work/drain/group.toml" >&2 || true
+	fi
+	if [ -n "${chroot_dir:-}" ]; then
+		printf '%s\n' '--- platform WKD tree' >&2
+		find "$chroot_dir/wkd" -maxdepth 3 >&2 2>/dev/null || true
+		cat "$chroot_dir/wkd/kyriakon.net/active" >&2 2>/dev/null || true
+	fi
+	if [ -n "${work:-}" ] && [ -x "$script_dir/../control/target/release/kyriakon-control-drain" ]; then
+		printf '%s\n' '--- second drain run' >&2
+		"$script_dir/../control/target/release/kyriakon-control-drain" \
+			--config "$work/drain/wkd.toml" >&2 2>&1 || true
+		tail -n 4 "$work/drain/fixture/store/journal.jsonl" >&2
+	fi
+	if [ -n "${work:-}" ] && [ -f "$work/drain/fixture/keyring/alice.asc" ]; then
+		mkdir -m 700 "$work/debug-gpg" 2>/dev/null || true
+		df -h /tmp >&2 || true
+		find /tmp -maxdepth 1 -name 'kyriakon-gpg-*' 2>/dev/null | wc -l >&2 || true
+		printf '%s\n' '--- direct gpg import of the source key' >&2
+		gpg --batch --no-options --homedir "$work/debug-gpg" \
+			--import "$work/drain/fixture/keyring/alice.asc" 2>&1 | tail -n 10 >&2 || true
+	fi
 	exit 1
 }
 
@@ -104,8 +147,9 @@ make_fixture() {
 	printf '# sub capsule\n' > "$tree/alice.kyriakon.net/gemini/sub/index.gmi"
 	printf '%s\n' "$BOB_SECRET" > "$tree/bob.kyriakon.net/www/secret.html"
 	printf '%s\n' "$GIT_CONFIG" > "$tree/landing/www/.git/config"
-	# The group site's map: the vhost is the body's domain, the files are alice's.
+	# The group sites' map: the vhost is the body's domain, the files are alice's.
 	printf 'alice.kyriakon.net\n' > "$tree/static-hosts/parish.example"
+	printf 'alice.kyriakon.net\n' > "$tree/static-hosts/other.example"
 	# Relative: from alice's own tree, up to the chroot root and into bob's.
 	# #815's first case, from each of her two trees.
 	ln -s ../../bob.kyriakon.net/www/secret.html "$tree/alice.kyriakon.net/www/leak"
@@ -115,12 +159,17 @@ make_fixture() {
 	ln -s "$tree/landing/www/.git/config" "$tree/alice.kyriakon.net/www/gitleak"
 	ln -s "$tree/landing/www/.git/config" "$tree/alice.kyriakon.net/gemini/gitleak"
 	mkdir -p "$tree/acme" "$tree/kyriakon.net/www/.well-known/openpgpkey/hu" \
+		"$tree/alice.kyriakon.net/www/.well-known/openpgpkey/hu" \
 		"$tree/wkd/kyriakon.net"
 	chmod 0755 "$tree/wkd" "$tree/wkd/kyriakon.net"
 	printf 'apex fixture\n' > "$tree/kyriakon.net/www/index.html"
 	printf 'challenge fixture\n' > "$tree/acme/token"
 	printf 'site key must not escape\n' \
 		> "$tree/kyriakon.net/www/.well-known/openpgpkey/hu/iffe93qcsgp4c8ncbb378rxjo6cn9q6u"
+	# A hosted domain's site owner may upload a WKD-looking file. The reserved
+	# route must answer from the domain tree and never from this one.
+	printf 'member WKD must not be served\n' \
+		> "$tree/alice.kyriakon.net/www/.well-known/openpgpkey/hu/kei1q4tipxxu1yj79k9kfukdhfy631xe"
 }
 
 # assert_fixture <dir>: the layout and the bytes, before any daemon starts. A
@@ -249,8 +298,8 @@ apex_conf() {
 	' "$script_dir/../openbsd/etc/httpd.conf"
 }
 
-wkd_https() {
-	typeset method="$1" uri="$2" status="$3" length="${4:-}"
+wkd_https_host() {
+	typeset host="$1" port="$2" method="$3" uri="$4" status="$5" length="${6:-}"
 	# A custom HEAD without curl's --head lets us read any body sent in error.
 	# Ignore the advertised length for HEAD and read until the server closes.
 	if [ "$method" = HEAD ]; then
@@ -258,9 +307,9 @@ wkd_https() {
 	else
 		set --
 	fi
-	curl --noproxy '*' -ksS --max-time 5 -H 'Host: kyriakon.net' \
+	curl --noproxy '*' -ksS --max-time 5 -H "Host: $host" \
 		-H 'Connection: close' "$@" -D "$work/wkd-headers" -o "$work/wkd-body" \
-		"https://127.0.0.1:$tls_port$uri" || die "apex WKD $method request failed"
+		"https://127.0.0.1:$port$uri" || die "$host WKD $method request failed"
 	tr -d '\r' < "$work/wkd-headers" > "$work/wkd-http"
 	if ! grep -q "^HTTP/1.1 $status " "$work/wkd-http" ||
 		! grep -iq '^cache-control: no-store$' "$work/wkd-http" ||
@@ -268,8 +317,53 @@ wkd_https() {
 			{ ! grep -iq '^content-type: application/octet-stream$' "$work/wkd-http" ||
 				! grep -iq "^content-length: $length$" "$work/wkd-http"; }; }; then
 		sed -n '1,20p' "$work/wkd-http" >&2
-		die "wrong apex WKD headers for $method ${uri%%\?*} (expected $status)"
+		die "wrong WKD headers for $host $method ${uri%%\?*} (expected $status)"
 	fi
+}
+
+wkd_https() {
+	wkd_https_host kyriakon.net "$tls_port" "$@"
+}
+
+# group_httpd_conf <parish plain> <other plain> <parish tls> <other tls>
+# <certificate> <key>: the two hosted domains' generated shape, with the reserved
+# namespace ahead of the catch-all on the TLS listeners. Only the listeners and
+# the certificate are fixture-specific.
+group_httpd_conf() {
+	typeset domain plain tls
+	typeset parish_plain="$1" other_plain="$2" parish_tls="$3" other_tls="$4"
+	typeset cert="$5" key="$6"
+	for domain in parish.example other.example; do
+		case "$domain" in
+			parish.example) plain=$parish_plain; tls=$parish_tls ;;
+			*) plain=$other_plain; tls=$other_tls ;;
+		esac
+		cat <<EOF
+server "$domain" {
+	listen on 127.0.0.1 port $plain
+	location "/.well-known/acme-challenge/*" {
+		root "/acme"
+		request strip 2
+	}
+	location "/*" {
+		block return 301 "https://$domain\$REQUEST_URI"
+	}
+}
+server "$domain" {
+	listen on 127.0.0.1 tls port $tls
+	tls { certificate "$cert", key "$key" }
+	location "/.well-known/openpgpkey" {
+		fastcgi socket "/run/static-httpd.sock"
+	}
+	location "/.well-known/openpgpkey/*" {
+		fastcgi socket "/run/static-httpd.sock"
+	}
+	location "/*" {
+		fastcgi socket "/run/static-httpd.sock"
+	}
+}
+EOF
+	done
 }
 
 verify_wkd_apex() {
@@ -350,6 +444,56 @@ verify_wkd_apex() {
 	if grep -rE "$hash|$alice_hash|$secret" "$chroot_dir/logs" "$chroot_dir/httpd.log" "$chroot_dir/static.log"; then
 		die "a WKD request exposed recipient information in a log"
 	fi
+}
+
+# verify_wkd_groups <parish plain> <other plain> <parish tls> <other tls>:
+# the two hosted domains over the generated shape, and the exact fingerprints
+# and UIDs the drain fixture published into each tree.
+verify_wkd_groups() {
+	typeset parish_plain="$1" other_plain="$2" parish_tls="$3" other_tls="$4"
+	typeset ns='/.well-known/openpgpkey' actual size
+	typeset h_secretary='1jrqqyeecwr5jxdbtz5uj5hqrh65c5iy'
+	typeset h_office='h3b8ei4jx9oxj6j4qc4preb5tam67ys9'
+	typeset h_hall='jpx7a5w7kbbqq15mwcwjrm5mhz831s6j'
+	typeset h_postmaster='17o8za5yunot7q6wddwcs4jqodngre8t'
+	typeset h_member='kei1q4tipxxu1yj79k9kfukdhfy631xe'
+
+	expect_http "$parish_plain" '/.well-known/acme-challenge/token' 200 \
+		'challenge fixture' 'group ACME' 'parish.example'
+	# The generated plain listener has ACME and a redirect only; WKD is HTTPS.
+	expect_http "$parish_plain" "$ns/hu/$h_secretary" 301 '' \
+		'plaintext group WKD redirects' 'parish.example'
+	for spec in "parish.example $parish_tls parish-secretary secretary@parish.example" \
+		"other.example $other_tls other-secretary secretary@other.example"; do
+		# shellcheck disable=SC2086 # the fixture row is four whitespace-separated fields
+		set -- $spec
+		typeset domain=$1 port=$2 account=$3 uid=$4
+		actual=$(curl --noproxy '*' -ksSf --max-time 5 -H "Host: $domain" \
+			"https://127.0.0.1:$port/index.html")
+		[ "$actual" = 'alice' ] || die "$domain WKD shadowed the site"
+		wkd_https_host "$domain" "$port" GET "$ns/hu/$h_secretary?l=x" 200
+		size=$(wc -c < "$work/wkd-body" | tr -d '[:space:]')
+		[ -d "$work/http-gpg" ] || mkdir -m 700 "$work/http-gpg"
+		gpg --batch --no-options --homedir "$work/http-gpg" --with-colons \
+			--show-keys "$work/wkd-body" > "$work/wkd-colons" ||
+			die "$domain WKD did not return a readable key"
+		actual=$(awk -F: '$1 == "pub" { primary = 1 } $1 == "fpr" && primary { print $10; primary = 0 }' \
+			"$work/wkd-colons")
+		[ "$actual" = "$(cat "$work/drain/$account.asc.fpr")" ] ||
+			die "$domain WKD served $actual, wanted the fixture key"
+		[ "$(awk -F: '$1 == "uid" { print $10 }' "$work/wkd-colons")" = \
+			"Fixture <$uid>" ] || die "$domain WKD served the wrong UID"
+		wkd_https_host "$domain" "$port" HEAD "$ns/hu/$h_secretary?l=x" 200 "$size"
+		[ ! -s "$work/wkd-body" ] || die "$domain WKD HEAD sent a body"
+		wkd_https_host "$domain" "$port" GET "$ns/policy" 200 0
+		wkd_https_host "$domain" "$port" GET "$ns/hu/$h_hall?l=x" 404
+		wkd_https_host "$domain" "$port" GET "$ns/hu/$h_postmaster?l=x" 404
+		# The site owner's own WKD-looking upload is not on the reserved route.
+		wkd_https_host "$domain" "$port" GET "$ns/hu/$h_member?l=x" 404
+		[ ! -s "$work/wkd-body" ] || die "$domain served a member's WKD-looking file"
+	done
+	wkd_https_host parish.example "$parish_tls" GET "$ns/hu/$h_office?l=x" 200
+	[ -s "$work/wkd-body" ] || die "a matching alias served no key"
 }
 
 verify_wkd_dns() {
@@ -587,6 +731,7 @@ cleanup() {
 full_run() {
 	typeset http_port gemini_port static_conf_file httpd_conf_file gmid_conf_file
 	typeset apex_tls_port apex_acme_port
+	typeset parish_plain other_plain parish_tls other_tls
 
 	[ "$(uname -s)" = OpenBSD ] ||
 		die "the daemon half is OpenBSD-only; run --self-test on this host"
@@ -647,6 +792,16 @@ EOF
 		-keyout "$chroot_dir/tls.key" -out "$chroot_dir/tls.crt" >/dev/null 2>&1 ||
 		die "could not make the self-signed certificate"
 	apex_conf "$chroot_dir" "$apex_tls_port" "$apex_acme_port" >> "$httpd_conf_file"
+	parish_plain=$(free_port "$http_port" "$apex_tls_port" "$apex_acme_port") ||
+		die "no free port for the group ACME listener"
+	other_plain=$(free_port "$http_port" "$apex_tls_port" "$apex_acme_port" "$parish_plain") ||
+		die "no free port for the other group ACME listener"
+	parish_tls=$(free_port "$http_port" "$apex_tls_port" "$apex_acme_port" "$parish_plain" "$other_plain") ||
+		die "no free port for the parish TLS listener"
+	other_tls=$(free_port "$http_port" "$apex_tls_port" "$apex_acme_port" "$parish_plain" "$other_plain" "$parish_tls") ||
+		die "no free port for the other TLS listener"
+	group_httpd_conf "$parish_plain" "$other_plain" "$parish_tls" "$other_tls" \
+		"$chroot_dir/tls.crt" "$chroot_dir/tls.key" >> "$httpd_conf_file"
 	httpd -n -f "$httpd_conf_file" || die "httpd refused the fixture config"
 	# -d keeps the parent in this script's process group so the pid below is a
 	# handle: killing it terminates the workers it started.
@@ -671,6 +826,7 @@ EOF
 		'parish.example'
 	expect_http_denied "$http_port" '/leak' "$BOB_SECRET" 'group site link' 'parish.example'
 	verify_wkd_apex "$apex_tls_port" "$apex_acme_port"
+	verify_wkd_groups "$parish_plain" "$other_plain" "$parish_tls" "$other_tls"
 	verify_wkd_dns
 
 	# --- gmid ------------------------------------------------------------
@@ -759,6 +915,10 @@ self_test() {
 		"$(printf '%s\n' "$conf" | grep -cF "hosts = \"$tree/static-hosts\"")" 1
 	check "the fixture maps the group domain to alice's tree" \
 		"$(cat "$tree/static-hosts/parish.example")" "alice.kyriakon.net"
+	check "and the second hosted domain to the same tree" \
+		"$(cat "$tree/static-hosts/other.example")" "alice.kyriakon.net"
+	check "the site owner's WKD-looking upload is in her tree" \
+		"$(grep -c 'member WKD' "$tree/alice.kyriakon.net/www/.well-known/openpgpkey/hu/kei1q4tipxxu1yj79k9kfukdhfy631xe")" 1
 
 	conf=$(httpd_conf "$tree" 19650)
 	check "httpd.conf chroots to the fixture" \
@@ -771,6 +931,14 @@ self_test() {
 		"$(printf '%s\n' "$conf" | grep -cF 'fastcgi socket "/run/static-httpd.sock"')" 2
 	check "httpd.conf names no root" \
 		"$(printf '%s\n' "$conf" | grep -c '^[[:space:]]*root ')" 0
+
+	conf=$(group_httpd_conf 19650 19651 19652 19653 "$tree/tls.crt" "$tree/tls.key")
+	check "the hosted shape reserves the exact WKD path" \
+		"$(printf '%s\n' "$conf" | grep -cF 'location "/.well-known/openpgpkey"')" 2
+	check "and its subtree" \
+		"$(printf '%s\n' "$conf" | grep -cF 'location "/.well-known/openpgpkey/*"')" 2
+	check "both reserved locations precede each catch-all" \
+		"$(printf '%s\n' "$conf" | awk '/^server / { tls = 0; reserved = 0 } /tls \{/ { tls = 1 } tls && /openpgpkey\/\*/ { reserved = 1 } tls && /location "\/\*"/ { if (!reserved) bad = 1 } END { print bad ? "no" : "yes" }')" yes
 
 	conf=$(gmid_conf "$tree" 19650)
 	check "gmid.conf chroots to the fixture" \

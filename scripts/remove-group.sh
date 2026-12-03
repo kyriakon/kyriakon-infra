@@ -28,6 +28,8 @@
 #   /etc/mail/mail_from          every address on the domain from every
 #                                account's sender list, so a mailbox that has
 #                                left cannot submit as one
+#   /home/www/wkd/<domain>       the domain's WKD answers, before the route
+#                                that serves them is released
 #   /etc/httpd.d/<domain>.conf   the generated vhosts
 #   /etc/gmid.d/<domain>.conf    the generated capsule block
 #   /etc/acme-client.d/<domain>.conf
@@ -61,8 +63,8 @@
 # Not this script's job: the group record, the accounts, their keys and holds,
 # the token index and the journal. Those are the drain's, in the transition.
 #
-# Env: MAIL_DOMAINS, VIRTUALS, MAIL_FROM, DKIM_DOMAINS, SPAMD_ALLOWEDDOMAINS, HTTPD_D,
-# GMID_D, ACME_D, SSL_DIR, SSL_PRIVATE and ACME_QUEUE_DIR rebind the paths, and
+# Env: MAIL_DOMAINS, VIRTUALS, MAIL_FROM, DKIM_DOMAINS, SPAMD_ALLOWEDDOMAINS, WWW_ROOT,
+# HTTPD_D, GMID_D, ACME_D, SSL_DIR, SSL_PRIVATE and ACME_QUEUE_DIR rebind the paths, and
 # SMTPD_CONF is passed through to reload-smtpd.sh. The self-test uses the first
 # set, so it needs no root and touches nothing outside TMPDIR.
 
@@ -90,6 +92,7 @@ spamd_alloweddomains=${SPAMD_ALLOWEDDOMAINS:-/etc/mail/spamd.alloweddomains}
 httpd_d=${HTTPD_D:-/etc/httpd.d}
 gmid_d=${GMID_D:-/etc/gmid.d}
 static_hosts=${STATIC_HOSTS:-/etc/onboard/static-hosts}
+www_root=${WWW_ROOT:-/home/www}
 acme_d=${ACME_D:-/etc/acme-client.d}
 tls_dirs
 acme_queue_dir=${ACME_QUEUE_DIR:-/var/db/kyriakon-acme-queue}
@@ -139,6 +142,17 @@ remove_path() {
 		return 0
 	fi
 	rm -f "$path"
+	printf 'removed the %s %s\n' "$description" "$path"
+}
+
+# remove_tree <description> <path>: remove one directory tree, saying so only
+# when it was there.
+remove_tree() {
+	typeset description="$1" path="$2"
+	if [ ! -e "$path" ] && [ ! -L "$path" ]; then
+		return 0
+	fi
+	rm -rf "$path"
 	printf 'removed the %s %s\n' "$description" "$path"
 }
 
@@ -193,7 +207,9 @@ remove_group() {
 
 	# 2. The generated daemon blocks and the certificate material. The order
 	# inside this step does not matter: cron-apply.sh --web runs after this
-	# script and reads the directory as it finds it.
+	# script and reads the directory as it finds it. The WKD tree goes before
+	# the vhost, so the reserved route is never live without its answers.
+	remove_tree "WKD tree" "$www_root/wkd/$domain"
 	remove_path "daemon block" "$httpd_d/$domain.conf"
 	remove_path "daemon block" "$gmid_d/$domain.conf"
 	remove_path "daemon block" "$acme_d/$domain.conf"
@@ -247,9 +263,6 @@ self_test() {
 	acme_queue_dir="$tree/queue"
 	calls="$tree/calls"
 
-	install -d -m 0755 "$(dirname "$mail_domains")" "$httpd_d" "$gmid_d" \
-		"$acme_d" "$ssl_private" "$acme_queue_dir/pending" "$static_hosts"
-
 	reload_smtpd() { printf 'reload-smtpd\n' >>"$calls"; }
 	reload_spamd() { printf 'reload-spamd\n' >>"$calls"; }
 
@@ -258,6 +271,10 @@ self_test() {
 	# parish-example.net is the lookalike that a pattern match on the domain
 	# would take with parish.example; every match below is literal.
 	lookalike=parish-example.net
+	www_root="$tree/home/www"
+	install -d -m 0755 "$(dirname "$mail_domains")" "$httpd_d" "$gmid_d" \
+		"$acme_d" "$ssl_private" "$acme_queue_dir/pending" "$static_hosts" \
+		"$www_root/wkd/$domain" "$www_root/wkd/$other" "$www_root/wkd/kyriakon.net"
 	{
 		printf 'kyriakon.net\n'
 		printf '%s\n' "$domain"
@@ -340,6 +357,11 @@ self_test() {
 		"$(grep -c '^parish-secretary:' "$mail_from" || true)" 0
 	check "and kept the platform's, the other body's and the lookalike's" \
 		"$(grep -cE '^(alice: alice@kyriakon\.net|somebody: secretary@other\.example|lookalike: secretary@parish-example\.net)' "$mail_from")" 3
+	check "the WKD tree went" \
+		"$([ -e "$www_root/wkd/$domain" ] && echo present || echo gone)" gone
+	check "and the other body's and the platform's WKD trees stayed" \
+		"$([ -e "$www_root/wkd/$other" ] && [ -e "$www_root/wkd/kyriakon.net" ] \
+			&& echo present || echo gone)" present
 	check "the vhost went" "$([ -e "$httpd_d/$domain.conf" ] && echo present || echo gone)" gone
 	check "the capsule block went" "$([ -e "$gmid_d/$domain.conf" ] && echo present || echo gone)" gone
 	check "the ACME block went" "$([ -e "$acme_d/$domain.conf" ] && echo present || echo gone)" gone
@@ -367,7 +389,7 @@ self_test() {
 	check "and spamd, whose allow list lost the line" \
 		"$(grep -c '^reload-spamd$' "$calls")" 1
 	check "and the first run said what it did" \
-		"$(grep -c '^removed ' "$tree/first.out")" 16
+		"$(grep -c '^removed ' "$tree/first.out")" 17
 
 	# A second run against the same tree must do nothing and say nothing.
 	: >"$calls"

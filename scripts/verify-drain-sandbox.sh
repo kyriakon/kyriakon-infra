@@ -99,6 +99,18 @@ fail() {
 		printf -- '--- journal\n' >&2
 		tail -n 10 "$tree/store/journal.jsonl" >&2
 	fi
+	if [ -n "${group_tree:-}" ] && [ -f "$group_tree/store/journal.jsonl" ]; then
+		printf -- '--- group journal\n' >&2
+		tail -n 10 "$group_tree/store/journal.jsonl" >&2
+	fi
+	if [ -n "${work:-}" ] && [ -s "$work/group-out" ]; then
+		printf -- '--- group output\n' >&2
+		tail -n 20 "$work/group-out" >&2
+	fi
+	if [ -n "${tree:-}" ] && [ -f "$tree/etc/mail/virtuals" ]; then
+		printf -- '--- virtuals\n' >&2
+		cat "$tree/etc/mail/virtuals" >&2
+	fi
 	die "$*"
 }
 
@@ -125,7 +137,7 @@ make_fixture() {
 		"$tree/store/rates" "$tree/store/drafts" "$tree/store/applications" \
 		"$tree/logins" "$tree/keyring" "$tree/mail/new" "$tree/mail/cur" \
 		"$tree/bounce/new" "$tree/home/www" "$tree/bin" "$tree/log" \
-		"$tree/etc/mail" || return 1
+		"$tree/etc/mail" "$tree/httpd.d" || return 1
 
 	# The two keys: root-only 0600, which sign::read_key insists on.
 	printf 'unveil-fixture-approval-key\n' > "$tree/key"
@@ -160,8 +172,13 @@ make_fixture() {
 	stub "$tree/bin/curl" \
 		"printf '%s\\n' '{\"monero\":{\"gbp\":409.44,\"last_updated_at\":1790857880}}'"
 	# The remaining tools are installed on the box; the fixture only has to
-	# exist so its path can be unveiled and exec'd.
-	stub "$tree/bin/dig" 'exit 0'
+	# exist so its path can be unveiled and exec'd. The resolver answers the one
+	# advanced name the readiness check must see as a conflict.
+	# shellcheck disable=SC2016 # the stub's expressions expand when it runs
+	stub "$tree/bin/dig" \
+		'for arg; do case "$arg" in openpgpkey.*) name=$arg;; esac; done' \
+		"if [ -f '$tree/dig-blocked' ] && grep -qx \"\$name\" '$tree/dig-blocked'; then printf '203.0.113.9\\n'; fi" \
+		'exit 0'
 	stub "$tree/bin/repquota" 'exit 0'
 	stub "$tree/bin/gpg" 'exit 0'
 	# Every privileged script the approval runs, the group's reload lanes
@@ -206,6 +223,7 @@ config_for() {
 		-e "s|^keygen_check = .*|keygen_check = \"$keygen_check\"|" \
 		-e "s|^proof_dir = .*|proof_dir = \"$tree/logins\"|" \
 		-e "s|^public_root = .*|public_root = \"$public_root\"|" \
+		-e "s|^group_conf_dir = .*|group_conf_dir = \"$tree/httpd.d\"|" \
 		-e "s|^ipv4 = .*|ipv4 = \"192.0.2.10\"|" \
 		-e "s|^ipv6 = .*|ipv6 = \"2001:db8::10\"|" \
 		-e "s|^dkim_selector = .*|dkim_selector = \"mail\"|" \
@@ -309,6 +327,110 @@ file_export() {
 		"$session" > "$tree/store/intents/09ZZZZZZZZZZZZZZZZZZZZZZZZ.json"
 }
 
+# group_key <out> <address> [extra address...]: an armored key whose UIDs are
+# exactly the addresses the fixture gives it, and its primary fingerprint. The
+# real gpg is used: the publisher filters the certificate by mailbox UID.
+group_key() (
+	typeset out=$1 address=$2 home fingerprint uid
+	shift 2
+	home=$out.gnupg
+	# shellcheck disable=SC2031 # the key lives in this subshell's own home
+	export GNUPGHOME="$home"
+	mkdir -m 700 "$home"
+	gpg --batch --no-options --pinentry-mode loopback --passphrase '' \
+		--quick-generate-key "Fixture <$address>" ed25519 cert never || return 1
+	fingerprint=$(gpg --batch --no-options --with-colons --list-keys |
+		awk -F: '$1 == "fpr" && !found++ { print $10 }')
+	[ -n "$fingerprint" ] || return 1
+	gpg --batch --no-options --pinentry-mode loopback --passphrase '' \
+		--quick-add-key "$fingerprint" cv25519 encr never || return 1
+	for uid in "$@"; do
+		gpg --batch --no-options --pinentry-mode loopback --passphrase '' \
+			--quick-add-uid "$fingerprint" "Fixture <$uid>" || return 1
+	done
+	gpg --batch --no-options --armor --export "$fingerprint" > "$out" || return 1
+	gpgconf --kill gpg-agent 2>/dev/null || true
+	printf '%s\n' "$fingerprint" > "$out.fpr"
+)
+
+# group_account <tree> <name> <domain> <created> <fingerprint>
+group_account() {
+	typeset tree=$1 name=$2 domain=$3 created=$4 fingerprint=$5
+	mkdir -p "$tree/store/accounts/$name"
+	jq -n --arg name "$name" --arg domain "$domain" --arg created "$created" \
+		--arg fingerprint "$fingerprint" '{
+		version: 1, username: $name, state: "active", decision: "approve",
+		decided_at: $created, rail: "no_charge", no_charge: true,
+		created_at: $created, mail_key: $fingerprint, group: $domain
+	}' > "$tree/store/accounts/$name/account.json"
+}
+
+# group_record <tree> <domain> <created> <accounts: comma separated>
+group_record() {
+	typeset tree=$1 domain=$2 created=$3 accounts=$4
+	mkdir -p "$tree/store/groups/$domain"
+	jq -n --arg domain "$domain" --arg created "$created" --arg accounts "$accounts" '{
+		version: 1, domain: $domain, name: "Fixture", kind: "parish",
+		payment: {rail: "no_charge", no_charge: true, paid_until: null},
+		accounts: ($accounts | split(",")), site_owner: ($accounts | split(",")[0]),
+		created_at: $created
+	}' > "$tree/store/groups/$domain/group.json"
+}
+
+# group_answer <domain> <hash> <yes|no> [expected fingerprint] [context]: the
+# marker, active pointer and entry must agree with the answer the responder
+# would give.
+group_answer() {
+	typeset domain=$1 hash=$2 want=$3 expected=${4:-} where=${5:-} got=no
+	typeset dir="$group_public/wkd/$domain" gen='' actual
+	if [ -f "$dir/enabled" ] && [ -f "$dir/active" ]; then
+		gen=$(jq -er '.generation' "$dir/active" 2>/dev/null) || gen=''
+		if [ -n "$gen" ] && [ -f "$dir/$gen/$hash.pgp" ]; then
+			got=yes
+		fi
+	fi
+	[ "$got" = "$want" ] ||
+		fail "$domain $hash: wanted a $want answer, got $got${where:+ ($where)}"
+	[ "$want" = no ] || [ -z "$expected" ] || {
+		mkdir -p "$work/wkd-gpg"
+		actual=$(gpg --batch --no-options --homedir "$work/wkd-gpg" --with-colons \
+			--show-keys "$dir/$gen/$hash.pgp" 2>/dev/null |
+			awk -F: '$1 == "fpr" && !found++ { print $10 }')
+		[ "$actual" = "$expected" ] ||
+			fail "$domain $hash: served $actual, wanted $expected${where:+ ($where)}"
+	}
+}
+
+group_uid() {
+	typeset domain=$1 hash=$2 want=$3 gen
+	gen=$(jq -er '.generation' "$group_public/wkd/$domain/active")
+	mkdir -p "$work/wkd-gpg"
+	gpg --batch --no-options --homedir "$work/wkd-gpg" --with-colons \
+		--show-keys "$group_public/wkd/$domain/$gen/$hash.pgp" 2>/dev/null |
+		awk -F: '$1 == "uid" { print $10 }' > "$work/wkd-uids"
+	grep -qxF "$want" "$work/wkd-uids" ||
+		fail "$domain $hash: UID list has no $want"
+}
+
+# set_route <file> <address> <target>: replace that full-address line, or add it.
+set_route() {
+	typeset file=$1 address=$2 target=$3 tmp=$1.tmp
+	awk -v address="$address" -v target="$target" '
+		{ key = $1; sub(/:$/, "", key) }
+		key == address { print address ": " target; found = 1; next }
+		{ print }
+		END { if (!found) print address ": " target }
+	' "$file" > "$tmp" && mv "$tmp" "$file"
+}
+
+# group_pass: one drain run against the group fixture's real-gpg config.
+group_pass() {
+	if ! "$drain_bin" --config "$work/group.toml" > "$work/group-out" 2>&1; then
+		sed -n 1,40p "$work/group-out" >&2
+		fail "the drain failed on a hosted-domain WKD pass"
+	fi
+}
+
 # assert_fixture <dir>: the shape the pass depends on, before anything runs.
 assert_fixture() {
 	typeset tree=$1 ok=yes
@@ -318,6 +440,7 @@ assert_fixture() {
 	[ -x "$tree/bin/curl" ] || ok=no
 	[ -f "$tree/key" ] || ok=no
 	[ -d "$tree/store/rates" ] || ok=no
+	[ -d "$tree/httpd.d" ] || ok=no
 	[ "$(cat "$tree/etc/mail/mail_domains")" = kyriakon.net ] || ok=no
 	[ "$ok" = yes ]
 }
@@ -437,6 +560,18 @@ full_run() {
 	wkd_view="$public_root/wkd/kyriakon.net"
 	mkdir -p "$wkd_view"
 	chmod 0755 "$wkd_view"
+	# The hosted routes are in the table before the platform view is stamped:
+	# static witnesses this one table for every domain, so the platform's active
+	# pointer must be built from the table the group passes will also use.
+	for route in \
+		'secretary@parish.example: parish-secretary' \
+		'office@parish.example: parish-secretary' \
+		'hall@parish.example: parish-secretary' \
+		'curate@parish.example: curate' \
+		'secretary@other.example: other-secretary'; do
+		grep -qxF "$route" "$tree/etc/mail/virtuals" ||
+			printf '%s\n' "$route" >> "$tree/etc/mail/virtuals"
+	done
 	: > "$wkd_view/enabled"
 	printf 'alice@kyriakon.net: alice\n' >> "$tree/etc/mail/virtuals"
 	gpg_bin=$(command -v gpg) || missing "gpg is needed to prepare the fixture's WKD key"
@@ -484,13 +619,180 @@ full_run() {
 	actual=$(awk -F: '$1 == "fpr" && !found++ { print $10 }' "$work/wkd-key")
 	[ "$actual" = "$expected" ] || fail "WKD did not publish the installed primary fingerprint"
 	rm "$wkd_view/enabled"
+	cp -R "$wkd_view" "$work/platform-view"
+
+	# --- hosted group WKD -------------------------------------------------
+	# Hosted domains publish only while the release switch is on. They run in a
+	# copy of the fixture so the individual platform view, its virtuals stamp
+	# and its generation are exactly what the HTTPS half then verifies.
+	typeset group_tree="$work/group-tree" group_public="$public_root"
+	typeset group_view="$wkd_view"
+	rm -rf "$group_tree"
+	cp -R "$tree" "$group_tree"
+	config_for "$group_tree" "$group_public" |
+		sed -e "s|^gpg = .*|gpg = \"$gpg_bin\"|" \
+			-e "s|^virtuals = .*|virtuals = \"$tree/etc/mail/virtuals\"|" \
+			-e "s|^keyring_dir = .*|keyring_dir = \"$tree/keyring\"|" \
+			> "$work/group.toml"
+	: > "$group_view/enabled"
+	# Two hosted domains answer the same localpart from different keys. The
+	# fixture also carries an address whose mailbox account name differs, a
+	# matching alias, an alias whose key has no UID for it, and a route with no
+	# key UID at all. Hashes are the WKD routing hashes of those localparts.
+	typeset parish_created other_created readded k1 k2 k3 gen other_gen
+	typeset h_secretary h_office h_hall h_rector h_curate h_postmaster
+	parish_created=2026-11-01T10:00:00Z
+	other_created=2026-11-01T11:00:00Z
+	readded=2026-11-04T10:00:00Z
+	h_secretary=1jrqqyeecwr5jxdbtz5uj5hqrh65c5iy
+	h_office=h3b8ei4jx9oxj6j4qc4preb5tam67ys9
+	h_hall=jpx7a5w7kbbqq15mwcwjrm5mhz831s6j
+	h_rector=zwuud4d6tyetzudgrbhy3a6otbw9n18q
+	h_curate=rj7asc5yncy53xo1t437ynj6xi79woap
+	h_postmaster=17o8za5yunot7q6wddwcs4jqodngre8t
+
+	group_key "$work/parish-secretary.asc" secretary@parish.example \
+		office@parish.example rector@parish.example ||
+		fail "could not make the parish fixture key"
+	group_key "$work/other-secretary.asc" secretary@other.example ||
+		fail "could not make the other fixture key"
+	group_key "$work/curate.asc" curate@parish.example ||
+		fail "could not make the curate fixture key"
+	k1=$(cat "$work/parish-secretary.asc.fpr")
+	k2=$(cat "$work/other-secretary.asc.fpr")
+	k3=$(cat "$work/curate.asc.fpr")
+	cp "$work/parish-secretary.asc" "$tree/keyring/parish-secretary.asc"
+	cp "$work/other-secretary.asc" "$tree/keyring/other-secretary.asc"
+	cp "$work/curate.asc" "$tree/keyring/curate.asc"
+
+	for name in parish-secretary other-secretary curate; do
+		grep -q "^$name:" "$group_tree/passwd" ||
+			printf '%s:*:1101:1101::0:0:Fixture:/nonexistent:/sbin/nologin\n' "$name" \
+				>> "$group_tree/passwd"
+	done
+	group_account "$group_tree" parish-secretary parish.example 2026-11-02T10:00:00Z "$k1"
+	group_account "$group_tree" other-secretary other.example 2026-11-03T10:00:00Z "$k2"
+	group_account "$group_tree" curate parish.example 2026-11-02T10:05:00Z "$k3"
+	group_record "$group_tree" parish.example "$parish_created" parish-secretary,curate
+	group_record "$group_tree" other.example "$other_created" other-secretary
+	grep -qx 'other.example' "$group_tree/etc/mail/mail_domains" ||
+		printf 'other.example\n' >> "$group_tree/etc/mail/mail_domains"
+	for route in \
+		'secretary@parish.example: parish-secretary' \
+		'office@parish.example: parish-secretary' \
+		'hall@parish.example: parish-secretary' \
+		'curate@parish.example: curate' \
+		'secretary@other.example: other-secretary'; do
+		grep -qxF "$route" "$tree/etc/mail/virtuals" ||
+			printf '%s\n' "$route" >> "$tree/etc/mail/virtuals"
+	done
+	mkdir -p "$group_tree/httpd.d"
+	printf 'server "parish.example" {\n\tlisten on 127.0.0.1 port 8080\n}\n' \
+		> "$group_tree/httpd.d/parish.example.conf"
+
+	# Other's vhost is not written yet, so its readiness is false while parish's
+	# answers are live: one domain's readiness never stops the other.
+	group_pass
+	group_answer parish.example "$h_secretary" yes "$k1" primary
+	group_answer parish.example "$h_office" yes "$k1" matching alias
+	group_answer parish.example "$h_hall" no '' alias without its UID
+	group_answer parish.example "$h_rector" no '' route not added yet
+	group_answer parish.example "$h_curate" yes "$k3" second mailbox
+	group_answer parish.example "$h_postmaster" no '' bare role route
+	group_answer other.example "$h_secretary" no '' held off for TLS
+	group_uid parish.example "$h_secretary" 'Fixture <secretary@parish.example>'
+	gen=$(jq -er '.generation' "$group_public/wkd/parish.example/active") ||
+		fail "parish.example has no active WKD generation"
+	[ "$(jq -er '.instance' "$group_public/wkd/parish.example/$gen/$h_secretary.json")" = \
+		"$parish_created/2026-11-02T10:00:00Z" ] ||
+		fail "a group answer did not bind the group and account instances"
+	[ "$(stat -f '%u:%Lp' "$group_public/wkd/parish.example")" = '0:755' ] ||
+		fail "a hosted WKD tree is not root-owned and only root-writable"
+
+	printf 'server "other.example" {\n\tlisten on 127.0.0.1 port 8080\n}\n' \
+		> "$group_tree/httpd.d/other.example.conf"
+	group_pass
+	group_answer other.example "$h_secretary" yes "$k2" second hosted domain
+	other_gen=$(jq -er '.generation' "$group_public/wkd/other.example/active") ||
+		fail "other.example has no active WKD generation"
+	cmp -s "$group_public/wkd/parish.example/$gen/$h_secretary.pgp" \
+		"$group_public/wkd/other.example/$other_gen/$h_secretary.pgp" &&
+		fail "two hosted domains served the same key for the same localpart"
+
+	# A name that resolves keeps its directory off while its neighbour serves;
+	# losing the vhost, later, does the same.
+	printf 'openpgpkey.parish.example\n' > "$tree/dig-blocked"
+	group_pass
+	group_answer parish.example "$h_secretary" no '' held off for DNS
+	group_answer other.example "$h_secretary" yes "$k2" while DNS holds parish
+	rm "$tree/dig-blocked"
+	group_pass
+	group_answer parish.example "$h_secretary" yes "$k1" DNS restored
+	mv "$group_tree/httpd.d/parish.example.conf" "$work/parish.conf.held"
+	group_pass
+	group_answer parish.example "$h_secretary" no '' held off for TLS
+	group_answer other.example "$h_secretary" yes "$k2" while TLS holds parish
+	mv "$work/parish.conf.held" "$group_tree/httpd.d/parish.example.conf"
+	group_pass
+	group_answer parish.example "$h_secretary" yes "$k1" TLS restored
+
+	# Adding an alias publishes it; repointing an alias at a mailbox whose key
+	# carries no UID for that address withdraws it, and restoring the route
+	# brings it back. Removing a mailbox from the group withdraws its answers
+	# even though the account and route remain.
+	set_route "$tree/etc/mail/virtuals" rector@parish.example parish-secretary
+	group_pass
+	group_answer parish.example "$h_rector" yes "$k1" added alias
+	set_route "$tree/etc/mail/virtuals" office@parish.example curate
+	group_pass
+	group_answer parish.example "$h_office" no '' reassigned alias without its UID
+	set_route "$tree/etc/mail/virtuals" office@parish.example parish-secretary
+	group_pass
+	group_answer parish.example "$h_office" yes "$k1" alias restored
+	jq '.accounts = ["parish-secretary"]' "$group_tree/store/groups/parish.example/group.json" \
+		> "$work/group.json" && mv "$work/group.json" "$group_tree/store/groups/parish.example/group.json"
+	group_pass
+	group_answer parish.example "$h_curate" no '' mailbox removed from group
+	jq '.accounts += ["curate"]' "$group_tree/store/groups/parish.example/group.json" \
+		> "$work/group.json" && mv "$work/group.json" "$group_tree/store/groups/parish.example/group.json"
+	group_pass
+	group_answer parish.example "$h_curate" yes "$k3" mailbox re-added
+
+	# A handover touches none of the answer: the record's site owner is not an
+	# identity any key is bound to.
+	gen=$(jq -er '.generation' "$group_public/wkd/parish.example/active")
+	cp "$group_public/wkd/parish.example/$gen/$h_secretary.pgp" "$work/before-handover.pgp"
+	jq '.site_owner = "curate"' "$group_tree/store/groups/parish.example/group.json" \
+		> "$work/group.json" && mv "$work/group.json" "$group_tree/store/groups/parish.example/group.json"
+	group_pass
+	gen=$(jq -er '.generation' "$group_public/wkd/parish.example/active")
+	cmp -s "$work/before-handover.pgp" "$group_public/wkd/parish.example/$gen/$h_secretary.pgp" ||
+		fail "a site-owner handover changed a WKD answer"
+
+	# Offboarding removes the domain tree; re-adding it starts from a new
+	# generation and the new record's instance rather than inheriting either.
+	rm "$group_tree/store/groups/other.example/group.json"
+	group_pass
+	[ ! -e "$group_public/wkd/other.example" ] ||
+		fail "offboarding left the hosted domain's WKD tree behind"
+	group_record "$group_tree" other.example "$readded" other-secretary
+	group_pass
+	group_answer other.example "$h_secretary" yes "$k2" domain re-added
+	other_gen=$(jq -er '.generation' "$group_public/wkd/other.example/active") ||
+		fail "the re-added domain has no active WKD generation"
+	[ "$(jq -er '.instance' "$group_public/wkd/other.example/$other_gen/$h_secretary.json")" = \
+		"$readded/2026-11-03T10:00:00Z" ] ||
+		fail "a re-added domain inherited its old instance"
+
 
 	# A box whose card rail is not configured has no webhook secret, and
 	# `transitions::stripe` reports that instead of failing the pass. The
 	# sandbox has to agree: unveil remembers a non-directory by name, so a
 	# missing secret passes unveil and would fail the probe. Point only this
 	# value at an absent file; the API key and publish token share the fixture.
+	mkdir -p "$work/no-secret-www"
 	sed -e "s|^stripe_webhook_secret = .*|stripe_webhook_secret = \"$work/no-webhook-secret\"|" \
+		-e "s|^public_root = .*|public_root = \"$work/no-secret-www\"|" \
 		"$work/drain.toml" > "$work/no-secret.toml"
 	if ! "$drain_bin" --config "$work/no-secret.toml" > "$work/no-secret-out" 2>&1; then
 		sed -n 1,40p "$work/no-secret-out" >&2
@@ -500,6 +802,7 @@ full_run() {
 	# A path whose parent does not exist fails at unveil, and the message names
 	# the path and the errno text: the operator can fix the config from cron mail.
 	sed -e "s|^store_root = .*|store_root = \"$work/no-such-parent/store\"|" \
+		-e "s|^public_root = .*|public_root = \"$work/no-secret-www\"|" \
 		"$work/drain.toml" > "$work/bad.toml"
 	if "$drain_bin" --config "$work/bad.toml" > "$work/bad-out" 2>&1; then
 		die "a missing store root was accepted"
@@ -513,10 +816,26 @@ full_run() {
 	grep -q 'No such file or directory' "$work/bad-out" ||
 		die "the failure does not carry the errno text"
 
-	# Keep the live view for HTTPS only after the other sandbox checks finish.
-	if [ "$#" -ne 0 ]; then
-		: > "$wkd_view/enabled"
-	fi
+	# The alias tests changed the one table static witnesses after the platform
+	# view was stamped. Take the table stamp from a hosted domain's fresh active
+	# pointer (same table) and keep the platform answer the individual pass
+	# already verified; no second GnuPG publication is needed.
+	parish_active=$(jq -er '.generation as $g | {generation: $g, virtuals, checked_until}' \
+		"$public_root/wkd/parish.example/active") ||
+		fail "no hosted active pointer to witness the final table"
+	generation=$(printf '%s' "$parish_active" | jq -er '.generation')
+	rm -rf "$wkd_view"
+	mkdir -p "$wkd_view/$generation"
+	snapshot_generation=$(find "$work/platform-view" -mindepth 1 -maxdepth 1 -type d | head -n 1)
+	cp -R "$snapshot_generation"/. "$wkd_view/$generation/"
+	printf '%s\n' "$parish_active" > "$wkd_view/active"
+	chmod 0755 "$wkd_view"
+	: > "$wkd_view/enabled"
+	for domain in parish.example other.example; do
+		if [ -d "$public_root/wkd/$domain" ]; then
+			: > "$public_root/wkd/$domain/enabled"
+		fi
+	done
 	printf '\nverify-drain-sandbox: the drain unveiled, pledged and finished a pass\n'
 }
 
@@ -558,6 +877,8 @@ self_test() {
 		"$(printf '%s\n' "$conf" | grep -cF "rates_fetch = \"$tree/bin/curl\"")" 1
 	check "the config names the key checker this script checked" \
 		"$(printf '%s\n' "$conf" | grep -cF "keygen_check = \"$keygen_check\"")" 1
+	check "the config points the group vhosts at the fixture" \
+		"$(printf '%s\n' "$conf" | grep -cF "group_conf_dir = \"$tree/httpd.d\"")" 1
 
 	# A broken fixture must fail the check rather than the run.
 	rm "$tree/bin/sendmail"

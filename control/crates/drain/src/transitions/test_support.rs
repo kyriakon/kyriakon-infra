@@ -54,5 +54,6 @@ pub(crate) fn quota_config(dir: &std::path::Path) -> DrainConfig {
         keygen_check: kyriakon_control_core::config::KEYGEN_CHECK.to_string(),
         proof_dir: dir.join("logins").to_str().unwrap().to_string(),
         public_root: dir.join("home/www").to_str().unwrap().to_string(),
+        group_conf_dir: dir.join("httpd.d").to_str().unwrap().to_string(),
     }
 }

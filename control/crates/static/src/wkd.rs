@@ -93,8 +93,19 @@ fn at<T>(step: Step, result: io::Result<T>) -> Result<T, Failure> {
     result.map_err(|source| Failure::Io { step, source })
 }
 
+/// The directory a host's answers live in. A hosted domain names its own tree;
+/// the platform domain, and any spelling that could not be one, the platform's.
+pub(super) fn domain(host: &str) -> &str {
+    if host != wkd::DOMAIN && wkd::valid_domain(host) {
+        host
+    } else {
+        wkd::DOMAIN
+    }
+}
+
 pub(super) fn answer(
     root: &Path,
+    domain: &str,
     sources: Option<&Sources>,
     path: &str,
     request: &Request,
@@ -106,11 +117,11 @@ pub(super) fn answer(
         (413, None)
     } else {
         match (sources, path.strip_prefix(NAMESPACE)) {
-            (Some(sources), Some("/policy")) => serve(root, sources, None),
+            (Some(sources), Some("/policy")) => serve(root, domain, sources, None),
             (Some(sources), Some(suffix)) => suffix
                 .strip_prefix("/hu/")
                 .filter(|hash| wkd::valid_hash(hash))
-                .map_or((404, None), |hash| serve(root, sources, Some(hash))),
+                .map_or((404, None), |hash| serve(root, domain, sources, Some(hash))),
             _ => (404, None),
         }
     };
@@ -132,8 +143,13 @@ pub(super) fn answer(
     }
 }
 
-fn serve(root: &Path, sources: &Sources, hash: Option<&str>) -> (u16, Option<(File, u64)>) {
-    match lookup(root, sources, hash) {
+fn serve(
+    root: &Path,
+    domain: &str,
+    sources: &Sources,
+    hash: Option<&str>,
+) -> (u16, Option<(File, u64)>) {
+    match lookup(root, domain, sources, hash) {
         Ok(answer) => answer,
         Err(failure) => {
             util::log(&format!("kyriakon-control-static: WKD {failure}"));
@@ -144,10 +160,11 @@ fn serve(root: &Path, sources: &Sources, hash: Option<&str>) -> (u16, Option<(Fi
 
 fn lookup(
     root: &Path,
+    domain: &str,
     sources: &Sources,
     hash: Option<&str>,
 ) -> Result<(u16, Option<(File, u64)>), Failure> {
-    let directory = wkd::directory(root);
+    let directory = wkd::directory(root, domain);
     if !at(Step::Marker, wkd::enabled(&directory))? {
         return Ok((404, None));
     }

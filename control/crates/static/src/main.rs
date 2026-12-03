@@ -28,7 +28,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use kyriakon_control_core::fastcgi::{self, Answer, Http, Reply, Request};
 use kyriakon_control_core::util::{self, percent_decode};
-use kyriakon_control_core::wkd::{Sources, DOMAIN};
+use kyriakon_control_core::wkd::Sources;
 use kyriakon_control_static::{open, sandbox, Refusal, Served};
 use time::{Date, Month, OffsetDateTime, PrimitiveDateTime, Time};
 
@@ -387,13 +387,13 @@ fn answer(cfg: &Config, front_end: FrontEnd, request: &Request) -> (Answer, Stri
     };
     let host = normalise_host(request.value("SERVER_NAME"));
     if front_end == FrontEnd::Httpd
-        && host == DOMAIN
         && (wkd::reserved(&path) || wkd::reserved(request.value("DOCUMENT_URI")))
     {
         let (raw_path, _) = split_uri(request.value("REQUEST_URI"));
+        let domain = wkd::domain(&host);
         return (
-            wkd::answer(&cfg.root, cfg.wkd.as_ref(), raw_path, request),
-            format!("{DOMAIN} WKD"),
+            wkd::answer(&cfg.root, domain, cfg.wkd.as_ref(), raw_path, request),
+            format!("{domain} WKD"),
         );
     }
     let route = log_route(&host, &path);
@@ -826,10 +826,20 @@ mod tests {
     }
 
     async fn wkd_wire(cfg: &Config, method: &str, path: &str, status: u16) -> Vec<u8> {
+        wkd_wire_host(cfg, "kyriakon.net", method, path, status).await
+    }
+
+    async fn wkd_wire_host(
+        cfg: &Config,
+        host: &str,
+        method: &str,
+        path: &str,
+        status: u16,
+    ) -> Vec<u8> {
         let uri = format!("{path}?l=not-the-approved-recipient");
         let raw = fixture::httpd(
             &[
-                ("SERVER_NAME", "kyriakon.net"),
+                ("SERVER_NAME", host),
                 ("REQUEST_METHOD", method),
                 ("REQUEST_URI", &uri),
             ],
@@ -840,7 +850,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let (answer, route) = answer(cfg, FrontEnd::Httpd, &request);
-        assert_eq!(route, "kyriakon.net WKD");
+        assert_eq!(route, format!("{} WKD", wkd::domain(host)));
         assert_eq!(answer.code(), status, "{method} {path}");
         let mut out = Vec::new();
         answer.write_to(&mut out, 1, None).await.unwrap();
@@ -861,7 +871,7 @@ mod tests {
 
     #[tokio::test]
     async fn wkd_only_serves_the_current_verified_generation_on_the_reserved_route() {
-        use kyriakon_control_core::wkd::{directory, Active, Entry, Stamp, NAMESPACE};
+        use kyriakon_control_core::wkd::{directory, Active, Entry, Stamp, DOMAIN, NAMESPACE};
         use std::fs;
 
         const HASH: &str = "iffe93qcsgp4c8ncbb378rxjo6cn9q6u";
@@ -869,7 +879,7 @@ mod tests {
         let path = format!("{NAMESPACE}/hu/{HASH}");
         let policy = format!("{NAMESPACE}/policy");
         let mut cfg = config(fixture_root());
-        let base = directory(&cfg.root);
+        let base = directory(&cfg.root, DOMAIN);
         let generation = base.join(GEN);
         let active_path = base.join("active");
         let entry_path = generation.join(format!("{HASH}.json"));
@@ -948,6 +958,72 @@ mod tests {
         active.checked_until = 0;
         fs::write(&active_path, serde_json::to_vec(&active).unwrap()).unwrap();
         wkd_wire(&cfg, "GET", &path, 503).await;
+        fs::remove_dir_all(&cfg.root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn wkd_keeps_each_hosted_domains_answers_in_its_own_directory() {
+        use kyriakon_control_core::wkd::{directory, Active, Entry, Stamp, DOMAIN, NAMESPACE};
+        use std::fs;
+
+        const HASH: &str = "iffe93qcsgp4c8ncbb378rxjo6cn9q6u";
+        const GEN: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+        let path = format!("{NAMESPACE}/hu/{HASH}");
+        let mut cfg = config(fixture_root());
+        let sources = Sources {
+            virtuals: cfg.root.join("virtuals"),
+            keyring_dir: cfg.root.join("keyring"),
+        };
+        fs::create_dir(&sources.keyring_dir).unwrap();
+        let source_key = sources.key("test");
+        fs::write(&sources.virtuals, "test@kyriakon.net test\n").unwrap();
+        fs::write(&source_key, "applied armored key").unwrap();
+        let active = Active {
+            generation: GEN.into(),
+            virtuals: Stamp::of(&sources.virtuals).unwrap(),
+            checked_until: u64::MAX,
+        };
+        let entry = Entry {
+            account: "test".into(),
+            instance: "2026-01-01T00:00:00Z".into(),
+            source: Stamp::of(&source_key).unwrap(),
+            expires_at: None,
+        };
+        for (domain, payload) in [
+            (DOMAIN, &[1, 2, 3][..]),
+            ("parish.example", &[4, 5, 6][..]),
+            ("other.example", &[7, 8, 9][..]),
+        ] {
+            let base = directory(&cfg.root, domain);
+            let generation = base.join(GEN);
+            fs::create_dir_all(&generation).unwrap();
+            fs::write(base.join("enabled"), []).unwrap();
+            fs::write(base.join("active"), serde_json::to_vec(&active).unwrap()).unwrap();
+            fs::write(
+                generation.join(format!("{HASH}.json")),
+                serde_json::to_vec(&entry).unwrap(),
+            )
+            .unwrap();
+            fs::write(generation.join(format!("{HASH}.pgp")), payload).unwrap();
+        }
+        // A domain directory without the marker is not served at all.
+        fs::create_dir_all(directory(&cfg.root, "held.example")).unwrap();
+        cfg.wkd = Some(sources);
+
+        for (host, payload) in [
+            ("kyriakon.net", &[1, 2, 3][..]),
+            ("parish.example", &[4, 5, 6][..]),
+            ("other.example", &[7, 8, 9][..]),
+        ] {
+            assert_eq!(wkd_wire_host(&cfg, host, "GET", &path, 200).await, payload);
+        }
+        wkd_wire_host(&cfg, "held.example", "GET", &path, 404).await;
+        wkd_wire_host(&cfg, "missing.example", "GET", &path, 404).await;
+        // A spelling that cannot be a hosted domain is the platform's.
+        assert_eq!(
+            wkd_wire_host(&cfg, "parish", "GET", &path, 200).await,
+            [1, 2, 3]
+        );
         fs::remove_dir_all(&cfg.root).unwrap();
     }
 
