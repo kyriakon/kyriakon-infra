@@ -32,6 +32,16 @@ use tokio::process::Command;
 
 use super::Error;
 
+mod wkd;
+pub use wkd::wkd_certificate;
+
+#[derive(Clone, Copy, Debug)]
+pub enum WkdGpgStage {
+    Import,
+    Export,
+    InspectExport,
+}
+
 const BEGIN: &str = "-----BEGIN PGP PUBLIC KEY BLOCK-----";
 const END: &str = "-----END PGP PUBLIC KEY BLOCK-----";
 const SIGNED_BEGIN: &str = "-----BEGIN PGP SIGNED MESSAGE-----";
@@ -359,35 +369,7 @@ async fn run_bounded(
 async fn execute(command: Command, stdin: Option<&[u8]>, gpg: &str) -> Result<GpgOutput, Error> {
     let ran = run_bounded(command, stdin, GPG_TIMEOUT, None, true)
         .await
-        .map_err(|error| match error {
-            Unrun::Spawn(source) => Error::RunGpg {
-                program: gpg.to_string(),
-                source,
-            },
-            Unrun::NoStdout => Error::GpgNoStdout,
-            Unrun::NoStderr => Error::GpgNoStderr,
-            Unrun::ReadOutput(source) => Error::ReadGpgOutput {
-                program: gpg.to_string(),
-                source,
-            },
-            Unrun::ReadStderr(source) => Error::ReadGpgError {
-                program: gpg.to_string(),
-                source,
-            },
-            Unrun::Wait(source) => Error::WaitGpg {
-                program: gpg.to_string(),
-                source,
-            },
-            Unrun::TimedOut => timed_out(gpg),
-            // gpg runs uncapped, so this state cannot come from here.
-            Unrun::TooMuchOutput => Error::ReadGpgOutput {
-                program: gpg.to_string(),
-                source: std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "the gpg run exceeded its output cap",
-                ),
-            },
-        })?;
+        .map_err(|error| gpg_unrun(error, gpg))?;
     if ran.status.success() {
         ran.written.map_err(|source| Error::WriteGpg { source })?;
     }
@@ -396,6 +378,37 @@ async fn execute(command: Command, stdin: Option<&[u8]>, gpg: &str) -> Result<Gp
         stdout: ran.stdout,
         stderr: ran.stderr,
     })
+}
+
+fn gpg_unrun(error: Unrun, gpg: &str) -> Error {
+    match error {
+        Unrun::Spawn(source) => Error::RunGpg {
+            program: gpg.to_string(),
+            source,
+        },
+        Unrun::NoStdout => Error::GpgNoStdout,
+        Unrun::NoStderr => Error::GpgNoStderr,
+        Unrun::ReadOutput(source) => Error::ReadGpgOutput {
+            program: gpg.to_string(),
+            source,
+        },
+        Unrun::ReadStderr(source) => Error::ReadGpgError {
+            program: gpg.to_string(),
+            source,
+        },
+        Unrun::Wait(source) => Error::WaitGpg {
+            program: gpg.to_string(),
+            source,
+        },
+        Unrun::TimedOut => timed_out(gpg),
+        Unrun::TooMuchOutput => Error::ReadGpgOutput {
+            program: gpg.to_string(),
+            source: std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "the gpg run exceeded its output cap",
+            ),
+        },
+    }
 }
 
 fn timed_out(gpg: &str) -> Error {
@@ -408,32 +421,41 @@ fn timed_out(gpg: &str) -> Error {
 /// Inspect one armoured public key block: exactly one block, exactly one
 /// primary public-key packet, and the fingerprint over that packet.
 pub fn inspect_single_cert(armour: &str) -> Result<Cert, Error> {
-    let blocks = labelled_blocks(armour);
-    if blocks.is_empty() {
-        return Err(Error::NotArmoured);
-    }
-    if blocks.len() > 1 {
+    inspected_packets(armour).map(|(cert, _, _)| cert)
+}
+
+fn inspected_packets(armour: &str) -> Result<(Cert, Vec<u8>, Vec<Packet>), Error> {
+    let mut blocks = labelled_blocks(armour);
+    let (_, material) = blocks.pop().ok_or(Error::NotArmoured)?;
+    if !blocks.is_empty() {
         return Err(Error::MultipleArmourBlocks);
     }
-    let (_, material) = &blocks[0];
     if !kyriakon_mailparse::lines(material.as_bytes())
         .any(|line| trim_bytes(line.text) == END.as_bytes())
     {
         return Err(Error::ArmourNoEnd);
     }
-    let body = armour_body(material)?;
+    let body = armour_body(&material)?;
     let raw = base64_decode(&body).ok_or(Error::KeyBase64NotDecodable)?;
     let packets = packets(&raw).ok_or(Error::PacketStructureUnreadable)?;
+    let fingerprint = single_fingerprint(&packets)?;
+    Ok((
+        Cert {
+            material,
+            fingerprint,
+        },
+        raw,
+        packets,
+    ))
+}
+
+fn single_fingerprint(packets: &[Packet]) -> Result<String, Error> {
     let mut primaries = packets.iter().filter(|packet| packet.tag == 6);
     let primary = primaries.next().ok_or(Error::NoPublicKeyPacket)?;
     if primaries.next().is_some() {
         return Err(Error::MultiplePrimaryKeys);
     }
-    let fingerprint = fingerprint_of(primary).ok_or(Error::FingerprintUncomputable)?;
-    Ok(Cert {
-        material: material.clone(),
-        fingerprint,
-    })
+    fingerprint_of(primary).ok_or(Error::FingerprintUncomputable)
 }
 
 /// Inspect an armoured PGP public key block. `Err` is the refusal reason; the

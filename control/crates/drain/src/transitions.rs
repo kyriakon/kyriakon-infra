@@ -65,6 +65,8 @@ pub enum Error {
     Stripe(stripe::Error),
     /// A payments transition failed.
     Payments(payments::Error),
+    /// A WKD publication check found stale or ambiguous delivery state.
+    Wkd(crate::wkd::error::Error),
     /// A JSON record did not encode or parse.
     Json {
         context: &'static str,
@@ -95,6 +97,7 @@ impl fmt::Display for Error {
             Error::Groups(error) => error.fmt(f),
             Error::Stripe(error) => error.fmt(f),
             Error::Payments(error) => error.fmt(f),
+            Error::Wkd(error) => error.fmt(f),
             Error::Json { context, source } => write!(f, "cannot {context}: {source}"),
         }
     }
@@ -117,6 +120,7 @@ impl std::error::Error for Error {
             Error::Groups(error) => Some(error),
             Error::Stripe(error) => Some(error),
             Error::Payments(error) => Some(error),
+            Error::Wkd(error) => Some(error),
             Error::Json { source, .. } => Some(source),
         }
     }

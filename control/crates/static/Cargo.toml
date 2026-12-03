@@ -20,3 +20,4 @@ toml.workspace = true
 # The FastCGI requests the tests send, built in core so the wire has one
 # description.
 kyriakon-control-core = { path = "../core", features = ["test-fixtures"] }
+serde_json.workspace = true

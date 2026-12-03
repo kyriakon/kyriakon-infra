@@ -28,6 +28,10 @@
 #   landing/www/.git/config                      [core], the link's target
 #   static-hosts/parish.example                  a group site: the domain names
 #                                                the vhost, alice names the tree
+#   acme/token                                    the HTTP-01 challenge control
+#   kyriakon.net/www/index.html                  the apex site control
+#   kyriakon.net/www/.well-known/openpgpkey/hu/..  a planted WKD decoy
+#   wkd/kyriakon.net/                            the WKD serving root
 #   logs/                                        httpd fatals without it
 #
 # The contract asserted: the plain file is served, a directory without its
@@ -38,11 +42,12 @@
 # shape without the other fails here.
 #
 # The full run is OpenBSD-only: it needs root for chroot(2), the www and _gmid
-# accounts, the two daemons, and a built responder. KYRIAKON_STATIC_BIN names the
-# binary; the default is the release build under control/target. --self-test
-# builds the same fixture and checks its layout, its bytes and the generated
-# configs without starting anything, so a wrong fixture fails loudly instead of a
-# daemon quietly answering 404s on the box.
+# accounts, httpd, gmid, nsd and curl, and built responder, drain, console and
+# key checker binaries (KYRIAKON_STATIC_BIN names the responder; see
+# verify-drain-sandbox.sh for the drain fixture). --self-test builds the same
+# fixture and checks its layout, bytes and generated configs without starting
+# anything, so a wrong fixture fails loudly instead of a daemon quietly
+# answering 404s on the box.
 
 set -euo pipefail
 
@@ -52,10 +57,12 @@ script_dir=$(cd "$(dirname "$0")" && pwd)
 
 openssl=/usr/bin/openssl
 static_bin=${KYRIAKON_STATIC_BIN:-$script_dir/../control/target/release/kyriakon-control-static}
+work=''
 chroot_dir=''
 static_pid=''
 httpd_pid=''
 gmid_pid=''
+nsd_pid=''
 
 # The one name both daemons serve. It is the member's hostname, not localhost:
 # the responder chooses the tree by it, so a request under another name would be
@@ -107,13 +114,20 @@ make_fixture() {
 	# on the real filesystem. It resolves, and only `O_NOFOLLOW` refuses it.
 	ln -s "$tree/landing/www/.git/config" "$tree/alice.kyriakon.net/www/gitleak"
 	ln -s "$tree/landing/www/.git/config" "$tree/alice.kyriakon.net/gemini/gitleak"
+	mkdir -p "$tree/acme" "$tree/kyriakon.net/www/.well-known/openpgpkey/hu" \
+		"$tree/wkd/kyriakon.net"
+	chmod 0755 "$tree/wkd" "$tree/wkd/kyriakon.net"
+	printf 'apex fixture\n' > "$tree/kyriakon.net/www/index.html"
+	printf 'challenge fixture\n' > "$tree/acme/token"
+	printf 'site key must not escape\n' \
+		> "$tree/kyriakon.net/www/.well-known/openpgpkey/hu/iffe93qcsgp4c8ncbb378rxjo6cn9q6u"
 }
 
 # assert_fixture <dir>: the layout and the bytes, before any daemon starts. A
 # fixture that is wrong here would make the daemon assertions pass or fail for
 # the wrong reason, so it is a hard stop.
 assert_fixture() {
-	typeset tree="$1" ok=yes want kind
+	typeset tree="$1" ok=yes want kind decoy
 
 	if [ ! -d "$tree/logs" ] || [ ! -d "$tree/run" ]; then
 		printf 'verify-hosting: fixture: no %s/logs or %s/run\n' "$tree" "$tree" >&2
@@ -159,6 +173,26 @@ assert_fixture() {
 		ok=no
 	fi
 
+	# The apex and WKD controls: a missing or altered one would make the HTTPS
+	# assertions pass or fail for the wrong reason.
+	if [ "$(cat "$tree/acme/token" 2>/dev/null)" != 'challenge fixture' ]; then
+		printf 'verify-hosting: fixture: the ACME token is missing or altered\n' >&2
+		ok=no
+	fi
+	if [ "$(cat "$tree/kyriakon.net/www/index.html" 2>/dev/null)" != 'apex fixture' ]; then
+		printf 'verify-hosting: fixture: the apex index is missing or altered\n' >&2
+		ok=no
+	fi
+	if [ ! -d "$tree/wkd/kyriakon.net" ]; then
+		printf 'verify-hosting: fixture: no WKD serving root\n' >&2
+		ok=no
+	fi
+	decoy="$tree/kyriakon.net/www/.well-known/openpgpkey/hu/iffe93qcsgp4c8ncbb378rxjo6cn9q6u"
+	if [ ! -f "$decoy" ]; then
+		printf 'verify-hosting: fixture: no planted WKD decoy\n' >&2
+		ok=no
+	fi
+
 	[ "$ok" = yes ]
 }
 
@@ -193,6 +227,176 @@ server "parish.example" {
 EOF
 }
 
+# Append the tracked apex blocks, changing only their fixture listeners,
+# TLS termination and the socket path inside the chroot.
+apex_conf() {
+	awk -v tree="$1" -v tls="$2" -v plain="$3" '
+		/^server "kyriakon[.]net" [{]$/ { apex = 1 }
+		apex && /listen on 127[.]0[.]0[.]1 port 8080/ {
+			print "\tlisten on 127.0.0.1 tls port " tls
+			print "\ttls { certificate \"" tree "/tls.crt\", key \"" tree "/tls.key\" }"
+			next
+		}
+		apex && /listen on [*] port 80$/ {
+			print "\tlisten on 127.0.0.1 port " plain
+			next
+		}
+		apex {
+			sub("/run/onboard-static-httpd/static.sock", "/run/static-httpd.sock")
+			print
+		}
+		/^}$/ { apex = 0 }
+	' "$script_dir/../openbsd/etc/httpd.conf"
+}
+
+wkd_https() {
+	typeset method="$1" uri="$2" status="$3" length="${4:-}"
+	# A custom HEAD without curl's --head lets us read any body sent in error.
+	# Ignore the advertised length for HEAD and read until the server closes.
+	if [ "$method" = HEAD ]; then
+		set -- --request HEAD --ignore-content-length
+	else
+		set --
+	fi
+	curl --noproxy '*' -ksS --max-time 5 -H 'Host: kyriakon.net' \
+		-H 'Connection: close' "$@" -D "$work/wkd-headers" -o "$work/wkd-body" \
+		"https://127.0.0.1:$tls_port$uri" || die "apex WKD $method request failed"
+	tr -d '\r' < "$work/wkd-headers" > "$work/wkd-http"
+	if ! grep -q "^HTTP/1.1 $status " "$work/wkd-http" ||
+		! grep -iq '^cache-control: no-store$' "$work/wkd-http" ||
+		{ [ -n "$length" ] &&
+			{ ! grep -iq '^content-type: application/octet-stream$' "$work/wkd-http" ||
+				! grep -iq "^content-length: $length$" "$work/wkd-http"; }; }; then
+		sed -n '1,20p' "$work/wkd-http" >&2
+		die "wrong apex WKD headers for $method ${uri%%\?*} (expected $status)"
+	fi
+}
+
+verify_wkd_apex() {
+	typeset tls_port="$1" acme_port="$2" uri size actual view generation
+	typeset ns='/.well-known/openpgpkey'
+	typeset hash='iffe93qcsgp4c8ncbb378rxjo6cn9q6u'
+	typeset alice_hash='kei1q4tipxxu1yj79k9kfukdhfy631xe'
+	typeset secret='not-for-logs'
+	expect_http "$acme_port" '/.well-known/acme-challenge/token' 200 \
+		'challenge fixture' 'apex ACME' 'kyriakon.net'
+	expect_http "$acme_port" "$ns/hu/$hash?l=$secret" 404 '' 'no plaintext WKD' 'kyriakon.net'
+	actual=$(curl --noproxy '*' -ksSf --max-time 5 -H 'Host: kyriakon.net' \
+		"https://127.0.0.1:$tls_port/index.html")
+	[ "$actual" = 'apex fixture' ] || die "WKD shadowed the apex site"
+	for uri in "$ns" "$ns/" "$ns/policy" "$ns/hu/$hash?l=$secret"; do
+		wkd_https GET "$uri" 404
+	done
+	[ "$(stat -f '%u:%Lp' "$chroot_dir/wkd/kyriakon.net")" = '0:755' ] ||
+		die "WKD serving root must be root-owned and only root-writable"
+	: > "$chroot_dir/wkd/kyriakon.net/enabled"
+	wkd_https HEAD "$ns/hu/$hash?l=$secret" 503
+	rm "$chroot_dir/wkd/kyriakon.net/enabled"
+
+	# The console and drain write directly to the sources and view the responder
+	# already has open to it. Copying the source files would invalidate stamps.
+	if ! WKD_FIXTURE_TRACE=1 ksh "$script_dir/verify-drain-sandbox.sh" --with-hosting "$work/drain" "$chroot_dir" \
+		> "$work/drain-fixture.log" 2>&1; then
+		tail -n 120 "$work/drain-fixture.log" >&2
+		die "could not publish the approved WKD fixture for HTTPS"
+	fi
+	uri="$ns/hu/$alice_hash?l=alice"
+	wkd_https GET "$uri" 200
+	size=$(wc -c < "$work/wkd-body" | tr -d '[:space:]')
+	[ "$size" -gt 0 ] || die "apex WKD served an empty key"
+	if ! grep -iq '^content-type: application/octet-stream$' "$work/wkd-http" ||
+		! grep -iq "^content-length: $size$" "$work/wkd-http"; then
+		die "apex WKD GET lost the binary type or length"
+	fi
+	mkdir -m 700 "$work/http-gpg"
+	gpg --batch --no-options --homedir "$work/http-gpg" --with-colons --show-keys \
+		"$work/wkd-body" > "$work/wkd-colons" ||
+		die "apex WKD GET did not return a readable key"
+	actual=$(awk -F: '$1 == "pub" { primary = 1 } $1 == "fpr" && primary { print $10; primary = 0 }' \
+		"$work/wkd-colons")
+	[ "$actual" = "$(jq -r '.mail_key' \
+		"$work/drain/fixture/store/accounts/alice/account.json")" ] ||
+		die "apex WKD served the wrong primary key"
+	[ "$(awk -F: '$1 == "uid" { print $10 }' "$work/wkd-colons")" = \
+		'alice@kyriakon.net' ] ||
+		die "apex WKD did not serve exactly the approved mailbox UID"
+	gpg --batch --no-options --homedir "$work/http-gpg" --list-packets \
+		"$work/wkd-body" > "$work/wkd-packets" ||
+		die "apex WKD GET did not return valid OpenPGP packets"
+	if grep -Eq '^:secret (sub )?key packet:' "$work/wkd-packets"; then
+		die "apex WKD exposed private key packets"
+	fi
+	wkd_https HEAD "$uri" 200 "$size"
+	[ ! -s "$work/wkd-body" ] || die "apex WKD HEAD sent a body"
+	wkd_https GET "$ns/policy" 200 0
+	[ ! -s "$work/wkd-body" ] || die "apex WKD policy was not empty"
+	wkd_https GET "$ns/hu/$hash?l=$secret" 404
+	[ ! -s "$work/wkd-body" ] || die "apex WKD known miss served a body"
+	# The responder reads these as _onboard, not root: root-owned 0755
+	# directories and 0644 files are the relation production relies on, and a
+	# member-writable step in the path would pass every request assertion.
+	view="$chroot_dir/wkd/kyriakon.net"
+	generation=$(jq -er '.generation' "$view/active")
+	for dir in "$chroot_dir/wkd" "$view" "$view/$generation"; do
+		[ "$(stat -f '%u:%Lp' "$dir" 2>/dev/null)" = '0:755' ] ||
+			die "a WKD directory is not root-owned 0755: $dir"
+	done
+	for file in "$work/drain/fixture/etc/mail/virtuals" \
+		"$work/drain/fixture/keyring/alice.asc" \
+		"$view/$generation/$alice_hash.json" "$view/$generation/$alice_hash.pgp"; do
+		[ "$(stat -f '%Lp' "$file" 2>/dev/null)" = '644' ] ||
+			die "the responder cannot read a WKD source: $file"
+	done
+	if grep -rE "$hash|$alice_hash|$secret" "$chroot_dir/logs" "$chroot_dir/httpd.log" "$chroot_dir/static.log"; then
+		die "a WKD request exposed recipient information in a log"
+	fi
+}
+
+verify_wkd_dns() {
+	typeset zone="$script_dir/../openbsd/etc/nsd/kyriakon.net.zone"
+	typeset port tries=0 type answer
+	nsd-checkzone kyriakon.net "$zone" || die "invalid staged apex zone"
+	port=$(free_port) || die "no free port for NSD"
+	mkdir "$chroot_dir/nsd"
+	chown _nsd "$chroot_dir/nsd"
+	cp "$zone" "$chroot_dir/nsd/kyriakon.net.zone"
+	cat > "$chroot_dir/nsd.conf" <<EOF
+server:
+	ip-address: 127.0.0.1@$port
+	chroot: ""
+	zonesdir: "$chroot_dir/nsd"
+	pidfile: ""
+	xfrdfile: ""
+	xfrdir: "$chroot_dir/nsd/xfr"
+	zonelistfile: "$chroot_dir/nsd/zone.list"
+	cookie-secret-file: "$chroot_dir/nsd/cookiesecrets"
+remote-control:
+	control-enable: no
+zone:
+	name: kyriakon.net
+	zonefile: kyriakon.net.zone
+EOF
+	nsd -d -c "$chroot_dir/nsd.conf" > "$chroot_dir/nsd.log" 2>&1 &
+	nsd_pid=$!
+	until dig @127.0.0.1 -p "$port" kyriakon.net SOA +short +time=1 +tries=1 \
+		| grep -q '^ns0\.kyriakon\.net\.'; do
+		tries=$((tries + 1))
+		[ "$tries" -lt 5 ] || die "isolated NSD did not load the staged zone"
+	done
+	for type in A AAAA; do
+		answer=$(dig @127.0.0.1 -p "$port" openpgpkey.kyriakon.net "$type" +norecurse +time=1 +tries=1)
+		printf '%s\n' "$answer" | grep -q 'status: NOERROR,' ||
+			die "advanced WKD host returned a DNS error for $type"
+		printf '%s\n' "$answer" | grep -q 'ANSWER: 0,' ||
+			die "advanced WKD host still has a DNS answer for $type"
+		answer=$(dig @127.0.0.1 -p "$port" wkd-neighbor.kyriakon.net "$type" +short +time=1 +tries=1)
+		case "$type:$answer" in
+			A:203.0.113.10|AAAA:2001:db8::10) ;;
+			*) die "WKD exclusion changed neighboring wildcard $type answers" ;;
+		esac
+	done
+}
+
 # gmid_conf <chroot> <port>: the capsule counterpart, the shape
 # scripts/provision-member-capsule.sh writes.
 gmid_conf() {
@@ -214,14 +418,14 @@ server "parish.example" {
 EOF
 }
 
-# free_port: a loopback port nothing is listening on. The daemons fail at bind
+# free_port [reserved ...]: an unreserved loopback port nothing is listening on.
 # if the answer raced; the readiness check below reports that rather than the
 # script passing on a daemon that never started.
 free_port() {
 	typeset port tries=0
 	while [ "$tries" -lt 50 ]; do
 		port=$((20000 + ($$ * 37 + tries * 17) % 20000))
-		if ! nc -z 127.0.0.1 "$port" >/dev/null 2>&1; then
+		if [[ " $* " != *" $port "* ]] && ! nc -z 127.0.0.1 "$port" >/dev/null 2>&1; then
 			printf '%s\n' "$port"
 			return 0
 		fi
@@ -369,19 +573,20 @@ expect_gemini_denied() {
 
 cleanup() {
 	typeset pid
-	for pid in "$httpd_pid" "$gmid_pid" "$static_pid"; do
+	for pid in "$httpd_pid" "$gmid_pid" "$static_pid" "$nsd_pid"; do
 		[ -n "$pid" ] || continue
 		kill "$pid" 2>/dev/null || true
 		wait "$pid" 2>/dev/null || true
 	done
-	if [ -n "$chroot_dir" ]; then
-		rm -rf "$chroot_dir"
+	if [ -n "$work" ]; then
+		rm -rf "$work"
 	fi
 	return 0
 }
 
 full_run() {
 	typeset http_port gemini_port static_conf_file httpd_conf_file gmid_conf_file
+	typeset apex_tls_port apex_acme_port
 
 	[ "$(uname -s)" = OpenBSD ] ||
 		die "the daemon half is OpenBSD-only; run --self-test on this host"
@@ -390,17 +595,22 @@ full_run() {
 	[ -x "$openssl" ] || die "no $openssl"
 	[ -x "$static_bin" ] ||
 		die "no $static_bin: build it with cargo build --release --manifest-path control/Cargo.toml"
-	for prog in httpd gmid curl nc; do
+	for prog in httpd gmid curl nc nsd nsd-checkzone dig gpg; do
 		command -v "$prog" >/dev/null 2>&1 ||
 			die "no $prog: ksh scripts/install-packages.sh --ci"
 	done
 
-	chroot_dir=$(mktemp -d "${TMPDIR:-/tmp}/verify-hosting.XXXXXX") || exit 1
-	# The daemons drop to www and _gmid inside this directory, so "/" in the jail
-	# has to be traversable by them; mktemp makes it 0700.
-	chmod 0755 "$chroot_dir"
+	work=$(mktemp -d /var/db/verify-hosting.XXXXXX) || exit 1
 	trap 'cleanup' EXIT
 	trap 'exit 1' HUP INT TERM
+	chroot_dir="$work/www"
+	mkdir "$chroot_dir"
+	# Create the source directories before the responder locks its unveil list.
+	mkdir -p "$work/drain/fixture/etc/mail" "$work/drain/fixture/keyring"
+	: > "$work/drain/fixture/etc/mail/virtuals"
+	# The daemons drop to www and _gmid inside this directory, so "/" in the jail
+	# has to be traversable by them; mktemp makes it 0700.
+	chmod 0755 "$work" "$chroot_dir"
 
 	make_fixture "$chroot_dir" || die "could not build the fixture under $chroot_dir"
 	assert_fixture "$chroot_dir" || die "the fixture's layout or bytes are wrong"
@@ -410,6 +620,11 @@ full_run() {
 	# there yet is a 502 on the first request rather than a startup failure.
 	static_conf_file="$chroot_dir/static.toml"
 	static_conf "$chroot_dir" > "$static_conf_file"
+	cat >> "$static_conf_file" <<EOF
+[wkd]
+virtuals = "$work/drain/fixture/etc/mail/virtuals"
+keyring_dir = "$work/drain/fixture/keyring"
+EOF
 	"$static_bin" --config "$static_conf_file" > "$chroot_dir/static.log" 2>&1 &
 	static_pid=$!
 	wait_sockets || {
@@ -426,6 +641,12 @@ full_run() {
 	http_port=$(free_port) || die "no free port for httpd"
 	httpd_conf_file="$chroot_dir/httpd.conf"
 	httpd_conf "$chroot_dir" "$http_port" > "$httpd_conf_file"
+	apex_tls_port=$(free_port "$http_port") || die "no free port for fixture TLS"
+	apex_acme_port=$(free_port "$http_port" "$apex_tls_port") || die "no free port for fixture ACME"
+	"$openssl" req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=$HOST" \
+		-keyout "$chroot_dir/tls.key" -out "$chroot_dir/tls.crt" >/dev/null 2>&1 ||
+		die "could not make the self-signed certificate"
+	apex_conf "$chroot_dir" "$apex_tls_port" "$apex_acme_port" >> "$httpd_conf_file"
 	httpd -n -f "$httpd_conf_file" || die "httpd refused the fixture config"
 	# -d keeps the parent in this script's process group so the pid below is a
 	# handle: killing it terminates the workers it started.
@@ -449,14 +670,13 @@ full_run() {
 	expect_http "$http_port" '/index.html' 200 'alice' 'group site under its own domain' \
 		'parish.example'
 	expect_http_denied "$http_port" '/leak' "$BOB_SECRET" 'group site link' 'parish.example'
+	verify_wkd_apex "$apex_tls_port" "$apex_acme_port"
+	verify_wkd_dns
 
 	# --- gmid ------------------------------------------------------------
 	gemini_port=$(free_port) || die "no free port for gmid"
 	gmid_conf_file="$chroot_dir/gmid.conf"
 	gmid_conf "$chroot_dir" "$gemini_port" > "$gmid_conf_file"
-	"$openssl" req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=$HOST" \
-		-keyout "$chroot_dir/tls.key" -out "$chroot_dir/tls.crt" >/dev/null 2>&1 ||
-		die "could not make the self-signed certificate"
 	gmid -n -c "$gmid_conf_file" || die "gmid refused the fixture config"
 	gmid -f -P "$chroot_dir/gmid.pid" -c "$gmid_conf_file" > "$chroot_dir/gmid.log" 2>&1 &
 	gmid_pid=$!

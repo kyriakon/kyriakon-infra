@@ -1,6 +1,6 @@
 # Coding standards
 
-What a review enforces beyond what the tooling can. Mechanical rules live in `.githooks/` and the CI workflow: the commit shape, `shellcheck`, `ksh -n`, `cargo fmt --check`, `clippy -D warnings`, the crate tests and the terraform checks. This file is the judgement calls, and the review agent reads it, not the implementation agent.
+Mechanical rules live in `.githooks/` and the CI workflow: the commit shape, `shellcheck`, `ksh -n`, `cargo fmt --check`, `clippy -D warnings`, the crate tests and the terraform checks. Follow the rules here when writing and reviewing changes, even where tooling does not enforce them.
 
 ## Tests
 
@@ -73,11 +73,11 @@ pub enum Error {
 Every distinct failure state gets a variant, even when no caller branches on it,
 because the variant is what a log line, a retry or a later caller reads. The
 fields carry the data the sentence needs: a path, a record name, a record type,
-a limit, a mode. `Display` composes the operator sentence from those fields and
-nothing else writes it. There is no `Failed(String)` and no `Refused(String)`. A
-`String` field is for free-form external text, such as a program's stderr or a
-gpg diagnostic, never for a sentence this code wrote. Do not call `format!` at a
-construction site.
+a limit, a mode. Constructors take those facts, not internally authored
+messages or reasons, even as `&'static str`. For example, construct
+`CertificateTooLarge { bytes, limit }`, not `CertificateError("certificate is too large")`.
+`Display` composes the operator sentence. A string can carry external text,
+such as a program's stderr, when that text is safe to report.
 
 A variant that wraps a lower-level failure returns it from `source()`, so
 `util::report_lines` prints the chain. Wrap an `io`, `serde` or store error
