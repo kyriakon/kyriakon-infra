@@ -56,7 +56,7 @@ pub fn hash(localpart: &str) -> String {
     }
     let digest = sha.finalize();
     let mut encoded = String::with_capacity(32);
-    for chunk in digest.chunks_exact(5) {
+    for chunk in digest.as_slice().as_chunks::<5>().0 {
         let bits = u64::from_be_bytes([0, 0, 0, chunk[0], chunk[1], chunk[2], chunk[3], chunk[4]]);
         for shift in (0..40).step_by(5).rev() {
             encoded.push(ALPHABET[((bits >> shift) & 31) as usize] as char);
