@@ -746,6 +746,7 @@ async fn approve(
         // A retried approval must not cancel a rotation the member began after
         // the first pass; the window outlives the intent either way.
         rotation: existing.as_ref().and_then(|a| a.rotation.clone()),
+        wkd_refresh: existing.as_ref().and_then(|a| a.wkd_refresh.clone()),
         rotation_notices: existing
             .as_ref()
             .map(|a| a.rotation_notices.clone())

@@ -163,6 +163,35 @@ pub async fn wkd_certificate(
     Ok((until > now_secs()).then_some((binary, (until != NEVER).then_some(until))))
 }
 
+/// Verify a same-fingerprint refresh export against the authoritative delivery
+/// key before it may add identities to WKD. The export may add User IDs, but its
+/// encryption subkeys must be the ones delivery already uses: otherwise the
+/// published answer would invite mail to material the box never installed.
+pub async fn refresh_certificate(
+    gpg: &str,
+    authority: &str,
+    export: &str,
+    fingerprint: &str,
+    address: &str,
+) -> Result<Option<(Vec<u8>, Option<u64>)>, Error> {
+    let (_, _, authority_packets) = inspected_packets(authority)?;
+    let (cert, _, export_packets) = inspected_packets(export)?;
+    if !cert.fingerprint.eq_ignore_ascii_case(fingerprint) {
+        return Ok(None);
+    }
+    let subkeys = |packets: &[super::Packet]| {
+        packets
+            .iter()
+            .filter(|packet| packet.tag == 14)
+            .map(|packet| packet.body.clone())
+            .collect::<Vec<_>>()
+    };
+    if subkeys(&authority_packets) != subkeys(&export_packets) {
+        return Err(Error::WkdRefreshSubkeysChanged);
+    }
+    wkd_certificate(gpg, export, fingerprint, address).await
+}
+
 async fn run(
     gpg: &str,
     home: &ScratchHome,

@@ -223,6 +223,7 @@ pub(super) async fn account_action(app: &App, call: &Call<'_>) -> Reply {
         "serving" => account_serving(app, call.request).await,
         "renewal" => account_renewal(app, call.request).await,
         "mail-key" => account_mail_key(app, call.request).await,
+        "wkd-refresh" => account_wkd_refresh(app, call.request).await,
         "test-mail" => account_test_mail(app, call.request).await,
         "cancel-close" => account_cancel_close(app, call.request).await,
         _ => Reply::html(404, String::new()),
@@ -694,6 +695,229 @@ pub(super) async fn account_renewal(app: &App, request: &Request) -> Reply {
             FrontEnd::Httpd,
         ),
     }
+}
+
+/// Add self-certified identities for this mailbox's approved addresses to WKD,
+/// without changing the delivery key. The member adds the User IDs on their own
+/// device and submits the public export; the handler issues a short-lived
+/// challenge over the exact export and address set, and the drain checks the
+/// detached signature against the keyring before accepting the batch.
+pub(super) async fn account_wkd_refresh(app: &App, request: &Request) -> Reply {
+    let (cookie, account) = match session_account(app, request).await {
+        Ok(Some(found)) => found,
+        Ok(None) => return refused("Sign in to the mailbox whose WKD identities you want to add."),
+        Err(e) => return respond(&e, FrontEnd::Httpd),
+    };
+    let Some(session_id) = session::id(&cookie) else {
+        return refused("Sign in to the mailbox whose WKD identities you want to add.");
+    };
+    let Some(primary) = account.mail_key.clone().filter(|key| !key.is_empty()) else {
+        return refused(
+            "The platform has not recorded a mail key for this mailbox, so there is nothing to \
+             refresh.",
+        );
+    };
+    let form = fields(&String::from_utf8_lossy(&request.body));
+    let domain = account
+        .group
+        .as_deref()
+        .unwrap_or(kyriakon_control_core::wkd::DOMAIN);
+    let routes = match kyriakon_control_core::mail::table::Table::at(&app.cfg.virtuals)
+        .and_then(|table| table.exact_routes(domain))
+    {
+        Ok(routes) => routes,
+        Err(e) => return refused(&format!("The mail table could not be read: {e}")),
+    };
+    let mut approved: Vec<String> = routes
+        .iter()
+        .filter(|(_, target)| {
+            target.as_deref().is_some_and(|target| {
+                target.trim().split('+').next() == Some(account.username.as_str())
+            })
+        })
+        .map(|(address, _)| address.to_ascii_lowercase())
+        .collect();
+    approved.sort();
+    approved.dedup();
+    match form.get("action").map(String::as_str) {
+        Some("challenge") => {
+            let export = form.get("export").map(String::as_str).unwrap_or("").trim();
+            if export.is_empty() {
+                return refused("Paste the public key export you made after adding the User IDs.");
+            }
+            if export.len() > kyriakon_control_core::wkd::MAX_KEY {
+                return refused("That export is larger than any key this platform accepts.");
+            }
+            let cert = match kyriakon_control_core::mail::pgp::inspect_single_cert(export) {
+                Ok(cert) => cert,
+                Err(why) => return refused(&format!("That is not one public key export: {why}")),
+            };
+            if !cert.fingerprint.eq_ignore_ascii_case(&primary) {
+                return refused(
+                    "That export is not the key this mailbox uses now. Add the User IDs to \
+                     the existing key; a replacement key belongs in the mail-key form.",
+                );
+            }
+            let mut addresses = requested_addresses(&String::from_utf8_lossy(&request.body));
+            addresses.retain(|address| approved.contains(address));
+            addresses.sort();
+            addresses.dedup();
+            if addresses.is_empty() {
+                return refused("Choose at least one approved address to add.");
+            }
+            let request_id = ulid::Ulid::new().to_string();
+            let expires = OffsetDateTime::now_utc().unix_timestamp().max(0) as u64
+                + kyriakon_control_core::wkd::REFRESH_LIFETIME;
+            let digest = kyriakon_control_core::wkd::refresh_digest(export.as_bytes());
+            let payload = kyriakon_control_core::wkd::refresh_payload(
+                &request_id,
+                &account.username,
+                &account.created_at,
+                &primary,
+                &addresses,
+                &digest,
+                expires,
+            );
+            let challenge = kyriakon_control_core::wkd::RefreshChallenge {
+                version: kyriakon_control_core::wkd::REFRESH_VERSION,
+                request: request_id.clone(),
+                account: account.username.clone(),
+                instance: account.created_at.clone(),
+                primary: primary.clone(),
+                addresses: addresses.clone(),
+                digest,
+                expires,
+                export: export.to_string(),
+                payload: payload.clone(),
+            };
+            let bytes = match serde_json::to_vec(&challenge) {
+                Ok(bytes) => bytes,
+                Err(_) => {
+                    return refused("The signing challenge could not be prepared; try again.")
+                }
+            };
+            if app
+                .store
+                .file_wkd_challenge(&request_id, &bytes)
+                .await
+                .is_err()
+            {
+                return refused("The signing challenge could not be stored; try again.");
+            }
+            let mut page = String::from(
+                "<!doctype html><meta charset=\"utf-8\"><title>Sign the WKD refresh</title>\
+                 <h1>Sign this with your mail key</h1>\
+                 <p>Sign the exact text below with the private half of your current mail key, \
+                 then paste the detached signature. Nothing changes until the platform checks \
+                 it and publishes a new generation.</p><pre>",
+            );
+            page.push_str(&escape_html(&payload));
+            page.push_str("</pre><form method=\"post\" action=\"/account/wkd-refresh\">");
+            page.push_str(&format!(
+                "<input type=\"hidden\" name=\"action\" value=\"submit\">\
+                 <input type=\"hidden\" name=\"challenge\" value=\"{}\">\
+                 <p>At a terminal: <code>gpg --detach-sign --armor</code> over that text.</p>\
+                 <label for=\"signature\">Detached signature</label>\
+                 <textarea id=\"signature\" name=\"signature\" rows=\"8\" cols=\"70\" required \
+                 placeholder=\"-----BEGIN PGP SIGNATURE-----\"></textarea>\
+                 <button type=\"submit\">Submit</button></form>",
+                escape_html(&request_id)
+            ));
+            Reply::html(200, page)
+        }
+        Some("submit") => {
+            let challenge = form.get("challenge").cloned().unwrap_or_default();
+            let signature = form.get("signature").cloned().unwrap_or_default();
+            if challenge.is_empty() || signature.trim().is_empty() {
+                return refused("The challenge and a detached signature are both required.");
+            }
+            match intent::Intent::MailKey(intent::MailKeyIntent {
+                username: account.username.clone(),
+                session: session_id.to_string(),
+                action: "wkd-refresh".to_string(),
+                challenge,
+                signature,
+                ..Default::default()
+            })
+            .file(&app.store)
+            .await
+            {
+                Ok(_) => Reply::html(
+                    200,
+                    page_html(&notice(
+                        "Your WKD refresh is being checked",
+                        "The platform is checking the signature against your current key and \
+                         every address. If all of them qualify, the batch is accepted and \
+                         published in one generation; if any does not, nothing changes.",
+                    )),
+                ),
+                Err(e) => respond(
+                    &Error::Filed {
+                        what: "the WKD refresh",
+                        source: e,
+                    },
+                    FrontEnd::Httpd,
+                ),
+            }
+        }
+        _ => {
+            if approved.is_empty() {
+                return refused(
+                    "No address currently routes to this mailbox, so there is nothing to add.",
+                );
+            }
+            let mut page = String::from(
+                "<!doctype html><meta charset=\"utf-8\"><title>Refresh WKD identities</title>\
+                 <h1>Add approved addresses to your WKD key</h1>\
+                 <p>In Thunderbird's OpenPGP Key Manager or with gpg, add a User ID for each \
+                 address below to the key this mailbox uses now, then export the public key \
+                 only and paste it here. Your private key and passphrase never leave your \
+                 device. Do not replace the key; a new key belongs in the mail-key form.</p>\
+                 <form method=\"post\" action=\"/account/wkd-refresh\">\
+                 <input type=\"hidden\" name=\"action\" value=\"challenge\">",
+            );
+            for address in &approved {
+                page.push_str(&format!(
+                    "<label><input type=\"checkbox\" name=\"address\" value=\"{}\"> {}</label>",
+                    escape_html(address),
+                    escape_html(address)
+                ));
+            }
+            page.push_str(
+                "<label for=\"export\">Public key export</label>\
+                 <textarea id=\"export\" name=\"export\" rows=\"10\" cols=\"70\" required \
+                 placeholder=\"-----BEGIN PGP PUBLIC KEY BLOCK-----\"></textarea>\
+                 <button type=\"submit\">Prepare the challenge</button></form>",
+            );
+            Reply::html(200, page)
+        }
+    }
+}
+
+/// Every value the form repeated under one name, still percent-encoded.
+fn requested_addresses(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for pair in raw.split('&') {
+        let Some((name, value)) = pair.split_once('=') else {
+            continue;
+        };
+        if kyriakon_control_core::util::percent_decode(name, true) == "address" {
+            out.push(
+                kyriakon_control_core::util::percent_decode(value, true)
+                    .trim()
+                    .to_ascii_lowercase(),
+            );
+        }
+    }
+    out
+}
+
+fn escape_html(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 /// Replace the mail key, or cancel a replacement already waiting. A replacement

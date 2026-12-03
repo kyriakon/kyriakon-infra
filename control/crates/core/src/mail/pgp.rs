@@ -33,7 +33,7 @@ use tokio::process::Command;
 use super::Error;
 
 mod wkd;
-pub use wkd::wkd_certificate;
+pub use wkd::{refresh_certificate, wkd_certificate};
 
 #[derive(Clone, Copy, Debug)]
 pub enum WkdGpgStage {

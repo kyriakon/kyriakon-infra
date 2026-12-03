@@ -18,7 +18,9 @@ use kyriakon_control_core::flow::validate::username_shape;
 use kyriakon_control_core::mail::pgp;
 use kyriakon_control_core::mail::table::Table;
 use kyriakon_control_core::store::{journal::Journal, Account, GroupRecord, Store};
-use kyriakon_control_core::wkd::{self, Active, Entry, Sources, Stamp, DOMAIN, MAX_KEY};
+use kyriakon_control_core::wkd::{
+    self, Active, Entry, RefreshState, Sources, Stamp, DOMAIN, MAX_KEY,
+};
 use time::OffsetDateTime;
 use tokio::process::Command;
 
@@ -35,6 +37,7 @@ const REBUILD_BUDGET: Duration = Duration::from_secs(30);
 const KEY_BUDGET: Duration = Duration::from_secs(4);
 
 pub(super) async fn publish(cfg: &DrainConfig, store: &Store, journal: &Journal) {
+    expire_challenges(store).await;
     publish_platform(cfg, store, journal).await;
     // One release switch: the apex marker turns on every hosted domain, and
     // clearing it turns them all off again. Groups keep no independent switch
@@ -53,6 +56,30 @@ pub(super) async fn publish(cfg: &DrainConfig, store: &Store, journal: &Journal)
                 &at("read the WKD enable file", &platform.join("enabled"), e),
             )
             .await;
+        }
+    }
+}
+
+/// Delete challenges whose hour has passed. An unaccepted challenge is public
+/// key material the member uploaded, so it must not sit in the store forever.
+async fn expire_challenges(store: &Store) {
+    let Ok(names) = store.list("wkd-refresh").await else {
+        return;
+    };
+    let now = OffsetDateTime::now_utc().unix_timestamp().max(0) as u64;
+    for name in names {
+        let Some(id) = name.strip_suffix(".json") else {
+            continue;
+        };
+        let expires = store
+            .wkd_challenge(id)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|text| serde_json::from_str::<wkd::RefreshChallenge>(&text).ok())
+            .map(|challenge| challenge.expires);
+        if expires.is_some_and(|expires| expires <= now) {
+            let _ = store.remove_wkd_challenge(id).await;
         }
     }
 }
@@ -390,6 +417,55 @@ async fn reconcile_group(
             }
         }
     }
+    for member in &record.accounts {
+        let Some(account) = store.account(member).await? else {
+            continue;
+        };
+        if account.group.as_deref() != Some(domain)
+            || !provisioned.contains(account.username.as_str())
+            || account.decision != "approve"
+            || account.hold_until.is_some()
+            || matches!(account.lifecycle(), AccountState::Held)
+        {
+            continue;
+        }
+        match accepted_refresh(store, &account).await {
+            Ok(Some(state)) => {
+                let instance = format!("{}/{}", record.created_at, account.created_at);
+                match refresh_batch(
+                    cfg,
+                    &account,
+                    &sources.key(member),
+                    &routes,
+                    &instance,
+                    &state,
+                )
+                .await
+                {
+                    Ok(entries) => {
+                        for (hash, entry, bytes) in entries {
+                            write_file(&stage.join(format!("{hash}.pgp")), &bytes)?;
+                            write_json(&stage.join(format!("{hash}.json")), &entry)?;
+                        }
+                    }
+                    Err(error) => {
+                        for address in &state.addresses {
+                            let localpart = address
+                                .split_once('@')
+                                .map_or(address.as_str(), |(localpart, _)| localpart);
+                            write_file(
+                                &stage.join(format!("{}.fault", wkd::hash(localpart))),
+                                b"",
+                            )?;
+                        }
+                        faults.push(error);
+                    }
+                }
+            }
+            Ok(None) => {}
+            Err(error) => faults.push(error),
+        }
+    }
 
     if stamp(&sources.virtuals)? != virtuals_before {
         return Err(WkdError::RouteTableChanged {
@@ -404,7 +480,7 @@ async fn reconcile_group(
     write_json(
         &pending,
         &Active {
-            generation,
+            generation: generation.clone(),
             virtuals: virtuals_before,
             checked_until: OffsetDateTime::now_utc().unix_timestamp().max(0) as u64 + VIEW_LIFETIME,
         },
@@ -412,7 +488,58 @@ async fn reconcile_group(
     fs::rename(&pending, &active_path)
         .map_err(|e| at("activate the WKD generation", &active_path, e))?;
     sync_dir(&dir)?;
+    mark_refresh_published(store, domain, &dir, &generation).await?;
     Ok(faults)
+}
+
+/// Record that an active generation serves an accepted batch only after the
+/// pointer names it. A crash between the rename and this write leaves the page
+/// saying pending, which is the safe direction.
+async fn mark_refresh_published(
+    store: &Store,
+    domain: &str,
+    dir: &Path,
+    generation: &str,
+) -> Result<(), Error> {
+    let generation_dir = dir.join(generation);
+    for name in store.list("accounts").await? {
+        let Some(account) = store.account(&name).await? else {
+            continue;
+        };
+        let account_domain = account.group.as_deref().unwrap_or(DOMAIN);
+        if account_domain != domain {
+            continue;
+        }
+        let Some(state) = accepted_refresh(store, &account).await.ok().flatten() else {
+            continue;
+        };
+        let all_served = state.addresses.iter().all(|address| {
+            let localpart = address
+                .split_once('@')
+                .map_or(address.as_str(), |(localpart, _)| localpart);
+            generation_dir
+                .join(format!("{}.pgp", wkd::hash(localpart)))
+                .is_file()
+        });
+        if !all_served {
+            continue;
+        }
+        let request = state.request.clone();
+        let generation = generation.to_string();
+        store
+            .update_account(&name, move |current| {
+                if let Some(account) = current.as_mut() {
+                    if let Some(refresh) = account.wkd_refresh.as_mut() {
+                        if refresh.request == request {
+                            refresh.published_generation = Some(generation.clone());
+                        }
+                    }
+                }
+                Ok::<(), Error>(())
+            })
+            .await?;
+    }
+    Ok(())
 }
 
 fn write_marker(dir: &Path) -> Result<(), Error> {
@@ -530,8 +657,36 @@ async fn reconcile(
             Ok(None) => {}
             Err(error) => {
                 write_file(&stage.join(format!("{hash}.fault")), b"")?;
-                faults.push((name, error));
+                faults.push((name.clone(), error));
             }
+        }
+        match accepted_refresh(store, &account).await {
+            Ok(Some(state)) => {
+                match refresh_batch(cfg, &account, &key, &virtuals, &account.created_at, &state)
+                    .await
+                {
+                    Ok(entries) => {
+                        for (hash, entry, bytes) in entries {
+                            write_file(&stage.join(format!("{hash}.pgp")), &bytes)?;
+                            write_json(&stage.join(format!("{hash}.json")), &entry)?;
+                        }
+                    }
+                    Err(error) => {
+                        for address in &state.addresses {
+                            let localpart = address
+                                .split_once('@')
+                                .map_or(address.as_str(), |(localpart, _)| localpart);
+                            write_file(
+                                &stage.join(format!("{}.fault", wkd::hash(localpart))),
+                                b"",
+                            )?;
+                        }
+                        faults.push((name.clone(), error));
+                    }
+                }
+            }
+            Ok(None) => {}
+            Err(error) => faults.push((name.clone(), error)),
         }
     }
 
@@ -550,7 +705,7 @@ async fn reconcile(
     write_json(
         &pending,
         &Active {
-            generation,
+            generation: generation.clone(),
             virtuals: virtuals_before,
             checked_until: OffsetDateTime::now_utc().unix_timestamp().max(0) as u64 + VIEW_LIFETIME,
         },
@@ -558,7 +713,102 @@ async fn reconcile(
     fs::rename(&pending, &active_path)
         .map_err(|e| at("activate the WKD generation", &active_path, e))?;
     sync_dir(dir)?;
+    mark_refresh_published(store, DOMAIN, dir, &generation).await?;
     Ok(faults)
+}
+
+/// The accepted refresh batch, when it still names this account's current key
+/// and instance. A changed key or a reused account name must not inherit it.
+async fn accepted_refresh(store: &Store, account: &Account) -> Result<Option<RefreshState>, Error> {
+    let Some(text) = store.wkd_refresh_text(&account.username).await? else {
+        return Ok(None);
+    };
+    let state: RefreshState =
+        serde_json::from_str(&text).map_err(|source| WkdError::RefreshStateUnreadable {
+            username: account.username.clone(),
+            source,
+        })?;
+    if state.version != wkd::REFRESH_VERSION
+        || account.mail_key.as_deref() != Some(state.primary.as_str())
+        || account.created_at != state.instance
+        || wkd::refresh_digest(state.export.as_bytes()) != state.digest
+    {
+        return Err(WkdError::RefreshStateStale {
+            username: account.username.clone(),
+        }
+        .into());
+    }
+    Ok(Some(state))
+}
+
+/// Every address in the accepted batch, verified against the delivery key the
+/// box holds now. Nothing is written unless all of them qualify: a batch that
+/// loses one address activates none.
+async fn refresh_batch(
+    cfg: &DrainConfig,
+    account: &Account,
+    key_path: &Path,
+    routes: &std::collections::HashMap<String, Option<String>>,
+    instance: &str,
+    state: &RefreshState,
+) -> Result<Vec<(String, Entry, Vec<u8>)>, Error> {
+    let authority =
+        fs::read_to_string(key_path).map_err(|e| at("read the WKD source key", key_path, e))?;
+    if authority.len() > MAX_KEY {
+        return Err(WkdError::SourceKeyTooLarge {
+            path: key_path.into(),
+            limit: MAX_KEY as u64,
+        }
+        .into());
+    }
+    let mut prepared = Vec::new();
+    for address in &state.addresses {
+        let bound = routes
+            .get(address)
+            .and_then(|target| target.as_deref())
+            .is_some_and(|target| {
+                target.trim().split('+').next() == Some(account.username.as_str())
+            });
+        if !bound {
+            return Err(WkdError::RefreshAddressUnbound {
+                account: account.username.clone(),
+                address: address.clone(),
+            }
+            .into());
+        }
+        match pgp::refresh_certificate(&cfg.gpg, &authority, &state.export, &state.primary, address)
+            .await
+            .map_err(|e| Error::Core(kyriakon_control_core::Error::Mail(e)))?
+        {
+            Some((bytes, expires_at)) => {
+                let hash = wkd::hash(
+                    address
+                        .split_once('@')
+                        .map_or(address.as_str(), |(localpart, _)| localpart),
+                );
+                prepared.push((
+                    hash,
+                    Entry {
+                        account: account.username.clone(),
+                        instance: instance.to_string(),
+                        source: Stamp::of(key_path)
+                            .map_err(|e| at("verify the WKD source key", key_path, e))?,
+                        expires_at,
+                        refresh: Some(state.request.clone()),
+                    },
+                    bytes,
+                ));
+            }
+            None => {
+                return Err(WkdError::RefreshIdentityIneligible {
+                    account: account.username.clone(),
+                    address: address.clone(),
+                }
+                .into())
+            }
+        }
+    }
+    Ok(prepared)
 }
 
 async fn prepare(
@@ -628,6 +878,7 @@ async fn prepare(
             instance: instance.to_string(),
             source,
             expires_at,
+            refresh: None,
         },
         bytes,
     )))
@@ -752,6 +1003,43 @@ mod tests {
             .unwrap();
         assert!(result.status.success());
         armor
+    }
+
+    #[tokio::test]
+    async fn an_accepted_refresh_for_another_key_is_stale() {
+        let fixture =
+            Fixture(Path::new("/tmp").join(format!("kyriakon-wkd-{}", wkd::generation_id())));
+        let root = &fixture.0;
+        fs::create_dir(root).unwrap();
+        fs::set_permissions(root, Permissions::from_mode(0o700)).unwrap();
+        let store = Store::new_for_test(&root.join("store").to_string_lossy());
+        write_group_account(
+            root,
+            "alice",
+            "parish.example",
+            "2026-10-01T09:00:00Z",
+            "AAAA",
+        );
+        fs::write(
+            root.join("store/accounts/alice/wkd-refresh.json"),
+            serde_json::to_vec(&json!({
+                "version": 1,
+                "request": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+                "primary": "BBBB",
+                "instance": "2026-10-01T09:00:00Z",
+                "addresses": ["alias@parish.example"],
+                "digest": wkd::refresh_digest(b"export"),
+                "export": "export",
+                "accepted_at": "2026-10-02T09:00:00Z"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let account = store.account("alice").await.unwrap().unwrap();
+        assert!(
+            accepted_refresh(&store, &account).await.is_err(),
+            "a refresh naming a different primary must not survive"
+        );
     }
 
     #[tokio::test]

@@ -63,6 +63,21 @@ pub enum Error {
         name: String,
         record_type: &'static str,
     },
+    RefreshStateUnreadable {
+        username: String,
+        source: serde_json::Error,
+    },
+    RefreshStateStale {
+        username: String,
+    },
+    RefreshAddressUnbound {
+        account: String,
+        address: String,
+    },
+    RefreshIdentityIneligible {
+        account: String,
+        address: String,
+    },
 }
 
 impl fmt::Display for Error {
@@ -153,6 +168,22 @@ impl fmt::Display for Error {
             } => write!(
                 f,
                 "WKD for {domain} is off because {name} has an {record_type} record"
+            ),
+            Self::RefreshStateUnreadable { username, source } => write!(
+                f,
+                "the accepted WKD refresh for {username} cannot be read: {source}"
+            ),
+            Self::RefreshStateStale { username } => write!(
+                f,
+                "the accepted WKD refresh for {username} names a key or mailbox instance that has changed"
+            ),
+            Self::RefreshAddressUnbound { account, address } => write!(
+                f,
+                "the accepted WKD refresh for {account} names {address}, which no longer routes to it"
+            ),
+            Self::RefreshIdentityIneligible { account, address } => write!(
+                f,
+                "the accepted WKD refresh for {account} has no valid unexpired identity for {address}"
             ),
         }
     }

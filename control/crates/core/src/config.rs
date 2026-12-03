@@ -76,6 +76,10 @@ pub struct Config {
     /// empty one and rendering no services. The question list has no key here:
     /// the crate carries it, so the store holds no copy to move.
     pub catalogue: String,
+    /// The applied mail table. The account page reads it to offer exactly the
+    /// addresses that route to the signed-in mailbox for a WKD refresh.
+    #[serde(default = "virtuals")]
+    pub virtuals: String,
     /// The directory of mirrored capsule pages, 0644 at the top of the store:
     /// the terms, the acceptable use policy, the privacy notice and the key
     /// walkthrough, rendered to gemtext by `scripts/render-docs.sh --gemini` and
@@ -388,6 +392,10 @@ pub struct DrainConfig {
 
 fn group_conf_dir() -> String {
     "/etc/httpd.d".to_string()
+}
+
+fn virtuals() -> String {
+    "/etc/mail/virtuals".to_string()
 }
 
 fn public_root() -> String {

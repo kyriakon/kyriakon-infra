@@ -367,6 +367,10 @@ pub struct MailKeyIntent {
     /// the current key. Empty means the request is not signed.
     #[serde(default)]
     pub signature: String,
+    /// For `wkd-refresh`, the challenge file the handler issued and the member
+    /// signed. Empty for every other action.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub challenge: String,
 }
 
 /// A `test-mail` intent: the page's "Send a test encrypted email", filed by the
