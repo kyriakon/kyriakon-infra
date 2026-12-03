@@ -3,6 +3,8 @@
 //! removes the exact virtual route before deleting the account. The responder
 //! witnesses both files, so even an interrupted pass cannot serve the old view.
 
+pub mod error;
+
 use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{self, Read, Write};
@@ -20,6 +22,7 @@ use kyriakon_control_core::wkd::{self, Active, Entry, Sources, Stamp, DOMAIN, MA
 use time::OffsetDateTime;
 
 use crate::transitions::{self, Error};
+use error::Error as WkdError;
 
 const VIEW_LIFETIME: u64 = 180;
 // shortcut: one pass builds the apex view; move it to its own worker if the
@@ -32,10 +35,10 @@ pub(super) async fn publish(cfg: &DrainConfig, store: &Store, journal: &Journal)
     let result = match wkd::enabled(&dir) {
         Ok(true) => match tokio::time::timeout(REBUILD_BUDGET, reconcile(cfg, store, &dir)).await {
             Ok(result) => result,
-            Err(e) => Err(Error::context(
-                "WKD reconciliation timed out",
-                io::Error::from(e),
-            )),
+            Err(_) => Err(WkdError::ReconcileTimedOut {
+                budget: REBUILD_BUDGET,
+            }
+            .into()),
         },
         Ok(false) => return,
         Err(e) => Err(at("read the WKD enable file", &dir.join("enabled"), e)),
@@ -104,7 +107,11 @@ async fn reconcile(
             continue;
         };
         if account.username != name {
-            return Err(invalid("verify the WKD account name", dir));
+            return Err(WkdError::AccountNameMismatch {
+                directory: name,
+                recorded: account.username,
+            }
+            .into());
         }
         if account.decision != "approve"
             || account.group.is_some()
@@ -123,7 +130,10 @@ async fn reconcile(
                 write_file(&stage.join(format!("{hash}.fault")), b"")?;
                 faults.push((
                     name,
-                    invalid("verify the unique WKD route in", &sources.virtuals),
+                    WkdError::AmbiguousRoute {
+                        path: sources.virtuals.clone(),
+                    }
+                    .into(),
                 ));
                 continue;
             }
@@ -133,10 +143,11 @@ async fn reconcile(
         let prepared =
             match tokio::time::timeout(KEY_BUDGET, prepare(cfg, &account, &key, &address)).await {
                 Ok(result) => result,
-                Err(e) => Err(Error::context(
-                    "WKD key verification timed out",
-                    io::Error::from(e),
-                )),
+                Err(_) => Err(WkdError::VerifyKeyTimedOut {
+                    path: key.clone(),
+                    budget: KEY_BUDGET,
+                }
+                .into()),
             };
         match prepared {
             Ok(Some((entry, bytes))) => {
@@ -154,10 +165,10 @@ async fn reconcile(
     // The drain lock serializes account changes; deploy and the mail table
     // CLI can write separately. A moved table invalidates even known misses.
     if stamp(&sources.virtuals)? != virtuals_before {
-        return Err(invalid(
-            "verify the unchanged WKD route table",
-            &sources.virtuals,
-        ));
+        return Err(WkdError::RouteTableChanged {
+            path: sources.virtuals,
+        }
+        .into());
     }
     fs::set_permissions(&stage, Permissions::from_mode(0o755))
         .map_err(|e| at("set WKD generation permissions", &stage, e))?;
@@ -196,24 +207,46 @@ async fn prepare(
         .map_err(|e| at("stat the WKD source key", path, e))?;
     let source =
         Stamp::from_metadata(&meta).map_err(|e| at("verify the WKD source key", path, e))?;
-    if meta.len() > MAX_KEY as u64 {
-        return Err(invalid("verify the WKD source key size", path));
+    let limit = MAX_KEY as u64;
+    if meta.len() > limit {
+        return Err(WkdError::SourceKeyTooLarge {
+            path: path.into(),
+            limit,
+        }
+        .into());
     }
     let mut armor = String::new();
-    file.take(MAX_KEY as u64 + 1)
+    file.take(limit + 1)
         .read_to_string(&mut armor)
         .map_err(|e| at("read the WKD source key", path, e))?;
-    if armor.len() > MAX_KEY || stamp(path)? != source {
-        return Err(invalid("verify the unchanged WKD source key", path));
+    if armor.len() > MAX_KEY {
+        return Err(WkdError::SourceKeyTooLarge {
+            path: path.into(),
+            limit,
+        }
+        .into());
+    }
+    if stamp(path)? != source {
+        return Err(WkdError::SourceKeyChanged { path: path.into() }.into());
     }
     let certificate = pgp::wkd_certificate(&cfg.gpg, &armor, fingerprint, address)
         .await
-        .map_err(|e| Error::context("prepare a WKD certificate", e))?;
+        .map_err(|e| Error::Core(kyriakon_control_core::Error::Mail(e)))?;
     let Some((bytes, expires_at)) = certificate else {
         return Ok(None);
     };
-    if stamp(path)? != source || bytes.is_empty() || bytes.len() > MAX_KEY {
-        return Err(invalid("validate the prepared WKD certificate", path));
+    if stamp(path)? != source {
+        return Err(WkdError::SourceKeyChanged { path: path.into() }.into());
+    }
+    if bytes.is_empty() {
+        return Err(WkdError::EmptyCertificate { path: path.into() }.into());
+    }
+    if bytes.len() > MAX_KEY {
+        return Err(WkdError::CertificateTooLarge {
+            path: path.into(),
+            limit: MAX_KEY,
+        }
+        .into());
     }
     Ok(Some((
         Entry {
@@ -285,10 +318,6 @@ fn at(what: &'static str, path: &Path, source: io::Error) -> Error {
         path: Some(path.into()),
         source,
     })
-}
-
-fn invalid(what: &'static str, path: &Path) -> Error {
-    at(what, path, io::Error::from(io::ErrorKind::InvalidData))
 }
 
 #[cfg(test)]
@@ -437,6 +466,8 @@ mod tests {
             read_view().2.exists(),
             "an ambiguous exact route is never published"
         );
+        let log = fs::read_to_string(root.join("store/journal.jsonl")).unwrap();
+        assert!(log.contains("the WKD address has no unique target"));
 
         fs::write(&cfg.virtuals, "Alice@KYRIAKON.NET: alice\n").unwrap();
         publish(&cfg, &store, &journal).await;

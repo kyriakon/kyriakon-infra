@@ -11,11 +11,25 @@
 
 use std::fmt;
 use std::io;
+use std::num::ParseIntError;
 use std::path::PathBuf;
 use std::process::ExitStatus;
+use std::str::Utf8Error;
 
 use crate::flow::Reason;
 use crate::store;
+
+use super::pgp::WkdGpgStage;
+
+impl fmt::Display for WkdGpgStage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Import => "import",
+            Self::Export => "export",
+            Self::InspectExport => "export inspection",
+        })
+    }
+}
 
 #[derive(Debug)]
 pub enum Error {
@@ -33,71 +47,211 @@ pub enum Error {
     UploadKeyNotDecodable,
     /// The blob is not a whole key of the type the line names: a field is
     /// missing, wrongly sized, or the embedded algorithm disagrees.
-    UploadKeyMalformed { kind: &'static str },
+    UploadKeyMalformed {
+        kind: &'static str,
+    },
 
     // ---- the enqueuer ----
     /// The configured enqueuer could not be started.
-    StartEnqueuer { program: String, source: io::Error },
+    StartEnqueuer {
+        program: String,
+        source: io::Error,
+    },
     /// Writing the message to the enqueuer's stdin failed.
-    WriteEnqueuer { program: String, source: io::Error },
+    WriteEnqueuer {
+        program: String,
+        source: io::Error,
+    },
     /// Closing the enqueuer's stdin failed.
-    CloseEnqueuer { program: String, source: io::Error },
+    CloseEnqueuer {
+        program: String,
+        source: io::Error,
+    },
     /// Waiting for the enqueuer failed.
-    WaitEnqueuer { program: String, source: io::Error },
+    WaitEnqueuer {
+        program: String,
+        source: io::Error,
+    },
     /// The enqueuer ran and failed.
-    EnqueuerExited { program: String, status: ExitStatus },
+    EnqueuerExited {
+        program: String,
+        status: ExitStatus,
+    },
     /// A notice line could not be encoded.
-    EncodeNotice { source: serde_json::Error },
+    EncodeNotice {
+        source: serde_json::Error,
+    },
 
     // ---- gpg's scratch home ----
     /// The scratch GNUPGHOME could not be created.
-    CreateScratchHome { path: PathBuf, source: io::Error },
+    CreateScratchHome {
+        path: PathBuf,
+        source: io::Error,
+    },
     /// The scratch GNUPGHOME could not be made owner-only.
-    SetScratchMode { path: PathBuf, source: io::Error },
+    SetScratchMode {
+        path: PathBuf,
+        source: io::Error,
+    },
     /// gpg could not import the key file it was given.
-    ImportKey { path: PathBuf, stderr: String },
+    ImportKey {
+        path: PathBuf,
+        stderr: String,
+    },
 
     // ---- gpg's runner ----
     /// gpg could not be started.
-    RunGpg { program: String, source: io::Error },
+    RunGpg {
+        program: String,
+        source: io::Error,
+    },
     /// The child's stdout pipe was absent.
     GpgNoStdout,
     /// The child's stderr pipe was absent.
     GpgNoStderr,
     /// Waiting for gpg failed.
-    WaitGpg { program: String, source: io::Error },
+    WaitGpg {
+        program: String,
+        source: io::Error,
+    },
     /// gpg's stdout could not be drained.
-    ReadGpgOutput { program: String, source: io::Error },
+    ReadGpgOutput {
+        program: String,
+        source: io::Error,
+    },
     /// gpg's stderr could not be drained.
-    ReadGpgError { program: String, source: io::Error },
+    ReadGpgError {
+        program: String,
+        source: io::Error,
+    },
     /// The message could not be written to gpg's stdin.
-    WriteGpg { source: io::Error },
+    WriteGpg {
+        source: io::Error,
+    },
     /// gpg ran past the deadline and was stopped.
-    GpgTimedOut { program: String, seconds: u64 },
-    /// Gpg could not establish a safe certificate for WKD publication.
-    WkdCertificate(&'static str),
+    GpgTimedOut {
+        program: String,
+        seconds: u64,
+    },
     /// A signature file could not be written before gpg read it.
-    WriteSignature { path: PathBuf, source: io::Error },
+    WriteSignature {
+        path: PathBuf,
+        source: io::Error,
+    },
+
+    // ---- WKD certificate verification ----
+    WkdUnsupportedMailbox,
+    WkdCertificateTooLarge {
+        size: usize,
+        limit: usize,
+    },
+    WkdPrivateKeyArmor,
+    WkdInputMissingLeadingPrimary,
+    WkdUnexpectedInputPacket {
+        tag: u8,
+    },
+    WkdGpgExited {
+        stage: WkdGpgStage,
+        status: ExitStatus,
+    },
+    WkdListingNotUtf8 {
+        stage: WkdGpgStage,
+        source: Utf8Error,
+    },
+    WkdExpectedCertificateNotImported,
+    WkdExportFingerprintChanged,
+    WkdExportUidNotUtf8 {
+        source: Utf8Error,
+    },
+    WkdUnexpectedExportUid,
+    WkdUnexpectedExportPacket {
+        tag: u8,
+    },
+    WkdListingInvalidCreation {
+        line: usize,
+        source: ParseIntError,
+    },
+    WkdListingInvalidExpiration {
+        line: usize,
+        source: ParseIntError,
+    },
+    WkdListingUnknownValidity {
+        line: usize,
+    },
+    WkdListingMisplacedFingerprint {
+        line: usize,
+    },
+    WkdListingDuplicateFingerprint {
+        line: usize,
+    },
+    WkdListingFingerprintMismatch {
+        line: usize,
+    },
+    WkdListingSecretKey {
+        line: usize,
+    },
+    WkdListingTruncatedRecord {
+        line: usize,
+    },
+    WkdListingDuplicatePrimary {
+        line: usize,
+    },
+    WkdListingMissingPrimaryKeyId {
+        line: usize,
+    },
+    WkdListingExportedAttribute {
+        line: usize,
+    },
+    WkdListingMissingFingerprint,
+    WkdListingUidCountMismatch {
+        expected: usize,
+        found: usize,
+    },
 
     // ---- the key check helper ----
     /// keygen-check could not be started.
-    RunKeygenCheck { program: String, source: io::Error },
+    RunKeygenCheck {
+        program: String,
+        source: io::Error,
+    },
     /// keygen-check's stdin could not be written.
-    WriteKeygenCheck { program: String, source: io::Error },
+    WriteKeygenCheck {
+        program: String,
+        source: io::Error,
+    },
     /// keygen-check's stdout could not be drained.
-    ReadKeygenCheck { program: String, source: io::Error },
+    ReadKeygenCheck {
+        program: String,
+        source: io::Error,
+    },
     /// Waiting for keygen-check failed.
-    WaitKeygenCheck { program: String, source: io::Error },
+    WaitKeygenCheck {
+        program: String,
+        source: io::Error,
+    },
     /// keygen-check ran past the deadline and was stopped.
-    KeygenCheckTimedOut { program: String, seconds: u64 },
+    KeygenCheckTimedOut {
+        program: String,
+        seconds: u64,
+    },
     /// keygen-check ran and did not exit successfully.
-    KeygenCheckExited { program: String, status: ExitStatus },
+    KeygenCheckExited {
+        program: String,
+        status: ExitStatus,
+    },
     /// keygen-check printed something that is not the check protocol.
-    KeygenCheckProtocol { program: String },
+    KeygenCheckProtocol {
+        program: String,
+    },
     /// The configured key checker is not an absolute path.
-    KeyCheckPathNotAbsolute { path: String },
+    KeyCheckPathNotAbsolute {
+        path: String,
+    },
     /// The key checker was configured twice with different paths.
-    KeyCheckPathChanged { first: String, path: String },
+    KeyCheckPathChanged {
+        first: String,
+        path: String,
+    },
 
     // ---- armour framing ----
     /// The material is not framed as an armoured public key block.
@@ -137,19 +291,29 @@ pub enum Error {
     /// The clearsigned block has no end line.
     SignedBlockNoEnd,
     /// Text no signature covers sits before the clearsigned block.
-    UnsignedText { line: usize, text: String },
+    UnsignedText {
+        line: usize,
+        text: String,
+    },
     /// The message carries more than one `From:` header.
     MultipleFromHeaders,
     /// The `From:` header holds no address.
     FromHeaderNoAddress,
     /// gpg refused to encrypt to the key file.
-    Encrypt { path: PathBuf, stderr: String },
+    Encrypt {
+        path: PathBuf,
+        stderr: String,
+    },
 
     // ---- the mail tables ----
     /// A file name is not one of the five tables this writer owns.
-    UnknownTable { name: String },
+    UnknownTable {
+        name: String,
+    },
     /// A drop mode is not one the writer accepts.
-    UnknownDropMode { mode: String },
+    UnknownDropMode {
+        mode: String,
+    },
     /// The table already maps the key elsewhere.
     AlreadyMapped {
         path: PathBuf,
@@ -158,53 +322,106 @@ pub enum Error {
         want: String,
     },
     /// The table already carries the key in the other shape.
-    OtherShape { path: PathBuf, key: String },
+    OtherShape {
+        path: PathBuf,
+        key: String,
+    },
     /// A drop was given no text to match.
     EmptyDropText,
     /// The platform domain is not a domain.
-    PlatformDomain { source: Reason },
+    PlatformDomain {
+        source: Reason,
+    },
     /// The passwd file could not be read.
-    ReadPasswd { path: PathBuf, source: io::Error },
+    ReadPasswd {
+        path: PathBuf,
+        source: io::Error,
+    },
     /// The virtual table could not be read for the sender mapping.
-    ReadVirtuals { path: PathBuf, source: io::Error },
+    ReadVirtuals {
+        path: PathBuf,
+        source: io::Error,
+    },
     /// A table could not be read.
-    ReadTable { path: PathBuf, source: io::Error },
+    ReadTable {
+        path: PathBuf,
+        source: io::Error,
+    },
     /// The table's lock file could not be opened.
-    OpenLock { path: PathBuf, source: io::Error },
+    OpenLock {
+        path: PathBuf,
+        source: io::Error,
+    },
     /// The table's lock could not be taken.
-    LockTable { path: PathBuf, source: io::Error },
+    LockTable {
+        path: PathBuf,
+        source: io::Error,
+    },
     /// The table path has no directory to place a candidate in.
-    TableNoDirectory { path: PathBuf },
+    TableNoDirectory {
+        path: PathBuf,
+    },
     /// A sibling candidate table could not be created.
-    CreateCandidate { path: PathBuf, source: io::Error },
+    CreateCandidate {
+        path: PathBuf,
+        source: io::Error,
+    },
     /// A sibling candidate table could not be written.
-    WriteCandidate { path: PathBuf, source: io::Error },
+    WriteCandidate {
+        path: PathBuf,
+        source: io::Error,
+    },
     /// A sibling candidate table's mode could not be set.
-    ModeCandidate { path: PathBuf, source: io::Error },
+    ModeCandidate {
+        path: PathBuf,
+        source: io::Error,
+    },
     /// A sibling candidate table could not be synced.
-    SyncCandidate { path: PathBuf, source: io::Error },
+    SyncCandidate {
+        path: PathBuf,
+        source: io::Error,
+    },
     /// The candidate could not replace the table.
-    ReplaceTable { path: PathBuf, source: io::Error },
+    ReplaceTable {
+        path: PathBuf,
+        source: io::Error,
+    },
     /// A key carries a character a table key cannot.
-    NotTableKey { key: String },
+    NotTableKey {
+        key: String,
+    },
     /// A sender line's key is an address, not an account.
-    AddressAsSenderKey { key: String },
+    AddressAsSenderKey {
+        key: String,
+    },
     /// A mail-domain or DKIM key carries an `@`.
-    NotBareDomain { key: String },
+    NotBareDomain {
+        key: String,
+    },
     /// An allow-list entry is not an `@domain`.
-    NotAllowListEntry { key: String },
+    NotAllowListEntry {
+        key: String,
+    },
     /// An allow-list entry carries more than one `@`.
-    NotOneDomain { key: String },
+    NotOneDomain {
+        key: String,
+    },
     /// A table value is empty.
     EmptyTableValue,
     /// A virtuals value is an address, not a delivery account.
-    NotDeliveryAccount { value: String },
+    NotDeliveryAccount {
+        value: String,
+    },
     /// A value carries whitespace or a control character.
-    ValueWhitespace { value: String },
+    ValueWhitespace {
+        value: String,
+    },
     /// A sender list names no address.
     EmptySenderList,
     /// A sender-list value is not an address.
-    NotAddress { value: String },
+    NotAddress {
+        value: String,
+    },
 
     // ---- delivery-status reports ----
     /// A notice line did not parse.
@@ -275,9 +492,71 @@ impl fmt::Display for Error {
                 f,
                 "{program} did not finish within {seconds} seconds and was stopped"
             ),
-            Error::WkdCertificate(reason) => write!(f, "cannot verify the WKD certificate: {reason}"),
             Error::WriteSignature { path, source } => {
                 write!(f, "cannot write {}: {source}", path.display())
+            }
+            Error::WkdUnsupportedMailbox => f.write_str("WKD requires a supported ASCII mailbox"),
+            Error::WkdCertificateTooLarge { size, limit } => {
+                write!(f, "WKD certificate is {size} bytes, exceeding the {limit}-byte limit")
+            }
+            Error::WkdPrivateKeyArmor => f.write_str("WKD input contains private key armor"),
+            Error::WkdInputMissingLeadingPrimary => {
+                f.write_str("WKD input does not start with a primary public key")
+            }
+            Error::WkdUnexpectedInputPacket { tag } => {
+                write!(f, "WKD input contains unexpected packet tag {tag}")
+            }
+            Error::WkdGpgExited { stage, status } => write!(f, "WKD GnuPG {stage} exited with {status}"),
+            Error::WkdListingNotUtf8 { stage, .. } => {
+                write!(f, "WKD GnuPG {stage} listing is not UTF-8")
+            }
+            Error::WkdExpectedCertificateNotImported => {
+                f.write_str("WKD GnuPG did not import the expected certificate")
+            }
+            Error::WkdExportFingerprintChanged => f.write_str("WKD export changed the primary fingerprint"),
+            Error::WkdExportUidNotUtf8 { .. } => f.write_str("WKD export contains a UID that is not UTF-8"),
+            Error::WkdUnexpectedExportUid => f.write_str("WKD export contains an unexpected UID"),
+            Error::WkdUnexpectedExportPacket { tag } => {
+                write!(f, "WKD export contains unexpected packet tag {tag}")
+            }
+            Error::WkdListingInvalidCreation { line, .. } => {
+                write!(f, "WKD GnuPG listing line {line} has an invalid creation timestamp")
+            }
+            Error::WkdListingInvalidExpiration { line, .. } => {
+                write!(f, "WKD GnuPG listing line {line} has an invalid expiration timestamp")
+            }
+            Error::WkdListingUnknownValidity { line } => {
+                write!(f, "WKD GnuPG listing line {line} has an unknown validity")
+            }
+            Error::WkdListingMisplacedFingerprint { line } => {
+                write!(f, "WKD GnuPG listing line {line} reports a fingerprint before the primary key")
+            }
+            Error::WkdListingDuplicateFingerprint { line } => {
+                write!(f, "WKD GnuPG listing line {line} repeats the primary fingerprint")
+            }
+            Error::WkdListingFingerprintMismatch { line } => {
+                write!(f, "WKD GnuPG listing line {line} does not report the expected primary fingerprint")
+            }
+            Error::WkdListingSecretKey { line } => {
+                write!(f, "WKD GnuPG listing line {line} reports a secret key")
+            }
+            Error::WkdListingTruncatedRecord { line } => {
+                write!(f, "WKD GnuPG listing line {line} is missing fields")
+            }
+            Error::WkdListingDuplicatePrimary { line } => {
+                write!(f, "WKD GnuPG listing line {line} reports another primary key")
+            }
+            Error::WkdListingMissingPrimaryKeyId { line } => {
+                write!(f, "WKD GnuPG listing line {line} has no primary key ID")
+            }
+            Error::WkdListingExportedAttribute { line } => {
+                write!(f, "WKD GnuPG listing line {line} reports an exported user attribute")
+            }
+            Error::WkdListingMissingFingerprint => {
+                f.write_str("WKD GnuPG listing did not report a primary fingerprint")
+            }
+            Error::WkdListingUidCountMismatch { expected, found } => {
+                write!(f, "WKD GnuPG export listing reports {found} UIDs; expected {expected}")
             }
             Error::RunKeygenCheck { program, source } => {
                 write!(f, "cannot run {program}: {source}")
@@ -482,6 +761,11 @@ impl std::error::Error for Error {
             }
             Error::HeadersUnreadable { source } => Some(source),
             Error::PlatformDomain { source } => Some(source),
+            Error::WkdListingNotUtf8 { source, .. } | Error::WkdExportUidNotUtf8 { source } => {
+                Some(source)
+            }
+            Error::WkdListingInvalidCreation { source, .. }
+            | Error::WkdListingInvalidExpiration { source, .. } => Some(source),
             _ => None,
         }
     }

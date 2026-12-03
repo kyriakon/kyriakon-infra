@@ -38,8 +38,8 @@
 # shape without the other fails here.
 #
 # The full run is OpenBSD-only: it needs root for chroot(2), the www and _gmid
-# accounts, the two daemons, and a built responder. KYRIAKON_STATIC_BIN names the
-# binary; the default is the release build under control/target. --self-test
+# accounts, the two daemons, and built responder, drain, console and key
+# checker binaries (see verify-drain-sandbox.sh for the drain fixture).
 # builds the same fixture and checks its layout, its bytes and the generated
 # configs without starting anything, so a wrong fixture fails loudly instead of a
 # daemon quietly answering 404s on the box.
@@ -52,6 +52,7 @@ script_dir=$(cd "$(dirname "$0")" && pwd)
 
 openssl=/usr/bin/openssl
 static_bin=${KYRIAKON_STATIC_BIN:-$script_dir/../control/target/release/kyriakon-control-static}
+work=''
 chroot_dir=''
 static_pid=''
 httpd_pid=''
@@ -109,13 +110,12 @@ make_fixture() {
 	ln -s "$tree/landing/www/.git/config" "$tree/alice.kyriakon.net/www/gitleak"
 	ln -s "$tree/landing/www/.git/config" "$tree/alice.kyriakon.net/gemini/gitleak"
 	mkdir -p "$tree/acme" "$tree/kyriakon.net/www/.well-known/openpgpkey/hu" \
-		"$tree/wkd/kyriakon.net" "$tree/keys"
+		"$tree/wkd/kyriakon.net"
 	chmod 0755 "$tree/wkd" "$tree/wkd/kyriakon.net"
 	printf 'apex fixture\n' > "$tree/kyriakon.net/www/index.html"
 	printf 'challenge fixture\n' > "$tree/acme/token"
 	printf 'site key must not escape\n' \
 		> "$tree/kyriakon.net/www/.well-known/openpgpkey/hu/iffe93qcsgp4c8ncbb378rxjo6cn9q6u"
-	printf 'test@kyriakon.net test\n' > "$tree/virtuals"
 }
 
 # assert_fixture <dir>: the layout and the bytes, before any daemon starts. A
@@ -224,35 +224,86 @@ apex_conf() {
 	' "$script_dir/../openbsd/etc/httpd.conf"
 }
 
+wkd_https() {
+	typeset method="$1" uri="$2" status="$3" length="${4:-}"
+	# A custom HEAD without curl's --head lets us read any body sent in error.
+	# Ignore the advertised length for HEAD and read until the server closes.
+	if [ "$method" = HEAD ]; then
+		set -- --request HEAD --ignore-content-length
+	else
+		set --
+	fi
+	curl --noproxy '*' -ksS --max-time 5 -H 'Host: kyriakon.net' \
+		-H 'Connection: close' "$@" -D "$work/wkd-headers" -o "$work/wkd-body" \
+		"https://127.0.0.1:$tls_port$uri" || die "apex WKD $method request failed"
+	tr -d '\r' < "$work/wkd-headers" > "$work/wkd-http"
+	if ! grep -q "^HTTP/1.1 $status " "$work/wkd-http" ||
+		! grep -iq '^cache-control: no-store$' "$work/wkd-http" ||
+		{ [ -n "$length" ] &&
+			{ ! grep -iq '^content-type: application/octet-stream$' "$work/wkd-http" ||
+				! grep -iq "^content-length: $length$" "$work/wkd-http"; }; }; then
+		sed -n '1,20p' "$work/wkd-http" >&2
+		die "wrong apex WKD headers for $method ${uri%%\?*} (expected $status)"
+	fi
+}
+
 verify_wkd_apex() {
-	typeset tls_port="$1" acme_port="$2" headers status uri
+	typeset tls_port="$1" acme_port="$2" uri size actual
 	typeset ns='/.well-known/openpgpkey'
 	typeset hash='iffe93qcsgp4c8ncbb378rxjo6cn9q6u'
+	typeset alice_hash='kei1q4tipxxu1yj79k9kfukdhfy631xe'
 	typeset secret='not-for-logs'
 	expect_http "$acme_port" '/.well-known/acme-challenge/token' 200 \
 		'challenge fixture' 'apex ACME' 'kyriakon.net'
 	expect_http "$acme_port" "$ns/hu/$hash?l=$secret" 404 '' 'no plaintext WKD' 'kyriakon.net'
-	status=$(curl --noproxy '*' -ksSf --max-time 5 -H 'Host: kyriakon.net' \
+	actual=$(curl --noproxy '*' -ksSf --max-time 5 -H 'Host: kyriakon.net' \
 		"https://127.0.0.1:$tls_port/index.html")
-	[ "$status" = 'apex fixture' ] || die "WKD shadowed the apex site"
+	[ "$actual" = 'apex fixture' ] || die "WKD shadowed the apex site"
 	for uri in "$ns" "$ns/" "$ns/policy" "$ns/hu/$hash?l=$secret"; do
-		headers=$(curl --noproxy '*' -ksS --max-time 5 -D - -o /dev/null \
-			-H 'Host: kyriakon.net' "https://127.0.0.1:$tls_port$uri" | tr -d '\r')
-		printf '%s\n' "$headers" | grep -q '^HTTP/1.1 404 ' ||
-			die "disabled apex WKD did not return 404"
-		printf '%s\n' "$headers" | grep -iq '^cache-control: no-store$' ||
-			die "disabled apex WKD lost no-store"
+		wkd_https GET "$uri" 404
 	done
 	[ "$(stat -f '%u:%Lp' "$chroot_dir/wkd/kyriakon.net")" = '0:755' ] ||
 		die "WKD serving root must be root-owned and only root-writable"
 	: > "$chroot_dir/wkd/kyriakon.net/enabled"
-	headers=$(curl --noproxy '*' -ksSI --max-time 5 -H 'Host: kyriakon.net' \
-		"https://127.0.0.1:$tls_port$ns/hu/$hash?l=$secret" | tr -d '\r')
-	printf '%s\n' "$headers" | grep -q '^HTTP/1.1 503 ' ||
-		die "enabled apex WKD without an active generation did not fail closed"
-	printf '%s\n' "$headers" | grep -iq '^cache-control: no-store$' ||
-		die "apex WKD fault lost no-store"
-	if grep -rE "$hash|$secret" "$chroot_dir/logs" "$chroot_dir/httpd.log" "$chroot_dir/static.log"; then
+	wkd_https HEAD "$ns/hu/$hash?l=$secret" 503
+	rm "$chroot_dir/wkd/kyriakon.net/enabled"
+
+	# The console and drain write directly to the sources and view the responder
+	# already has open to it. Copying the source files would invalidate stamps.
+	ksh "$script_dir/verify-drain-sandbox.sh" --with-hosting "$work/drain" "$chroot_dir" ||
+		die "could not publish the approved WKD fixture for HTTPS"
+	uri="$ns/hu/$alice_hash?l=alice"
+	wkd_https GET "$uri" 200
+	size=$(wc -c < "$work/wkd-body" | tr -d '[:space:]')
+	[ "$size" -gt 0 ] || die "apex WKD served an empty key"
+	if ! grep -iq '^content-type: application/octet-stream$' "$work/wkd-http" ||
+		! grep -iq "^content-length: $size$" "$work/wkd-http"; then
+		die "apex WKD GET lost the binary type or length"
+	fi
+	mkdir -m 700 "$work/http-gpg"
+	gpg --batch --no-options --homedir "$work/http-gpg" --with-colons --show-keys \
+		"$work/wkd-body" > "$work/wkd-colons" ||
+		die "apex WKD GET did not return a readable key"
+	actual=$(awk -F: '$1 == "pub" { primary = 1 } $1 == "fpr" && primary { print $10; primary = 0 }' \
+		"$work/wkd-colons")
+	[ "$actual" = "$(cat "$work/drain/alice.fpr")" ] ||
+		die "apex WKD served the wrong primary key"
+	[ "$(awk -F: '$1 == "uid" { print $10 }' "$work/wkd-colons")" = \
+		'Alice Fixture <alice@kyriakon.net>' ] ||
+		die "apex WKD did not serve exactly the approved mailbox UID"
+	gpg --batch --no-options --homedir "$work/http-gpg" --list-packets \
+		"$work/wkd-body" > "$work/wkd-packets" ||
+		die "apex WKD GET did not return valid OpenPGP packets"
+	if grep -Eq '^:secret (sub )?key packet:' "$work/wkd-packets"; then
+		die "apex WKD exposed private key packets"
+	fi
+	wkd_https HEAD "$uri" 200 "$size"
+	[ ! -s "$work/wkd-body" ] || die "apex WKD HEAD sent a body"
+	wkd_https GET "$ns/policy" 200 0
+	[ ! -s "$work/wkd-body" ] || die "apex WKD policy was not empty"
+	wkd_https GET "$ns/hu/$hash?l=$secret" 404
+	[ ! -s "$work/wkd-body" ] || die "apex WKD known miss served a body"
+	if grep -rE "$hash|$alice_hash|$secret" "$chroot_dir/logs" "$chroot_dir/httpd.log" "$chroot_dir/static.log"; then
 		die "a WKD request exposed recipient information in a log"
 	fi
 }
@@ -483,8 +534,8 @@ cleanup() {
 		kill "$pid" 2>/dev/null || true
 		wait "$pid" 2>/dev/null || true
 	done
-	if [ -n "$chroot_dir" ]; then
-		rm -rf "$chroot_dir"
+	if [ -n "$work" ]; then
+		rm -rf "$work"
 	fi
 	return 0
 }
@@ -500,17 +551,22 @@ full_run() {
 	[ -x "$openssl" ] || die "no $openssl"
 	[ -x "$static_bin" ] ||
 		die "no $static_bin: build it with cargo build --release --manifest-path control/Cargo.toml"
-	for prog in httpd gmid curl nc nsd nsd-checkzone dig; do
+	for prog in httpd gmid curl nc nsd nsd-checkzone dig gpg; do
 		command -v "$prog" >/dev/null 2>&1 ||
 			die "no $prog: ksh scripts/install-packages.sh --ci"
 	done
 
-	chroot_dir=$(mktemp -d "${TMPDIR:-/tmp}/verify-hosting.XXXXXX") || exit 1
-	# The daemons drop to www and _gmid inside this directory, so "/" in the jail
-	# has to be traversable by them; mktemp makes it 0700.
-	chmod 0755 "$chroot_dir"
+	work=$(mktemp -d /var/db/verify-hosting.XXXXXX) || exit 1
 	trap 'cleanup' EXIT
 	trap 'exit 1' HUP INT TERM
+	chroot_dir="$work/www"
+	mkdir "$chroot_dir"
+	# Create the source directories before the responder locks its unveil list.
+	mkdir -p "$work/drain/fixture/etc/mail" "$work/drain/fixture/keyring"
+	: > "$work/drain/fixture/etc/mail/virtuals"
+	# The daemons drop to www and _gmid inside this directory, so "/" in the jail
+	# has to be traversable by them; mktemp makes it 0700.
+	chmod 0755 "$work" "$chroot_dir"
 
 	make_fixture "$chroot_dir" || die "could not build the fixture under $chroot_dir"
 	assert_fixture "$chroot_dir" || die "the fixture's layout or bytes are wrong"
@@ -522,8 +578,8 @@ full_run() {
 	static_conf "$chroot_dir" > "$static_conf_file"
 	cat >> "$static_conf_file" <<EOF
 [wkd]
-virtuals = "$chroot_dir/virtuals"
-keyring_dir = "$chroot_dir/keys"
+virtuals = "$work/drain/fixture/etc/mail/virtuals"
+keyring_dir = "$work/drain/fixture/keyring"
 EOF
 	"$static_bin" --config "$static_conf_file" > "$chroot_dir/static.log" 2>&1 &
 	static_pid=$!

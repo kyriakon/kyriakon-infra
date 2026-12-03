@@ -35,6 +35,13 @@ use super::Error;
 mod wkd;
 pub use wkd::wkd_certificate;
 
+#[derive(Clone, Copy, Debug)]
+pub enum WkdGpgStage {
+    Import,
+    Export,
+    InspectExport,
+}
+
 const BEGIN: &str = "-----BEGIN PGP PUBLIC KEY BLOCK-----";
 const END: &str = "-----END PGP PUBLIC KEY BLOCK-----";
 const SIGNED_BEGIN: &str = "-----BEGIN PGP SIGNED MESSAGE-----";
@@ -414,10 +421,10 @@ fn timed_out(gpg: &str) -> Error {
 /// Inspect one armoured public key block: exactly one block, exactly one
 /// primary public-key packet, and the fingerprint over that packet.
 pub fn inspect_single_cert(armour: &str) -> Result<Cert, Error> {
-    inspected_packets(armour).map(|(cert, _)| cert)
+    inspected_packets(armour).map(|(cert, _, _)| cert)
 }
 
-fn inspected_packets(armour: &str) -> Result<(Cert, Vec<Packet>), Error> {
+fn inspected_packets(armour: &str) -> Result<(Cert, Vec<u8>, Vec<Packet>), Error> {
     let mut blocks = labelled_blocks(armour);
     let (_, material) = blocks.pop().ok_or(Error::NotArmoured)?;
     if !blocks.is_empty() {
@@ -437,6 +444,7 @@ fn inspected_packets(armour: &str) -> Result<(Cert, Vec<Packet>), Error> {
             material,
             fingerprint,
         },
+        raw,
         packets,
     ))
 }

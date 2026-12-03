@@ -66,7 +66,6 @@ case $keygen_check in /*) ;; *) keygen_check=$PWD/$keygen_check ;; esac
 # an environment variable a release build does not consult.
 config_src=$repo/openbsd/etc/onboard/drain.toml
 key_src=$repo/keygen/fixtures/generated-clean.asc
-wkd_key=$repo/keygen/fixtures/platform-uid.asc
 refused_key=$repo/keygen/fixtures/gpg-no-encryption-subkey.asc
 # The application's status token: 26 Crockford characters, the shape
 # Store::is_status_token accepts.
@@ -175,11 +174,11 @@ make_fixture() {
 	done
 }
 
-# config_for <tree>: the tracked drain.toml with every path pointed at <tree>.
+# config_for <tree> [public_root]: the tracked drain.toml with fixture paths.
 # Reading the shipped file rather than restating it means a key added there is
 # exercised here without this script being edited.
 config_for() {
-	typeset tree=$1
+	typeset tree=$1 public_root=${2:-$1/home/www}
 	sed \
 		-e "s|^store_root = .*|store_root = \"$tree/store\"|" \
 		-e "s|^reserved = .*|reserved = \"$tree/reserved\"|" \
@@ -205,7 +204,7 @@ config_for() {
 		-e "s|^gpg = .*|gpg = \"$tree/bin/gpg\"|" \
 		-e "s|^keygen_check = .*|keygen_check = \"$keygen_check\"|" \
 		-e "s|^proof_dir = .*|proof_dir = \"$tree/logins\"|" \
-		-e "s|^public_root = .*|public_root = \"$tree/home/www\"|" \
+		-e "s|^public_root = .*|public_root = \"$public_root\"|" \
 		-e "s|^ipv4 = .*|ipv4 = \"192.0.2.10\"|" \
 		-e "s|^ipv6 = .*|ipv6 = \"2001:db8::10\"|" \
 		-e "s|^dkim_selector = .*|dkim_selector = \"mail\"|" \
@@ -239,6 +238,25 @@ file_approval() {
 		question_list: "fixture"
 	}' > "$tree/store/applications/$token.json"
 }
+
+# Generate an input with an unrelated UID that the WKD export must discard.
+generate_wkd_key() (
+	export GNUPGHOME="$work/keygen"
+	mkdir -m 700 "$GNUPGHOME"
+	trap 'gpgconf --kill gpg-agent' EXIT
+	gpg --batch --no-options --pinentry-mode loopback --passphrase '' \
+		--quick-generate-key 'Alice Fixture <alice@kyriakon.net>' ed25519 cert never
+	gpg --batch --no-options --with-colons --list-keys > "$work/keygen-list"
+	typeset fingerprint
+	fingerprint=$(awk -F: '$1 == "fpr" && !found++ { print $10 }' "$work/keygen-list")
+	[ -n "$fingerprint" ] || die "the fixture key has no fingerprint"
+	gpg --batch --no-options --pinentry-mode loopback --passphrase '' \
+		--quick-add-key "$fingerprint" cv25519 encr never
+	gpg --batch --no-options --pinentry-mode loopback --passphrase '' \
+		--quick-add-uid "$fingerprint" 'Other Fixture <unrelated@example.invalid>'
+	gpg --batch --no-options --armor --export "$fingerprint" > "$work/alice.asc"
+	printf '%s\n' "$fingerprint" > "$work/alice.fpr"
+)
 
 # file_body_approval <tree> <key>: a community body's application, so the
 # console's free approval takes the group path and the drain writes the mail
@@ -308,26 +326,32 @@ full_run() {
 	[ -x "$keygen_check" ] || missing "no key checker"
 	[ -f "$config_src" ] || missing "no drain.toml at $config_src"
 
-	# Outside the process's temp directory on purpose: restrict unveils /tmp
-	# with rwc, so a fixture under it would resolve every path whatever the
-	# unveil list named and a missing entry would still exit 0.
-	work=$(mktemp -d /var/db/kyriakon-verify.XXXXXX) || exit 1
-	trap 'rm -rf "$work"' EXIT
+	if [ "$#" -eq 0 ]; then
+		# /tmp is already unveiled by the drain, hiding missing fixture rules.
+		work=$(mktemp -d /var/db/kyriakon-verify.XXXXXX) || exit 1
+		trap 'rm -rf "$work"' EXIT
+	else
+		# The hosting check owns cleanup and reads these same stamped sources.
+		work=$1
+	fi
 	tree=$work/fixture
-	mkdir "$tree"
+	typeset public_root=${2:-$tree/home/www}
 	make_fixture "$tree" || die "could not make the fixture"
 	assert_fixture "$tree" || die "the fixture is incomplete"
-	config_for "$tree" > "$work/drain.toml"
+	config_for "$tree" "$public_root" > "$work/drain.toml"
 
 	[ -x "$admin_bin" ] ||
 		missing "no console at $admin_bin; set KYRIAKON_ADMIN_BIN"
 	[ -f "$key_src" ] || missing "no test key source at $key_src"
-	[ -f "$wkd_key" ] || missing "no WKD test key source at $wkd_key"
+	if ! command -v gpg >/dev/null 2>&1 || ! command -v gpgconf >/dev/null 2>&1; then
+		missing "GnuPG is needed to generate and publish the fixture's WKD key"
+	fi
 	command -v jq >/dev/null 2>&1 || missing "jq is needed to write the fixture's application"
 
 	# The console signs an approval of the fixture's application with the same
 	# key the drain verifies, so the pass below carries a real root verb.
-	file_approval "$tree" "$wkd_key" alice "$status_token"
+	generate_wkd_key > "$work/keygen-out" 2>&1
+	file_approval "$tree" "$work/alice.asc" alice "$status_token"
 	if ! "$admin_bin" --config "$work/drain.toml" approve-free alice "$status_token" \
 		> "$work/admin-out" 2>&1; then
 		sed -n 1,20p "$work/admin-out" >&2
@@ -403,12 +427,13 @@ full_run() {
 	# A second pass, with the member now on the box and a proved session, carries
 	# the export: public_root is written and every file is chowned.
 	printf 'alice:*:1001:1001::0:0:Alice:/nonexistent:/sbin/nologin\n' >> "$tree/passwd"
-	mkdir -p "$tree/home/www/alice.kyriakon.net"
+	mkdir -p "$public_root/alice.kyriakon.net"
 	# The provisioning stubs leave the OS account and exact route to the fixture.
 	# Use real GnuPG for the passing publication, under the drain's actual pledge.
 	typeset wkd_view gpg_bin generation expected actual
-	wkd_view="$tree/home/www/wkd/kyriakon.net"
+	wkd_view="$public_root/wkd/kyriakon.net"
 	mkdir -p "$wkd_view"
+	chmod 0755 "$wkd_view"
 	: > "$wkd_view/enabled"
 	printf 'alice@kyriakon.net: alice\n' >> "$tree/etc/mail/virtuals"
 	gpg_bin=$(command -v gpg) || missing "gpg is needed to prepare the fixture's WKD key"
@@ -420,11 +445,13 @@ full_run() {
 	fi
 	# A file list rather than `find -quit`: OpenBSD's find has no `-quit`, and
 	# grep exiting early would make the pipeline a SIGPIPE under pipefail.
-	find "$tree/home/www/alice.kyriakon.net/export" -type f > "$work/export-files" 2>/dev/null
+	find "$public_root/alice.kyriakon.net/export" -type f > "$work/export-files" 2>/dev/null
 	[ -s "$work/export-files" ] || fail "the export wrote no bundle under public_root"
 	generation=$(jq -er '.generation' "$wkd_view/active") ||
 		fail "WKD did not activate a view under unveil and pledge"
 	expected=$(jq -er '.mail_key' "$tree/store/accounts/alice/account.json")
+	[ "$expected" = "$(cat "$work/alice.fpr")" ] ||
+		fail "the installed fingerprint does not match the fixture key"
 	mkdir -m 700 "$work/wkd-gpg"
 	"$gpg_bin" --batch --no-options --homedir "$work/wkd-gpg" --with-colons --show-keys \
 		"$wkd_view/$generation/kei1q4tipxxu1yj79k9kfukdhfy631xe.pgp" \
@@ -464,6 +491,10 @@ full_run() {
 	grep -q 'No such file or directory' "$work/bad-out" ||
 		die "the failure does not carry the errno text"
 
+	# Keep the live view for HTTPS only after the other sandbox checks finish.
+	if [ "$#" -ne 0 ]; then
+		: > "$wkd_view/enabled"
+	fi
 	printf '\nverify-drain-sandbox: the drain unveiled, pledged and finished a pass\n'
 }
 
@@ -518,6 +549,10 @@ case "${1:-}" in
 --self-test)
 	[ "$#" -eq 1 ] || usage
 	self_test
+	;;
+--with-hosting)
+	[ "$#" -eq 3 ] || usage
+	full_run "$2" "$3"
 	;;
 "")
 	full_run

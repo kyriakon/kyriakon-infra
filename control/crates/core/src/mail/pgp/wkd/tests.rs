@@ -144,7 +144,7 @@ async fn a_case_folded_exact_identity_exports_only_public_material_clients_can_e
     ]);
     fixture.add_photo();
     let public = fixture.public();
-    let (_, input) = inspected_packets(&public).unwrap();
+    let (_, _, input) = inspected_packets(&public).unwrap();
     assert!(input.iter().any(|packet| packet.tag == 17));
     let (binary, until) = wkd_certificate(
         "gpg",
@@ -213,6 +213,7 @@ async fn a_suffix_substring_fingerprint_mismatch_or_filter_expression_cannot_aut
     let error = wkd_certificate("gpg", &public, &fixture.fingerprint, address)
         .await
         .unwrap_err();
+    assert!(matches!(error, Error::WkdUnsupportedMailbox));
     assert!(!error.to_string().contains(address));
 }
 
@@ -241,25 +242,26 @@ async fn an_unsigned_identity_and_public_armor_with_secret_packets_are_refused()
         &["--export-secret-keys", &fixture.fingerprint],
         &[],
     ));
-    assert!(
-        wkd_certificate("gpg", &armor(&raw), &fixture.fingerprint, ADDRESS)
-            .await
-            .is_err()
-    );
+    assert!(matches!(
+        wkd_certificate("gpg", &armor(&raw), &fixture.fingerprint, ADDRESS).await,
+        Err(Error::WkdUnexpectedInputPacket { tag: 5 })
+    ));
     let mut separate = fixture.public().into_bytes();
     separate.extend(gpg(
         &fixture.home,
         &["--armor", "--export-secret-keys", &fixture.fingerprint],
         &[],
     ));
-    assert!(wkd_certificate(
-        "gpg",
-        std::str::from_utf8(&separate).unwrap(),
-        &fixture.fingerprint,
-        ADDRESS,
-    )
-    .await
-    .is_err());
+    assert!(matches!(
+        wkd_certificate(
+            "gpg",
+            std::str::from_utf8(&separate).unwrap(),
+            &fixture.fingerprint,
+            ADDRESS,
+        )
+        .await,
+        Err(Error::WkdPrivateKeyArmor)
+    ));
 }
 
 #[tokio::test]

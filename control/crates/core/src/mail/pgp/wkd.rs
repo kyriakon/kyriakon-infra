@@ -1,12 +1,11 @@
 use super::{
     base_command, gpg_unrun, inspected_packets, now_secs, packets, run_bounded, single_fingerprint,
-    timed_out, Error, ScratchHome, GPG_TIMEOUT,
+    timed_out, Error, ScratchHome, WkdGpgStage, GPG_TIMEOUT,
 };
 use crate::wkd::MAX_KEY;
 use tokio::time::Instant;
 
 const NEVER: u64 = u64::MAX;
-const BAD_LISTING: Error = Error::WkdCertificate("unexpected GnuPG certificate listing");
 
 /// Verify the current delivery certificate and export only the approved mailbox's
 /// identities. The binary answer may be served strictly before its UNIX deadline,
@@ -19,32 +18,31 @@ pub async fn wkd_certificate(
     address: &str,
 ) -> Result<Option<(Vec<u8>, Option<u64>)>, Error> {
     if !filter_safe_address(address) {
-        return Err(Error::WkdCertificate(
-            "address is not a supported ASCII mailbox",
-        ));
+        return Err(Error::WkdUnsupportedMailbox);
     }
     if armor.len() > MAX_KEY {
-        return Err(Error::WkdCertificate(
-            "input exceeds the certificate size limit",
-        ));
+        return Err(Error::WkdCertificateTooLarge {
+            size: armor.len(),
+            limit: MAX_KEY,
+        });
     }
     if kyriakon_mailparse::lines(armor.as_bytes())
         .any(|line| super::trim_bytes(line.text) == b"-----BEGIN PGP PRIVATE KEY BLOCK-----")
     {
-        return Err(Error::WkdCertificate("input contains private key material"));
+        return Err(Error::WkdPrivateKeyArmor);
     }
-    let (cert, incoming) = inspected_packets(armor)?;
+    let (cert, raw, incoming) = inspected_packets(armor)?;
     if !cert.fingerprint.eq_ignore_ascii_case(fingerprint) {
         return Ok(None);
     }
-    if incoming.first().map(|packet| packet.tag) != Some(6)
-        || incoming
-            .iter()
-            .any(|packet| !matches!(packet.tag, 2 | 6 | 13 | 14 | 17))
+    if incoming.first().map(|packet| packet.tag) != Some(6) {
+        return Err(Error::WkdInputMissingLeadingPrimary);
+    }
+    if let Some(packet) = incoming
+        .iter()
+        .find(|packet| !matches!(packet.tag, 2 | 6 | 13 | 14 | 17))
     {
-        return Err(Error::WkdCertificate(
-            "input is not a transferable public certificate",
-        ));
+        return Err(Error::WkdUnexpectedInputPacket { tag: packet.tag });
     }
     if !incoming.iter().any(|packet| packet.tag == 13) {
         return Ok(None);
@@ -53,10 +51,12 @@ pub async fn wkd_certificate(
     let home = ScratchHome::new()?;
     let stop = Instant::now() + GPG_TIMEOUT;
     // A real import verifies self-signatures and bindings before any filtering.
+    // Import the checked bytes so optional armor checksums do not affect GnuPG.
     let imported = run(
         gpg,
         &home,
         stop,
+        WkdGpgStage::Import,
         &[
             "--with-colons",
             "--with-sig-list",
@@ -66,10 +66,13 @@ pub async fn wkd_certificate(
             "import-show",
             "--import",
         ],
-        Some(cert.material.as_bytes()),
+        Some(&raw),
     )
     .await?;
-    let imported = std::str::from_utf8(&imported).map_err(|_| BAD_LISTING)?;
+    let imported = std::str::from_utf8(&imported).map_err(|source| Error::WkdListingNotUtf8 {
+        stage: WkdGpgStage::Import,
+        source,
+    })?;
     if !imported.lines().any(|line| {
         let mut fields = line.split_ascii_whitespace();
         fields.next() == Some("[GNUPG:]")
@@ -84,9 +87,7 @@ pub async fn wkd_certificate(
         {
             return Ok(None);
         }
-        return Err(Error::WkdCertificate(
-            "GnuPG did not import the expected certificate",
-        ));
+        return Err(Error::WkdExpectedCertificateNotImported);
     }
     let Some(original_until) = valid_until(imported, &cert.fingerprint, None, now_secs())? else {
         return Ok(None);
@@ -97,6 +98,7 @@ pub async fn wkd_certificate(
         gpg,
         &home,
         stop,
+        WkdGpgStage::Export,
         &[
             "--export-options",
             "export-minimal,no-export-attributes",
@@ -110,20 +112,21 @@ pub async fn wkd_certificate(
     .await?;
     let filtered = packets(&binary).ok_or(Error::PacketStructureUnreadable)?;
     if single_fingerprint(&filtered)? != cert.fingerprint {
-        return Err(Error::WkdCertificate(
-            "export changed the primary fingerprint",
-        ));
+        return Err(Error::WkdExportFingerprintChanged);
     }
     let mut uid_count = 0;
     for packet in filtered {
         match packet.tag {
             2 | 6 | 14 => (),
-            13 if uid_matches(&packet.body, address) => uid_count += 1,
-            _ => {
-                return Err(Error::WkdCertificate(
-                    "export contains an unexpected identity or packet",
-                ))
+            13 => {
+                let uid = std::str::from_utf8(&packet.body)
+                    .map_err(|source| Error::WkdExportUidNotUtf8 { source })?;
+                if !uid_matches(uid, address) {
+                    return Err(Error::WkdUnexpectedExportUid);
+                }
+                uid_count += 1;
             }
+            tag => return Err(Error::WkdUnexpectedExportPacket { tag }),
         }
     }
     if uid_count == 0 {
@@ -135,11 +138,15 @@ pub async fn wkd_certificate(
         gpg,
         &home,
         stop,
+        WkdGpgStage::InspectExport,
         &["--with-colons", "--with-sig-check", "--show-keys"],
         Some(&binary),
     )
     .await?;
-    let listed = std::str::from_utf8(&listed).map_err(|_| BAD_LISTING)?;
+    let listed = std::str::from_utf8(&listed).map_err(|source| Error::WkdListingNotUtf8 {
+        stage: WkdGpgStage::InspectExport,
+        source,
+    })?;
     let Some(filtered_until) = valid_until(listed, &cert.fingerprint, Some(uid_count), now_secs())?
     else {
         return Ok(None);
@@ -152,6 +159,7 @@ async fn run(
     gpg: &str,
     home: &ScratchHome,
     stop: Instant,
+    stage: WkdGpgStage,
     args: &[&str],
     input: Option<&[u8]>,
 ) -> Result<Vec<u8>, Error> {
@@ -166,9 +174,10 @@ async fn run(
         .await
         .map_err(|error| gpg_unrun(error, gpg))?;
     if !ran.status.success() {
-        return Err(Error::WkdCertificate(
-            "GnuPG rejected the certificate or could not process it",
-        ));
+        return Err(Error::WkdGpgExited {
+            stage,
+            status: ran.status,
+        });
     }
     ran.written.map_err(|source| Error::WriteGpg { source })?;
     Ok(ran.stdout)
@@ -190,10 +199,7 @@ fn filter_safe_address(address: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
 }
 
-fn uid_matches(raw: &[u8], address: &str) -> bool {
-    let Ok(uid) = std::str::from_utf8(raw) else {
-        return false;
-    };
+fn uid_matches(uid: &str, address: &str) -> bool {
     if uid.chars().any(char::is_control) {
         return false;
     }
@@ -211,27 +217,36 @@ fn uid_matches(raw: &[u8], address: &str) -> bool {
         return true;
     }
     // Accept a single RFC 5322 mailbox with comments after the angle address.
-    kyriakon_mailparse::parse_address_list(raw).is_ok_and(|mailboxes| {
+    kyriakon_mailparse::parse_address_list(uid.as_bytes()).is_ok_and(|mailboxes| {
         matches!(mailboxes.as_slice(), [mailbox] if mailbox.address.eq_ignore_ascii_case(address))
     })
 }
 
-fn time(field: &str) -> Result<u64, Error> {
-    field.parse().map_err(|_| BAD_LISTING)
-}
-
-fn expiration(field: &str) -> Result<u64, Error> {
+fn expiration(field: &str, line: usize) -> Result<u64, Error> {
     match field {
         "" | "0" => Ok(NEVER),
-        date => time(date),
+        date => date
+            .parse()
+            .map_err(|source| Error::WkdListingInvalidExpiration { line, source }),
     }
 }
 
-fn current(validity: &str, created: &str, until: u64, now: u64) -> Result<bool, Error> {
+fn current(
+    validity: &str,
+    created: &str,
+    until: u64,
+    now: u64,
+    line: usize,
+) -> Result<bool, Error> {
     match validity {
         "i" | "d" | "r" | "e" | "n" => Ok(false),
-        "o" | "-" | "q" | "m" | "f" | "u" | "w" | "s" => Ok(time(created)? <= now && until > now),
-        _ => Err(BAD_LISTING),
+        "o" | "-" | "q" | "m" | "f" | "u" | "w" | "s" => {
+            let created = created
+                .parse::<u64>()
+                .map_err(|source| Error::WkdListingInvalidCreation { line, source })?;
+            Ok(created <= now && until > now)
+        }
+        _ => Err(Error::WkdListingUnknownValidity { line }),
     }
 }
 
@@ -251,18 +266,28 @@ fn valid_until(
     let mut deadline = NEVER;
     let mut longest_encryption = 0;
     let mut pending_encryption = 0;
-    for line in listing.lines() {
-        let mut fields = line.split(':');
+    for (index, record) in listing.lines().enumerate() {
+        let line = index + 1;
+        let mut fields = record.split(':');
         let kind = fields.next().unwrap_or_default();
         if kind == "fpr" && !in_subkey {
-            if primary.is_none() || reported_fingerprint || fields.nth(8) != Some(fingerprint) {
-                return Err(BAD_LISTING);
+            if primary.is_none() {
+                return Err(Error::WkdListingMisplacedFingerprint { line });
+            }
+            if reported_fingerprint {
+                return Err(Error::WkdListingDuplicateFingerprint { line });
+            }
+            let reported = fields
+                .nth(8)
+                .ok_or(Error::WkdListingTruncatedRecord { line })?;
+            if reported != fingerprint {
+                return Err(Error::WkdListingFingerprintMismatch { line });
             }
             reported_fingerprint = true;
             continue;
         }
         match kind {
-            "sec" | "ssb" => return Err(BAD_LISTING),
+            "sec" | "ssb" => return Err(Error::WkdListingSecretKey { line }),
             "pub" | "uid" | "uat" | "sub" => {
                 longest_encryption = longest_encryption.max(pending_encryption);
                 pending_encryption = 0;
@@ -273,15 +298,18 @@ fn valid_until(
         let [Some(validity), _, _, Some(keyid), Some(created), Some(expires), .., Some(class), Some(caps)] =
             std::array::from_fn::<_, 11, _>(|_| fields.next())
         else {
-            return Err(BAD_LISTING);
+            return Err(Error::WkdListingTruncatedRecord { line });
         };
-        let until = expiration(expires)?;
+        let until = expiration(expires, line)?;
         match kind {
             "pub" => {
-                if primary.replace(keyid).is_some() || keyid.is_empty() {
-                    return Err(BAD_LISTING);
+                if primary.replace(keyid).is_some() {
+                    return Err(Error::WkdListingDuplicatePrimary { line });
                 }
-                eligible = current(validity, created, until, now)?
+                if keyid.is_empty() {
+                    return Err(Error::WkdListingMissingPrimaryKeyId { line });
+                }
+                eligible = current(validity, created, until, now, line)?
                     && caps.contains('E')
                     && !caps.contains('D');
                 deadline = until;
@@ -290,11 +318,11 @@ fn valid_until(
                 }
             }
             "uid" | "uat" => {
-                let active = current(validity, created, until, now)?;
+                let active = current(validity, created, until, now, line)?;
                 if kind == "uid" {
                     uids += 1;
                 } else if expected_uids.is_some() {
-                    return Err(BAD_LISTING);
+                    return Err(Error::WkdListingExportedAttribute { line });
                 }
                 if active {
                     // The original key's other certifications may determine its primary validity.
@@ -305,7 +333,7 @@ fn valid_until(
             }
             "sub" => {
                 in_subkey = true;
-                if caps.contains('e') && current(validity, created, until, now)? {
+                if caps.contains('e') && current(validity, created, until, now, line)? {
                     pending_encryption = until;
                 }
             }
@@ -324,8 +352,16 @@ fn valid_until(
             _ => (),
         }
     }
-    if !reported_fingerprint || expected_uids.is_some_and(|count| count != uids) {
-        return Err(BAD_LISTING);
+    if !reported_fingerprint {
+        return Err(Error::WkdListingMissingFingerprint);
+    }
+    if let Some(expected) = expected_uids {
+        if expected != uids {
+            return Err(Error::WkdListingUidCountMismatch {
+                expected,
+                found: uids,
+            });
+        }
     }
     let until = deadline.min(longest_encryption.max(pending_encryption));
     Ok((eligible && uids != 0 && until > now).then_some(until))
