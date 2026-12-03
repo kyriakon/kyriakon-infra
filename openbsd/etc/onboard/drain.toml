@@ -242,3 +242,9 @@ keygen_check = "/usr/local/libexec/keygen-check"
 # they already have. A value rather than a literal so the acceptance tests
 # point it at a fixture tree.
 public_root = "/home/www"
+
+# The generated group vhosts, one `<domain>.conf` per hosted body's domain,
+# written by scripts/provision-group-web.sh. A hosted domain's WKD is enabled
+# only while its loopback block exists, which is written once its certificate
+# does; a value so a test can point the readiness check at a fixture.
+group_conf_dir = "/etc/httpd.d"

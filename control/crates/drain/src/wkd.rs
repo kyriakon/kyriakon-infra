@@ -17,9 +17,10 @@ use kyriakon_control_core::config::DrainConfig;
 use kyriakon_control_core::flow::validate::username_shape;
 use kyriakon_control_core::mail::pgp;
 use kyriakon_control_core::mail::table::Table;
-use kyriakon_control_core::store::{journal::Journal, Account, Store};
+use kyriakon_control_core::store::{journal::Journal, Account, GroupRecord, Store};
 use kyriakon_control_core::wkd::{self, Active, Entry, Sources, Stamp, DOMAIN, MAX_KEY};
 use time::OffsetDateTime;
+use tokio::process::Command;
 
 use crate::transitions::{self, Error};
 use error::Error as WkdError;
@@ -34,11 +35,60 @@ const REBUILD_BUDGET: Duration = Duration::from_secs(30);
 const KEY_BUDGET: Duration = Duration::from_secs(4);
 
 pub(super) async fn publish(cfg: &DrainConfig, store: &Store, journal: &Journal) {
-    let dir = wkd::directory(Path::new(&cfg.public_root));
+    publish_platform(cfg, store, journal).await;
+    // One release switch: the apex marker turns on every hosted domain, and
+    // clearing it turns them all off again. Groups keep no independent switch
+    // beyond their own readiness.
+    let platform = wkd::directory(Path::new(&cfg.public_root), DOMAIN);
+    match wkd::enabled(&platform) {
+        Ok(true) => publish_groups(cfg, store, journal).await,
+        Ok(false) => disable_groups(cfg, store, journal).await,
+        Err(e) => {
+            transitions::report_failure(
+                cfg,
+                store,
+                journal,
+                "wkd",
+                "wkd",
+                &at("read the WKD enable file", &platform.join("enabled"), e),
+            )
+            .await;
+        }
+    }
+}
+
+/// Remove every hosted domain's marker while the release switch is off. The
+/// trees stay for the next pass to replace; the responder answers 404.
+async fn disable_groups(cfg: &DrainConfig, store: &Store, journal: &Journal) {
+    let records = match group_records(store).await {
+        Ok(records) => records,
+        Err(e) => {
+            report_once(cfg, store, journal, "groups", &e).await;
+            return;
+        }
+    };
+    for record in records {
+        let dir = wkd::directory(Path::new(&cfg.public_root), &record.domain);
+        if let Err(e) = withdraw_marker(&dir) {
+            report_once(
+                cfg,
+                store,
+                journal,
+                &record.domain,
+                &at("withdraw the WKD enable file", &dir.join("enabled"), e),
+            )
+            .await;
+        }
+    }
+}
+
+async fn publish_platform(cfg: &DrainConfig, store: &Store, journal: &Journal) {
+    let dir = wkd::directory(Path::new(&cfg.public_root), DOMAIN);
     let result = match wkd::enabled(&dir) {
         Ok(true) => match tokio::time::timeout(REBUILD_BUDGET, reconcile(cfg, store, &dir)).await {
             Ok(result) => result,
             Err(_) => Err(WkdError::ReconcileTimedOut {
+                domain: DOMAIN.to_string(),
                 budget: REBUILD_BUDGET,
             }
             .into()),
@@ -74,6 +124,318 @@ async fn report_once(cfg: &DrainConfig, store: &Store, journal: &Journal, id: &s
         return;
     }
     transitions::report_failure(cfg, store, journal, id, "wkd", error).await;
+}
+
+async fn publish_groups(cfg: &DrainConfig, store: &Store, journal: &Journal) {
+    let records = match group_records(store).await {
+        Ok(records) => records,
+        Err(e) => {
+            report_once(cfg, store, journal, "groups", &e).await;
+            return;
+        }
+    };
+    if let Err(e) = prune_domains(cfg, store, &records).await {
+        report_once(cfg, store, journal, "groups", &e).await;
+        return;
+    }
+    for record in &records {
+        let domain = &record.domain;
+        let dir = wkd::directory(Path::new(&cfg.public_root), domain);
+        let outcome =
+            match tokio::time::timeout(REBUILD_BUDGET, reconcile_group(cfg, store, record)).await {
+                Ok(result) => result,
+                Err(_) => Err(WkdError::ReconcileTimedOut {
+                    domain: domain.clone(),
+                    budget: REBUILD_BUDGET,
+                }
+                .into()),
+            };
+        match outcome {
+            Ok(faults) => {
+                if let Err(e) = write_marker(&dir) {
+                    report_once(cfg, store, journal, domain, &e).await;
+                }
+                for error in faults {
+                    report_once(cfg, store, journal, domain, &error).await;
+                }
+            }
+            Err(e) => {
+                // A domain that is not ready is off on its own; its neighbours
+                // keep the generation and marker they already have.
+                if let Err(withdraw) = withdraw_marker(&dir) {
+                    at(
+                        "withdraw the WKD enable file",
+                        &dir.join("enabled"),
+                        withdraw,
+                    )
+                    .report("WKD");
+                }
+                report_once(cfg, store, journal, domain, &e).await;
+            }
+        }
+    }
+}
+
+async fn group_records(store: &Store) -> Result<Vec<GroupRecord>, Error> {
+    let mut records = Vec::new();
+    for name in store.list("groups").await? {
+        if name.starts_with('.') || name == DOMAIN || !wkd::valid_domain(&name) {
+            continue;
+        }
+        let Some(record) = store.group(&name).await? else {
+            continue;
+        };
+        if record.domain == name {
+            records.push(record);
+        }
+    }
+    Ok(records)
+}
+
+/// Remove a domain tree nothing names any more. A domain that is removed and
+/// later re-added must not inherit its old generation or marker.
+async fn prune_domains(
+    cfg: &DrainConfig,
+    store: &Store,
+    records: &[GroupRecord],
+) -> Result<(), Error> {
+    let root = Path::new(&cfg.public_root).join("wkd");
+    let entries = match fs::read_dir(&root) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(at("list the WKD domains", &root, e)),
+    };
+    let keep: HashSet<&str> = records
+        .iter()
+        .map(|record| record.domain.as_str())
+        .collect();
+    for entry in entries {
+        let entry = entry.map_err(|e| at("read a WKD domain", &root, e))?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if name == DOMAIN || !wkd::valid_domain(name) || keep.contains(name) {
+            continue;
+        }
+        if !entry
+            .file_type()
+            .map_err(|e| at("stat a WKD domain", &entry.path(), e))?
+            .is_dir()
+        {
+            continue;
+        }
+        if store.group(name).await?.is_none() {
+            let path = entry.path();
+            fs::remove_dir_all(&path).map_err(|e| at("remove the stale WKD domain", &path, e))?;
+        }
+    }
+    Ok(())
+}
+
+/// Everything a hosted domain needs before its answers may appear: the generated
+/// apex block exists and listens on the loopback, and the advanced name has no
+/// address record. One domain's failure never stops another.
+async fn ready(cfg: &DrainConfig, domain: &str) -> Result<(), Error> {
+    let path = Path::new(&cfg.group_conf_dir).join(format!("{domain}.conf"));
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Err(WkdError::VhostMissing {
+                domain: domain.into(),
+                path,
+            }
+            .into());
+        }
+        Err(e) => return Err(at("read the group vhost", &path, e)),
+    };
+    if !text
+        .lines()
+        .any(|line| line.trim() == "listen on 127.0.0.1 port 8080")
+    {
+        return Err(WkdError::VhostNotServing {
+            domain: domain.into(),
+            path,
+        }
+        .into());
+    }
+    for record_type in ["A", "AAAA"] {
+        let name = format!("openpgpkey.{domain}");
+        let out = Command::new(&cfg.resolver)
+            .args(["+short", record_type, name.as_str(), "+time=2", "+tries=1"])
+            .output()
+            .await
+            .map_err(|source| WkdError::ResolverFailed {
+                domain: domain.into(),
+                name: name.clone(),
+                record_type,
+                source,
+            })?;
+        if !out.status.success() {
+            return Err(WkdError::ResolverRefused {
+                domain: domain.into(),
+                name,
+                record_type,
+                stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
+            }
+            .into());
+        }
+        if !out.stdout.iter().all(u8::is_ascii_whitespace) {
+            return Err(WkdError::AdvancedNameResolves {
+                domain: domain.into(),
+                name,
+                record_type,
+            }
+            .into());
+        }
+    }
+    Ok(())
+}
+
+/// Build one hosted domain's view from its applied group record and exact
+/// routes. Every address that currently delivers into an eligible mailbox is
+/// answered with that mailbox's key, but only when the key carries the address
+/// itself.
+async fn reconcile_group(
+    cfg: &DrainConfig,
+    store: &Store,
+    record: &GroupRecord,
+) -> Result<Vec<Error>, Error> {
+    let domain = record.domain.as_str();
+    ready(cfg, domain).await?;
+    let sources = Sources {
+        virtuals: PathBuf::from(&cfg.virtuals),
+        keyring_dir: PathBuf::from(&cfg.keyring_dir),
+    };
+    let virtuals_before = stamp(&sources.virtuals)?;
+    let routes = Table::at(&cfg.virtuals)
+        .and_then(|table| table.exact_routes(domain))
+        .map_err(|e| Error::context("read the applied group WKD addresses", e))?;
+    let passwd_path = Path::new(&cfg.passwd);
+    let passwd = fs::read_to_string(passwd_path).map_err(|e| at("read", passwd_path, e))?;
+    let provisioned: HashSet<&str> = passwd
+        .lines()
+        .filter_map(|line| line.split_once(':').map(|(name, _)| name))
+        .collect();
+    let members: HashSet<&str> = record.accounts.iter().map(String::as_str).collect();
+
+    let dir = wkd::directory(Path::new(&cfg.public_root), domain);
+    fs::create_dir_all(&dir).map_err(|e| at("create the WKD domain", &dir, e))?;
+    let active_path = dir.join("active");
+    let previous = wkd::read_json::<Active>(&active_path)
+        .ok()
+        .filter(|active| wkd::valid_generation(&active.generation));
+    prune(&dir, previous.as_ref())?;
+    let generation = wkd::generation_id();
+    let stage = dir.join(&generation);
+    fs::create_dir(&stage).map_err(|e| at("create WKD generation", &stage, e))?;
+    let mut faults = Vec::new();
+    for (address, target) in &routes {
+        let localpart = address
+            .split_once('@')
+            .map_or(address.as_str(), |(localpart, _)| localpart);
+        let hash = wkd::hash(localpart);
+        let Some(target) = target else {
+            write_file(&stage.join(format!("{hash}.fault")), b"")?;
+            faults.push(
+                WkdError::AmbiguousRoute {
+                    domain: domain.into(),
+                    path: sources.virtuals.clone(),
+                }
+                .into(),
+            );
+            continue;
+        };
+        let mailbox = target.trim().split('+').next().unwrap_or_default();
+        if !members.contains(mailbox) || !provisioned.contains(mailbox) {
+            continue;
+        }
+        let Some(account) = store.account(mailbox).await? else {
+            continue;
+        };
+        if account.username != mailbox {
+            return Err(WkdError::AccountNameMismatch {
+                directory: mailbox.into(),
+                recorded: account.username,
+            }
+            .into());
+        }
+        if account.group.as_deref() != Some(domain) {
+            continue;
+        }
+        let key = sources.key(mailbox);
+        let instance = format!("{}/{}", record.created_at, account.created_at);
+        let prepared = match tokio::time::timeout(
+            KEY_BUDGET,
+            prepare(cfg, &account, &key, address, &instance),
+        )
+        .await
+        {
+            Ok(result) => result,
+            Err(_) => Err(WkdError::VerifyKeyTimedOut {
+                path: key.clone(),
+                budget: KEY_BUDGET,
+            }
+            .into()),
+        };
+        match prepared {
+            Ok(Some((entry, bytes))) => {
+                write_file(&stage.join(format!("{hash}.pgp")), &bytes)?;
+                write_json(&stage.join(format!("{hash}.json")), &entry)?;
+            }
+            Ok(None) => {}
+            Err(error) => {
+                write_file(&stage.join(format!("{hash}.fault")), b"")?;
+                faults.push(error);
+            }
+        }
+    }
+
+    if stamp(&sources.virtuals)? != virtuals_before {
+        return Err(WkdError::RouteTableChanged {
+            path: sources.virtuals,
+        }
+        .into());
+    }
+    fs::set_permissions(&stage, Permissions::from_mode(0o755))
+        .map_err(|e| at("set WKD generation permissions", &stage, e))?;
+    sync_dir(&stage)?;
+    let pending = dir.join(format!(".active-{generation}"));
+    write_json(
+        &pending,
+        &Active {
+            generation,
+            virtuals: virtuals_before,
+            checked_until: OffsetDateTime::now_utc().unix_timestamp().max(0) as u64 + VIEW_LIFETIME,
+        },
+    )?;
+    fs::rename(&pending, &active_path)
+        .map_err(|e| at("activate the WKD generation", &active_path, e))?;
+    sync_dir(&dir)?;
+    Ok(faults)
+}
+
+fn write_marker(dir: &Path) -> Result<(), Error> {
+    let path = dir.join("enabled");
+    let write = || -> io::Result<()> {
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .mode(0o644)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&path)?;
+        file.set_permissions(Permissions::from_mode(0o644))?;
+        file.sync_all()
+    };
+    write().map_err(|e| at("write the WKD enable file", &path, e))
+}
+
+fn withdraw_marker(dir: &Path) -> io::Result<()> {
+    match fs::remove_file(dir.join("enabled")) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
 }
 
 async fn reconcile(
@@ -137,6 +499,7 @@ async fn reconcile(
                 faults.push((
                     name,
                     WkdError::AmbiguousRoute {
+                        domain: DOMAIN.to_string(),
                         path: sources.virtuals.clone(),
                     }
                     .into(),
@@ -146,15 +509,19 @@ async fn reconcile(
             _ => continue,
         }
         let key = sources.key(&name);
-        let prepared =
-            match tokio::time::timeout(KEY_BUDGET, prepare(cfg, &account, &key, &address)).await {
-                Ok(result) => result,
-                Err(_) => Err(WkdError::VerifyKeyTimedOut {
-                    path: key.clone(),
-                    budget: KEY_BUDGET,
-                }
-                .into()),
-            };
+        let prepared = match tokio::time::timeout(
+            KEY_BUDGET,
+            prepare(cfg, &account, &key, &address, &account.created_at),
+        )
+        .await
+        {
+            Ok(result) => result,
+            Err(_) => Err(WkdError::VerifyKeyTimedOut {
+                path: key.clone(),
+                budget: KEY_BUDGET,
+            }
+            .into()),
+        };
         match prepared {
             Ok(Some((entry, bytes))) => {
                 write_file(&stage.join(format!("{hash}.pgp")), &bytes)?;
@@ -199,6 +566,7 @@ async fn prepare(
     account: &Account,
     path: &Path,
     address: &str,
+    instance: &str,
 ) -> Result<Option<(Entry, Vec<u8>)>, Error> {
     let Some(fingerprint) = account.mail_key.as_deref().filter(|f| !f.is_empty()) else {
         return Ok(None);
@@ -257,7 +625,7 @@ async fn prepare(
     Ok(Some((
         Entry {
             account: account.username.clone(),
-            instance: account.created_at.clone(),
+            instance: instance.to_string(),
             source,
             expires_at,
         },
@@ -408,7 +776,7 @@ mod tests {
         cfg.sendmail = enqueuer.to_string_lossy().into_owned();
         cfg.reviewer = "operator@example.invalid".to_string();
 
-        let dir = wkd::directory(Path::new(&cfg.public_root));
+        let dir = wkd::directory(Path::new(&cfg.public_root), DOMAIN);
         let account_file = root.join("store/accounts/alice/account.json");
         let key = root.join("keys/alice.asc");
         fs::create_dir_all(account_file.parent().unwrap()).unwrap();
@@ -570,5 +938,370 @@ mod tests {
             restored.source, entry.source,
             "a reused name does not inherit the old witness"
         );
+    }
+
+    fn group_key(dir: &Path, uids: &[&str]) -> String {
+        let home = dir.join(format!("gnupg-{}", wkd::generation_id()));
+        fs::create_dir(&home).unwrap();
+        fs::set_permissions(&home, Permissions::from_mode(0o700)).unwrap();
+        let run = |args: &[&str]| {
+            let result = std::process::Command::new("gpg")
+                .arg("--homedir")
+                .arg(&home)
+                .args([
+                    "--batch",
+                    "--no-options",
+                    "--pinentry-mode",
+                    "loopback",
+                    "--passphrase",
+                    "",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            result.stdout
+        };
+        run(&["--quick-generate-key", uids[0], "rsa2048", "encr", "0"]);
+        for uid in &uids[1..] {
+            run(&["--quick-add-uid", uids[0], uid]);
+        }
+        let armor = String::from_utf8(run(&["--armor", "--export"])).unwrap();
+        let result = std::process::Command::new("gpgconf")
+            .arg("--homedir")
+            .arg(&home)
+            .args(["--kill", "gpg-agent"])
+            .output()
+            .unwrap();
+        assert!(result.status.success());
+        armor
+    }
+
+    fn write_group_account(root: &Path, name: &str, group: &str, created: &str, mail_key: &str) {
+        let path = root.join(format!("store/accounts/{name}/account.json"));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            &path,
+            serde_json::to_vec(&json!({
+                "version": 1, "username": name, "state": "active",
+                "decision": "approve", "decided_at": "2026-10-01T09:00:00Z",
+                "rail": "no_charge", "no_charge": true, "created_at": created,
+                "group": group, "mail_key": mail_key
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    }
+
+    fn write_group(root: &Path, domain: &str, accounts: &[&str], created: &str) {
+        let path = root.join(format!("store/groups/{domain}/group.json"));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            &path,
+            serde_json::to_vec(&GroupRecord {
+                version: 1,
+                domain: domain.to_string(),
+                name: "Parish".to_string(),
+                kind: "community".to_string(),
+                payment: kyriakon_control_core::store::GroupPayment {
+                    rail: "no_charge".to_string(),
+                    no_charge: true,
+                    paid_until: None,
+                    ..Default::default()
+                },
+                accounts: accounts.iter().map(|a| a.to_string()).collect(),
+                site_owner: accounts.first().unwrap_or(&"parish-office").to_string(),
+                space_used: None,
+                grace_until: None,
+                created_at: created.to_string(),
+            })
+            .unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn wkd_publishes_group_domains_only_when_ready() {
+        let fixture =
+            Fixture(Path::new("/tmp").join(format!("kyriakon-wg-{}", wkd::generation_id())));
+        let root = &fixture.0;
+        let mut cfg: DrainConfig =
+            toml::from_str(include_str!("../../../../openbsd/etc/onboard/drain.toml")).unwrap();
+        cfg.store_root = root.join("store").to_string_lossy().into_owned();
+        cfg.public_root = root.join("www").to_string_lossy().into_owned();
+        cfg.virtuals = root.join("virtuals").to_string_lossy().into_owned();
+        cfg.passwd = root.join("passwd").to_string_lossy().into_owned();
+        cfg.keyring_dir = root.join("keys").to_string_lossy().into_owned();
+        cfg.group_conf_dir = root.join("httpd").to_string_lossy().into_owned();
+        cfg.gpg = "gpg".to_string();
+        fs::create_dir(root).unwrap();
+        fs::set_permissions(root, Permissions::from_mode(0o700)).unwrap();
+        fs::create_dir(root.join("httpd")).unwrap();
+        fs::create_dir(root.join("keys")).unwrap();
+        let enqueuer = root.join("sendmail");
+        fs::write(&enqueuer, "#!/bin/sh\ncat >/dev/null\n").unwrap();
+        fs::set_permissions(&enqueuer, Permissions::from_mode(0o700)).unwrap();
+        cfg.sendmail = enqueuer.to_string_lossy().into_owned();
+        cfg.reviewer = "operator@example.invalid".to_string();
+
+        let resolver = root.join("resolver");
+        fs::write(
+            &resolver,
+            "#!/bin/sh\n\
+             if [ \"$2\" = A ] && [ \"$3\" = openpgpkey.behind.example ]; then echo 192.0.2.7; fi\n\
+             exit 0\n",
+        )
+        .unwrap();
+        fs::set_permissions(&resolver, Permissions::from_mode(0o700)).unwrap();
+        cfg.resolver = resolver.to_string_lossy().into_owned();
+
+        let parish_key = group_key(root, &["secretary@parish.example", "office@parish.example"]);
+        let other_key = group_key(root, &["secretary@other.example"]);
+        let backup_key = group_key(root, &["secretary@parish.example"]);
+        for (name, key) in [
+            ("parish-office", &parish_key),
+            ("parish-backup", &backup_key),
+            ("other-office", &other_key),
+        ] {
+            fs::write(root.join(format!("keys/{name}.asc")), key).unwrap();
+        }
+        let parish_fingerprint = pgp::fingerprint(&parish_key).unwrap();
+        let other_fingerprint = pgp::fingerprint(&other_key).unwrap();
+        let backup_fingerprint = pgp::fingerprint(&backup_key).unwrap();
+        write_group_account(
+            root,
+            "parish-office",
+            "parish.example",
+            "2026-10-01T09:00:00Z",
+            &parish_fingerprint,
+        );
+        write_group_account(
+            root,
+            "parish-backup",
+            "parish.example",
+            "2026-10-02T09:00:00Z",
+            &backup_fingerprint,
+        );
+        write_group_account(
+            root,
+            "other-office",
+            "other.example",
+            "2026-10-03T09:00:00Z",
+            &other_fingerprint,
+        );
+        fs::write(
+            &cfg.passwd,
+            "parish-office:*:1000:1000::/home/parish-office:/sbin/nologin\n\
+             parish-backup:*:1001:1001::/home/parish-backup:/sbin/nologin\n\
+             other-office:*:1002:1002::/home/other-office:/sbin/nologin\n",
+        )
+        .unwrap();
+        fs::write(
+            &cfg.virtuals,
+            "secretary@parish.example: parish-office\n\
+             office@parish.example: parish-office\n\
+             aliasless@parish.example: parish-office\n\
+             secretary@other.example: other-office\n",
+        )
+        .unwrap();
+        fs::create_dir(root.join("www")).unwrap();
+        for domain in ["parish.example", "other.example", "behind.example"] {
+            fs::write(
+                root.join(format!("httpd/{domain}.conf")),
+                format!(
+                    "server \"{domain}\" {{\n\tlisten on 127.0.0.1 port 8080\n\t\
+                     location \"/*\" {{\n\t\tfastcgi socket \"/run/onboard-static-httpd/static.sock\"\n\t}}\n}}\n"
+                ),
+            )
+            .unwrap();
+        }
+        fs::write(
+            root.join("httpd/tls.example.conf"),
+            "server \"tls.example\" {\n\tlisten on * port 80\n}\n",
+        )
+        .unwrap();
+        let store = Store::new_for_test(&cfg.store_root);
+        write_group(
+            root,
+            "parish.example",
+            &["parish-office", "parish-backup"],
+            "2026-10-01T09:00:00Z",
+        );
+        write_group(
+            root,
+            "other.example",
+            &["other-office"],
+            "2026-10-03T09:00:00Z",
+        );
+        write_group(root, "behind.example", &[], "2026-10-04T09:00:00Z");
+        write_group(root, "tls.example", &[], "2026-10-05T09:00:00Z");
+        let journal = Journal::load(&store).await.unwrap();
+        // The release switch: hosted domains publish only while it is on.
+        let platform = wkd::directory(Path::new(&cfg.public_root), DOMAIN);
+        fs::create_dir_all(&platform).unwrap();
+        fs::write(platform.join("enabled"), []).unwrap();
+
+        let dir = |domain: &str| wkd::directory(Path::new(&cfg.public_root), domain);
+        let view = |domain: &str, localpart: &str| {
+            let active: Active = wkd::read_json(&dir(domain).join("active")).unwrap();
+            let generation = dir(domain).join(active.generation);
+            let hash = wkd::hash(localpart);
+            (
+                generation.join(format!("{hash}.pgp")),
+                generation.join(format!("{hash}.json")),
+                generation.join(format!("{hash}.fault")),
+            )
+        };
+
+        publish(&cfg, &store, &journal).await;
+
+        assert!(wkd::enabled(&dir("parish.example")).unwrap());
+        assert!(wkd::enabled(&dir("other.example")).unwrap());
+        assert!(
+            !wkd::enabled(&dir("behind.example")).unwrap(),
+            "an advanced name with an address keeps the domain off"
+        );
+        assert!(
+            !wkd::enabled(&dir("tls.example")).unwrap(),
+            "a vhost without the loopback listener keeps the domain off"
+        );
+        let (parish_body, parish_meta, _) = view("parish.example", "secretary");
+        let (other_body, other_meta, _) = view("other.example", "secretary");
+        assert_ne!(
+            fs::read(&parish_body).unwrap(),
+            fs::read(&other_body).unwrap(),
+            "the same localpart in two domains is two answers"
+        );
+        let parish: Entry = wkd::read_json(&parish_meta).unwrap();
+        assert_eq!(parish.instance, "2026-10-01T09:00:00Z/2026-10-01T09:00:00Z");
+        assert_eq!(parish.account, "parish-office");
+        let other: Entry = wkd::read_json(&other_meta).unwrap();
+        assert_eq!(other.instance, "2026-10-03T09:00:00Z/2026-10-03T09:00:00Z");
+        let (alias_body, alias_meta, _) = view("parish.example", "office");
+        let alias: Entry = wkd::read_json(&alias_meta).unwrap();
+        assert_eq!(alias.account, "parish-office");
+        assert!(
+            alias_body.exists() && !fs::read(&alias_body).unwrap().is_empty(),
+            "an approved alias with its own UID is served"
+        );
+        let (aliasless_body, aliasless_meta, aliasless_fault) = view("parish.example", "aliasless");
+        assert!(
+            !aliasless_body.exists() && !aliasless_meta.exists() && !aliasless_fault.exists(),
+            "an alias the key does not name is a miss, not a fault"
+        );
+        let log = fs::read_to_string(root.join("store/journal.jsonl")).unwrap();
+        assert!(
+            log.contains(
+                "WKD for behind.example is off because openpgpkey.behind.example has an A record"
+            ),
+            "{log}"
+        );
+        assert!(
+            log.contains("WKD for tls.example is off because")
+                && log.contains("does not listen on the loopback"),
+            "{log}"
+        );
+
+        // A removed mailbox loses every route that delivered to it, and a
+        // reassigned one is answered by its new mailbox's key.
+        write_group(
+            root,
+            "parish.example",
+            &["parish-backup"],
+            "2026-10-01T09:00:00Z",
+        );
+        publish(&cfg, &store, &journal).await;
+        assert!(
+            !view("parish.example", "secretary").0.exists()
+                && !view("parish.example", "office").0.exists(),
+            "a mailbox no longer in the record is not served"
+        );
+        fs::write(
+            &cfg.virtuals,
+            "secretary@parish.example: parish-backup\n\
+             other@parish.example: parish-backup\n\
+             secretary@other.example: other-office\n",
+        )
+        .unwrap();
+        write_group(
+            root,
+            "parish.example",
+            &["parish-office", "parish-backup"],
+            "2026-10-01T09:00:00Z",
+        );
+        publish(&cfg, &store, &journal).await;
+        let (backup_body, backup_meta, _) = view("parish.example", "secretary");
+        let reassigned: Entry = wkd::read_json(&backup_meta).unwrap();
+        assert_eq!(reassigned.account, "parish-backup");
+        assert_ne!(
+            fs::read(&backup_body).unwrap(),
+            fs::read(view("other.example", "secretary").0).unwrap(),
+            "the reassigned route serves its own mailbox key"
+        );
+
+        // The group instance is part of the identity: a re-created record is a
+        // new answer even for the same account name.
+        write_group(
+            root,
+            "parish.example",
+            &["parish-office", "parish-backup"],
+            "2026-11-01T09:00:00Z",
+        );
+        publish(&cfg, &store, &journal).await;
+        let (_, changed_meta, _) = view("parish.example", "secretary");
+        let changed: Entry = wkd::read_json(&changed_meta).unwrap();
+        assert_eq!(
+            changed.instance,
+            "2026-11-01T09:00:00Z/2026-10-02T09:00:00Z"
+        );
+        assert_ne!(changed.instance, reassigned.instance);
+
+        // Removed and re-added: the old tree, generation and marker are gone
+        // before the new record can be served.
+        store
+            .remove("groups/parish.example", "group.json")
+            .await
+            .unwrap();
+        publish(&cfg, &store, &journal).await;
+        assert!(
+            !dir("parish.example").exists(),
+            "a domain with no group record leaves no WKD tree"
+        );
+        assert!(wkd::enabled(&dir("other.example")).unwrap());
+        write_group(
+            root,
+            "parish.example",
+            &["parish-office", "parish-backup"],
+            "2026-12-01T09:00:00Z",
+        );
+        publish(&cfg, &store, &journal).await;
+        assert!(wkd::enabled(&dir("parish.example")).unwrap());
+        let (_, readded_meta, _) = view("parish.example", "secretary");
+        let readded: Entry = wkd::read_json(&readded_meta).unwrap();
+        assert_eq!(
+            readded.instance,
+            "2026-12-01T09:00:00Z/2026-10-02T09:00:00Z"
+        );
+        assert_ne!(readded.instance, changed.instance);
+
+        // A duplicated exact route is a fault for that answer, and the other
+        // domain keeps serving.
+        fs::write(
+            &cfg.virtuals,
+            "secretary@other.example: other-office\n\
+             secretary@other.example: other-office\n",
+        )
+        .unwrap();
+        publish(&cfg, &store, &journal).await;
+        assert!(
+            view("other.example", "secretary").2.exists(),
+            "an ambiguous group route is a fault"
+        );
+        let log = fs::read_to_string(root.join("store/journal.jsonl")).unwrap();
+        assert!(log.contains("no unique target for other.example"));
     }
 }

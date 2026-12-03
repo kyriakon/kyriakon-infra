@@ -28,8 +28,25 @@ impl Sources {
     }
 }
 
-pub fn directory(public_root: &Path) -> PathBuf {
-    public_root.join("wkd").join(DOMAIN)
+pub fn directory(public_root: &Path, domain: &str) -> PathBuf {
+    public_root.join("wkd").join(domain)
+}
+
+/// The grammar `scripts/provision-group-web.sh` gives a hosted domain: at least
+/// two labels of lowercase letters, digits and hyphens.
+pub fn valid_domain(value: &str) -> bool {
+    let labels: Vec<&str> = value.split('.').collect();
+    labels.len() >= 2
+        && value.len() <= 253
+        && labels.iter().all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+        })
 }
 
 pub fn enabled(directory: &Path) -> io::Result<bool> {

@@ -379,6 +379,15 @@ pub struct DrainConfig {
     /// before the export existed, which reads the deployed path.
     #[serde(default = "public_root")]
     pub public_root: String,
+    /// The generated vhost files, `/etc/httpd.d` on the box. A hosted domain's
+    /// WKD is enabled only while its loopback block exists, which is written
+    /// once its certificate does. A value so a test can point at a fixture.
+    #[serde(default = "group_conf_dir")]
+    pub group_conf_dir: String,
+}
+
+fn group_conf_dir() -> String {
+    "/etc/httpd.d".to_string()
 }
 
 fn public_root() -> String {

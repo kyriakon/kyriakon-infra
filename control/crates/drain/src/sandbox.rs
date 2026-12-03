@@ -171,6 +171,9 @@ pub fn restrict(cfg: &DrainConfig) -> Result<(), Transitions> {
     unveil(&cfg.bounce_dir, "rwc")?;
     // The members' published trees the export writes its bundle under.
     unveil(&cfg.public_root, "rwc")?;
+    // The generated group vhosts WKD readiness reads; one domain's block is
+    // what says its loopback route exists.
+    unveil(&cfg.group_conf_dir, "r")?;
     // Stripe's signing secret, read at the top of the webhook pass. The API key
     // and the keyring publish token are not here: the drain passes their paths
     // as argv to `stripe-api.sh` and `publish-mail-key.sh`, which read them
@@ -281,6 +284,7 @@ fn probe_pass_paths(cfg: &DrainConfig) -> Result<(), Transitions> {
         cfg.mail_dir.as_str(),
         cfg.bounce_dir.as_str(),
         cfg.public_root.as_str(),
+        cfg.group_conf_dir.as_str(),
     ] {
         probe(path)?;
     }

@@ -27,7 +27,8 @@ gemini_socket = "/home/www/run/onboard-static/static.sock"
 hosts = "/etc/onboard/static-hosts"
 
 # Direct WKD stays disabled until release. Enabling also requires the root-owned
-# /home/www/wkd/kyriakon.net/enabled marker.
+# marker at /home/www/wkd/<domain>/enabled; the responder reads the request's
+# host, so a hosted domain's answers live in its own directory under that root.
 # [wkd]
 # virtuals = "/etc/mail/virtuals"
 # keyring_dir = "/etc/kyriakon/keys"

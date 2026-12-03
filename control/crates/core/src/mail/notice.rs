@@ -476,6 +476,7 @@ mod tests {
             keygen_check: crate::config::KEYGEN_CHECK.to_string(),
             proof_dir: dir.join("logins").to_str().unwrap().to_string(),
             public_root: "/home/www".to_string(),
+            group_conf_dir: "/etc/httpd.d".to_string(),
         }
     }
 

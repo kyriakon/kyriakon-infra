@@ -1031,8 +1031,16 @@ static_gemini_socket=$(config_value gemini_socket /etc/onboard/static.toml)
 [ -n "$static_gemini_socket" ] || die "/etc/onboard/static.toml names no gemini_socket"
 static_root=$(config_value root /etc/onboard/static.toml)
 [ -n "$static_root" ] || die "/etc/onboard/static.toml names no root"
-# Only the drain writes this tree. Deploy never creates the enabled marker.
+# Only the drain writes this tree. Deploy never creates the enabled marker. The
+# responder and the publisher both open these paths as root, so neither the root
+# nor any domain tree may be writable by a member: a member-writable directory
+# would let one replace another domain's answers. Nothing here is ever a member
+# content path.
 install -d -m 0755 -o root -g wheel "$static_root/wkd" "$static_root/wkd/kyriakon.net"
+chown root:wheel "$static_root/wkd" "$static_root/wkd/kyriakon.net"
+chmod 0755 "$static_root/wkd" "$static_root/wkd/kyriakon.net"
+find "$static_root/wkd" -mindepth 1 -maxdepth 1 -type d \
+	-exec chown root:wheel {} + -exec chmod 0755 {} +
 httpd_socket_path=$(config_value httpd_socket)
 gemini_socket_path=$(config_value gemini_socket)
 portal_socket_path=$(config_value portal_socket)
