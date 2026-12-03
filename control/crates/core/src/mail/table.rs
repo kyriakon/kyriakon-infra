@@ -17,6 +17,7 @@
 //! delivery target such as `oliver+Admin` is not an address and keeps its case,
 //! because the detail part names a folder.
 
+use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -559,6 +560,28 @@ impl Table {
             .collect();
         found.sort();
         Ok(found)
+    }
+
+    /// Snapshot one domain's full-address mappings. A repeated address or
+    /// entry without a target is ambiguous (`None`), not a fallback. Writers
+    /// rename whole tables; derived views must still verify the file identity
+    /// around this read and before using the snapshot.
+    pub fn exact_routes(&self, domain: &str) -> Result<HashMap<String, Option<String>>, Error> {
+        let suffix = format!("@{}", lower(domain));
+        let doc = Document::parse(self, &self.read()?)?;
+        let mut routes = HashMap::new();
+        for line in doc.lines {
+            if let Line::Entry(entry) = line {
+                let address = entry.key.to_ascii_lowercase();
+                if address.ends_with(&suffix) {
+                    routes
+                        .entry(address)
+                        .and_modify(|target| *target = None)
+                        .or_insert(entry.value);
+                }
+            }
+        }
+        Ok(routes)
     }
 
     /// How many lines key a name on `suffix`: `@domain` counts every address on

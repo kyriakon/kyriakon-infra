@@ -56,6 +56,7 @@ chroot_dir=''
 static_pid=''
 httpd_pid=''
 gmid_pid=''
+nsd_pid=''
 
 # The one name both daemons serve. It is the member's hostname, not localhost:
 # the responder chooses the tree by it, so a request under another name would be
@@ -107,6 +108,14 @@ make_fixture() {
 	# on the real filesystem. It resolves, and only `O_NOFOLLOW` refuses it.
 	ln -s "$tree/landing/www/.git/config" "$tree/alice.kyriakon.net/www/gitleak"
 	ln -s "$tree/landing/www/.git/config" "$tree/alice.kyriakon.net/gemini/gitleak"
+	mkdir -p "$tree/acme" "$tree/kyriakon.net/www/.well-known/openpgpkey/hu" \
+		"$tree/wkd/kyriakon.net" "$tree/keys"
+	chmod 0755 "$tree/wkd" "$tree/wkd/kyriakon.net"
+	printf 'apex fixture\n' > "$tree/kyriakon.net/www/index.html"
+	printf 'challenge fixture\n' > "$tree/acme/token"
+	printf 'site key must not escape\n' \
+		> "$tree/kyriakon.net/www/.well-known/openpgpkey/hu/iffe93qcsgp4c8ncbb378rxjo6cn9q6u"
+	printf 'test@kyriakon.net test\n' > "$tree/virtuals"
 }
 
 # assert_fixture <dir>: the layout and the bytes, before any daemon starts. A
@@ -193,6 +202,106 @@ server "parish.example" {
 EOF
 }
 
+# Append the tracked apex blocks, changing only their fixture listeners,
+# TLS termination and the socket path inside the chroot.
+apex_conf() {
+	awk -v tree="$1" -v tls="$2" -v plain="$3" '
+		/^server "kyriakon[.]net" [{]$/ { apex = 1 }
+		apex && /listen on 127[.]0[.]0[.]1 port 8080/ {
+			print "\tlisten on 127.0.0.1 tls port " tls
+			print "\ttls { certificate \"" tree "/tls.crt\", key \"" tree "/tls.key\" }"
+			next
+		}
+		apex && /listen on [*] port 80$/ {
+			print "\tlisten on 127.0.0.1 port " plain
+			next
+		}
+		apex {
+			sub("/run/onboard-static-httpd/static.sock", "/run/static-httpd.sock")
+			print
+		}
+		/^}$/ { apex = 0 }
+	' "$script_dir/../openbsd/etc/httpd.conf"
+}
+
+verify_wkd_apex() {
+	typeset tls_port="$1" acme_port="$2" headers status uri
+	typeset ns='/.well-known/openpgpkey'
+	typeset hash='iffe93qcsgp4c8ncbb378rxjo6cn9q6u'
+	typeset secret='not-for-logs'
+	expect_http "$acme_port" '/.well-known/acme-challenge/token' 200 \
+		'challenge fixture' 'apex ACME' 'kyriakon.net'
+	expect_http "$acme_port" "$ns/hu/$hash?l=$secret" 404 '' 'no plaintext WKD' 'kyriakon.net'
+	status=$(curl --noproxy '*' -ksSf --max-time 5 -H 'Host: kyriakon.net' \
+		"https://127.0.0.1:$tls_port/index.html")
+	[ "$status" = 'apex fixture' ] || die "WKD shadowed the apex site"
+	for uri in "$ns" "$ns/" "$ns/policy" "$ns/hu/$hash?l=$secret"; do
+		headers=$(curl --noproxy '*' -ksS --max-time 5 -D - -o /dev/null \
+			-H 'Host: kyriakon.net' "https://127.0.0.1:$tls_port$uri" | tr -d '\r')
+		printf '%s\n' "$headers" | grep -q '^HTTP/1.1 404 ' ||
+			die "disabled apex WKD did not return 404"
+		printf '%s\n' "$headers" | grep -iq '^cache-control: no-store$' ||
+			die "disabled apex WKD lost no-store"
+	done
+	[ "$(stat -f '%u:%Lp' "$chroot_dir/wkd/kyriakon.net")" = '0:755' ] ||
+		die "WKD serving root must be root-owned and only root-writable"
+	: > "$chroot_dir/wkd/kyriakon.net/enabled"
+	headers=$(curl --noproxy '*' -ksSI --max-time 5 -H 'Host: kyriakon.net' \
+		"https://127.0.0.1:$tls_port$ns/hu/$hash?l=$secret" | tr -d '\r')
+	printf '%s\n' "$headers" | grep -q '^HTTP/1.1 503 ' ||
+		die "enabled apex WKD without an active generation did not fail closed"
+	printf '%s\n' "$headers" | grep -iq '^cache-control: no-store$' ||
+		die "apex WKD fault lost no-store"
+	if grep -rE "$hash|$secret" "$chroot_dir/logs" "$chroot_dir/httpd.log" "$chroot_dir/static.log"; then
+		die "a WKD request exposed recipient information in a log"
+	fi
+}
+
+verify_wkd_dns() {
+	typeset zone="$script_dir/../openbsd/etc/nsd/kyriakon.net.zone"
+	typeset port tries=0 type answer
+	nsd-checkzone kyriakon.net "$zone" || die "invalid staged apex zone"
+	port=$(free_port) || die "no free port for NSD"
+	mkdir "$chroot_dir/nsd"
+	chown _nsd "$chroot_dir/nsd"
+	cp "$zone" "$chroot_dir/nsd/kyriakon.net.zone"
+	cat > "$chroot_dir/nsd.conf" <<EOF
+server:
+	ip-address: 127.0.0.1@$port
+	chroot: ""
+	zonesdir: "$chroot_dir/nsd"
+	pidfile: ""
+	xfrdfile: ""
+	xfrdir: "$chroot_dir/nsd/xfr"
+	zonelistfile: "$chroot_dir/nsd/zone.list"
+	cookie-secret-file: "$chroot_dir/nsd/cookiesecrets"
+remote-control:
+	control-enable: no
+zone:
+	name: kyriakon.net
+	zonefile: kyriakon.net.zone
+EOF
+	nsd -d -c "$chroot_dir/nsd.conf" > "$chroot_dir/nsd.log" 2>&1 &
+	nsd_pid=$!
+	until dig @127.0.0.1 -p "$port" kyriakon.net SOA +short +time=1 +tries=1 \
+		| grep -q '^ns0\.kyriakon\.net\.'; do
+		tries=$((tries + 1))
+		[ "$tries" -lt 5 ] || die "isolated NSD did not load the staged zone"
+	done
+	for type in A AAAA; do
+		answer=$(dig @127.0.0.1 -p "$port" openpgpkey.kyriakon.net "$type" +norecurse +time=1 +tries=1)
+		printf '%s\n' "$answer" | grep -q 'status: NOERROR,' ||
+			die "advanced WKD host returned a DNS error for $type"
+		printf '%s\n' "$answer" | grep -q 'ANSWER: 0,' ||
+			die "advanced WKD host still has a DNS answer for $type"
+		answer=$(dig @127.0.0.1 -p "$port" wkd-neighbor.kyriakon.net "$type" +short +time=1 +tries=1)
+		case "$type:$answer" in
+			A:203.0.113.10|AAAA:2001:db8::10) ;;
+			*) die "WKD exclusion changed neighboring wildcard $type answers" ;;
+		esac
+	done
+}
+
 # gmid_conf <chroot> <port>: the capsule counterpart, the shape
 # scripts/provision-member-capsule.sh writes.
 gmid_conf() {
@@ -214,14 +323,14 @@ server "parish.example" {
 EOF
 }
 
-# free_port: a loopback port nothing is listening on. The daemons fail at bind
+# free_port [reserved ...]: an unreserved loopback port nothing is listening on.
 # if the answer raced; the readiness check below reports that rather than the
 # script passing on a daemon that never started.
 free_port() {
 	typeset port tries=0
 	while [ "$tries" -lt 50 ]; do
 		port=$((20000 + ($$ * 37 + tries * 17) % 20000))
-		if ! nc -z 127.0.0.1 "$port" >/dev/null 2>&1; then
+		if [[ " $* " != *" $port "* ]] && ! nc -z 127.0.0.1 "$port" >/dev/null 2>&1; then
 			printf '%s\n' "$port"
 			return 0
 		fi
@@ -369,7 +478,7 @@ expect_gemini_denied() {
 
 cleanup() {
 	typeset pid
-	for pid in "$httpd_pid" "$gmid_pid" "$static_pid"; do
+	for pid in "$httpd_pid" "$gmid_pid" "$static_pid" "$nsd_pid"; do
 		[ -n "$pid" ] || continue
 		kill "$pid" 2>/dev/null || true
 		wait "$pid" 2>/dev/null || true
@@ -382,6 +491,7 @@ cleanup() {
 
 full_run() {
 	typeset http_port gemini_port static_conf_file httpd_conf_file gmid_conf_file
+	typeset apex_tls_port apex_acme_port
 
 	[ "$(uname -s)" = OpenBSD ] ||
 		die "the daemon half is OpenBSD-only; run --self-test on this host"
@@ -390,7 +500,7 @@ full_run() {
 	[ -x "$openssl" ] || die "no $openssl"
 	[ -x "$static_bin" ] ||
 		die "no $static_bin: build it with cargo build --release --manifest-path control/Cargo.toml"
-	for prog in httpd gmid curl nc; do
+	for prog in httpd gmid curl nc nsd nsd-checkzone dig; do
 		command -v "$prog" >/dev/null 2>&1 ||
 			die "no $prog: ksh scripts/install-packages.sh --ci"
 	done
@@ -410,6 +520,11 @@ full_run() {
 	# there yet is a 502 on the first request rather than a startup failure.
 	static_conf_file="$chroot_dir/static.toml"
 	static_conf "$chroot_dir" > "$static_conf_file"
+	cat >> "$static_conf_file" <<EOF
+[wkd]
+virtuals = "$chroot_dir/virtuals"
+keyring_dir = "$chroot_dir/keys"
+EOF
 	"$static_bin" --config "$static_conf_file" > "$chroot_dir/static.log" 2>&1 &
 	static_pid=$!
 	wait_sockets || {
@@ -426,6 +541,12 @@ full_run() {
 	http_port=$(free_port) || die "no free port for httpd"
 	httpd_conf_file="$chroot_dir/httpd.conf"
 	httpd_conf "$chroot_dir" "$http_port" > "$httpd_conf_file"
+	apex_tls_port=$(free_port "$http_port") || die "no free port for fixture TLS"
+	apex_acme_port=$(free_port "$http_port" "$apex_tls_port") || die "no free port for fixture ACME"
+	"$openssl" req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=$HOST" \
+		-keyout "$chroot_dir/tls.key" -out "$chroot_dir/tls.crt" >/dev/null 2>&1 ||
+		die "could not make the self-signed certificate"
+	apex_conf "$chroot_dir" "$apex_tls_port" "$apex_acme_port" >> "$httpd_conf_file"
 	httpd -n -f "$httpd_conf_file" || die "httpd refused the fixture config"
 	# -d keeps the parent in this script's process group so the pid below is a
 	# handle: killing it terminates the workers it started.
@@ -449,14 +570,13 @@ full_run() {
 	expect_http "$http_port" '/index.html' 200 'alice' 'group site under its own domain' \
 		'parish.example'
 	expect_http_denied "$http_port" '/leak' "$BOB_SECRET" 'group site link' 'parish.example'
+	verify_wkd_apex "$apex_tls_port" "$apex_acme_port"
+	verify_wkd_dns
 
 	# --- gmid ------------------------------------------------------------
 	gemini_port=$(free_port) || die "no free port for gmid"
 	gmid_conf_file="$chroot_dir/gmid.conf"
 	gmid_conf "$chroot_dir" "$gemini_port" > "$gmid_conf_file"
-	"$openssl" req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=$HOST" \
-		-keyout "$chroot_dir/tls.key" -out "$chroot_dir/tls.crt" >/dev/null 2>&1 ||
-		die "could not make the self-signed certificate"
 	gmid -n -c "$gmid_conf_file" || die "gmid refused the fixture config"
 	gmid -f -P "$chroot_dir/gmid.pid" -c "$gmid_conf_file" > "$chroot_dir/gmid.log" 2>&1 &
 	gmid_pid=$!

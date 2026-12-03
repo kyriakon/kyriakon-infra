@@ -25,3 +25,9 @@ gemini_socket = "/home/www/run/onboard-static/static.sock"
 # checked against the hostname alphabet before it is joined, so an entry cannot
 # leave the root either.
 hosts = "/etc/onboard/static-hosts"
+
+# Direct WKD stays disabled until release. Enabling also requires the root-owned
+# /home/www/wkd/kyriakon.net/enabled marker.
+# [wkd]
+# virtuals = "/etc/mail/virtuals"
+# keyring_dir = "/etc/kyriakon/keys"

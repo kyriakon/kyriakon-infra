@@ -24,6 +24,7 @@ pub mod sandbox;
 pub mod transitions;
 pub mod usage;
 pub mod validation;
+mod wkd;
 
 use serde_json::Value;
 
@@ -159,6 +160,8 @@ pub async fn run(cfg: &DrainConfig, store: &Store) -> Result<(), Error> {
     // cannot repair, and it must not delay a filed application or a member's
     // mail. It is due-gated, so most passes do no DNS work.
     transitions::lifecycle::check_group_dns(cfg, store, &journal).await?;
+    // Publication never gates an intent or the mailbox pass.
+    wkd::publish(cfg, store, &journal).await;
     // Released holds go last, so the prune's rewrite of `journal.jsonl` is not
     // followed by an append that would use the loaded index's stale positions.
     // The sweep runs even when the card pass failed.

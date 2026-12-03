@@ -28,8 +28,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use kyriakon_control_core::fastcgi::{self, Answer, Http, Reply, Request};
 use kyriakon_control_core::util::{self, percent_decode};
+use kyriakon_control_core::wkd::{Sources, DOMAIN};
 use kyriakon_control_static::{open, sandbox, Refusal, Served};
 use time::{Date, Month, OffsetDateTime, PrimitiveDateTime, Time};
+
+mod wkd;
 
 /// The process's own error: the core's typed failures and the startup refusals
 /// that have no lower-level type yet.
@@ -144,6 +147,7 @@ struct Config {
     /// served under the body's own domain while its files live in the site
     /// owner's member tree, so the host alone does not choose the tree.
     hosts: PathBuf,
+    wkd: Option<Sources>,
 }
 
 /// What an alias lookup found.
@@ -314,7 +318,8 @@ async fn run() -> Result<(), Error> {
                 source,
             }
         })?;
-    sandbox::restrict(&cfg.root, &cfg.hosts).map_err(|source| Error::Restrict { source })?;
+    sandbox::restrict(&cfg.root, &cfg.hosts, cfg.wkd.as_ref())
+        .map_err(|source| Error::Restrict { source })?;
     util::log(&format!(
         "kyriakon-control-static: httpd {}, gemini {}, root {}",
         cfg.httpd_socket.display(),
@@ -381,6 +386,16 @@ fn answer(cfg: &Config, front_end: FrontEnd, request: &Request) -> (Answer, Stri
         FrontEnd::Gemini => (request.value("GEMINI_URL_PATH").to_string(), None),
     };
     let host = normalise_host(request.value("SERVER_NAME"));
+    if front_end == FrontEnd::Httpd
+        && host == DOMAIN
+        && (wkd::reserved(&path) || wkd::reserved(request.value("DOCUMENT_URI")))
+    {
+        let (raw_path, _) = split_uri(request.value("REQUEST_URI"));
+        return (
+            wkd::answer(&cfg.root, cfg.wkd.as_ref(), raw_path, request),
+            format!("{DOMAIN} WKD"),
+        );
+    }
     let route = log_route(&host, &path);
     // A static request has no body at all. The core reader already stopped at
     // the first body record, so answer the refusal and let the connection close
@@ -806,7 +821,134 @@ mod tests {
             httpd_socket: PathBuf::new(),
             gemini_socket: PathBuf::new(),
             hosts: root.join("static-hosts"),
+            wkd: None,
         }
+    }
+
+    async fn wkd_wire(cfg: &Config, method: &str, path: &str, status: u16) -> Vec<u8> {
+        let uri = format!("{path}?l=not-the-approved-recipient");
+        let raw = fixture::httpd(
+            &[
+                ("SERVER_NAME", "kyriakon.net"),
+                ("REQUEST_METHOD", method),
+                ("REQUEST_URI", &uri),
+            ],
+            b"",
+        );
+        let request = fastcgi::read_request(&mut &raw[..], 0)
+            .await
+            .unwrap()
+            .unwrap();
+        let (answer, route) = answer(cfg, FrontEnd::Httpd, &request);
+        assert_eq!(route, "kyriakon.net WKD");
+        assert_eq!(answer.code(), status, "{method} {path}");
+        let mut out = Vec::new();
+        answer.write_to(&mut out, 1, None).await.unwrap();
+        let (body, _) = fixture::reply(&out);
+        let end = body.windows(4).position(|seq| seq == b"\r\n\r\n").unwrap();
+        let headers = std::str::from_utf8(&body[..end]).unwrap();
+        assert!(headers.contains("Cache-Control: no-store"));
+        if status == 200 && path.contains("/hu/") {
+            assert!(headers.contains("Content-Type: application/octet-stream"));
+            assert!(headers.contains("Content-Length: 3"));
+        }
+        let payload = &body[end + 4..];
+        if status != 200 || method == "HEAD" || path.ends_with("/policy") {
+            assert!(payload.is_empty());
+        }
+        payload.to_vec()
+    }
+
+    #[tokio::test]
+    async fn wkd_only_serves_the_current_verified_generation_on_the_reserved_route() {
+        use kyriakon_control_core::wkd::{directory, Active, Entry, Stamp, NAMESPACE};
+        use std::fs;
+
+        const HASH: &str = "iffe93qcsgp4c8ncbb378rxjo6cn9q6u";
+        const GEN: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+        let path = format!("{NAMESPACE}/hu/{HASH}");
+        let policy = format!("{NAMESPACE}/policy");
+        let mut cfg = config(fixture_root());
+        let base = directory(&cfg.root);
+        let generation = base.join(GEN);
+        let active_path = base.join("active");
+        let entry_path = generation.join(format!("{HASH}.json"));
+        let payload_path = generation.join(format!("{HASH}.pgp"));
+        let fault_path = generation.join(format!("{HASH}.fault"));
+        let marker = base.join("enabled");
+        fs::create_dir_all(&generation).unwrap();
+        fs::write(&marker, []).unwrap();
+        wkd_wire(&cfg, "GET", &policy, 404).await;
+
+        let sources = Sources {
+            virtuals: cfg.root.join("virtuals"),
+            keyring_dir: cfg.root.join("keyring"),
+        };
+        fs::create_dir(&sources.keyring_dir).unwrap();
+        let source_key = sources.key("test");
+        fs::write(&sources.virtuals, "test@kyriakon.net test\n").unwrap();
+        fs::write(&source_key, "applied armored key").unwrap();
+        let mut active = Active {
+            generation: GEN.into(),
+            virtuals: Stamp::of(&sources.virtuals).unwrap(),
+            checked_until: u64::MAX,
+        };
+        let mut entry = Entry {
+            account: "test".into(),
+            instance: "2026-01-01T00:00:00Z".into(),
+            source: Stamp::of(&source_key).unwrap(),
+            expires_at: None,
+        };
+        fs::write(&active_path, serde_json::to_vec(&active).unwrap()).unwrap();
+        fs::write(&entry_path, serde_json::to_vec(&entry).unwrap()).unwrap();
+        fs::write(&payload_path, [0xc6, 0xff, 0]).unwrap();
+        cfg.wkd = Some(sources);
+
+        fs::remove_file(&marker).unwrap();
+        wkd_wire(&cfg, "HEAD", &path, 404).await;
+        symlink(&active_path, &marker).unwrap();
+        wkd_wire(&cfg, "GET", &path, 503).await;
+        fs::remove_file(&marker).unwrap();
+        fs::write(&marker, []).unwrap();
+        wkd_wire(&cfg, "GET", NAMESPACE, 404).await;
+        wkd_wire(&cfg, "GET", &format!("{policy}/"), 404).await;
+        wkd_wire(&cfg, "GET", &format!("{NAMESPACE}/%70olicy"), 404).await;
+        wkd_wire(
+            &cfg,
+            "GET",
+            &format!("{NAMESPACE}/hu/{}", "y".repeat(32)),
+            404,
+        )
+        .await;
+        wkd_wire(&cfg, "POST", &path, 405).await;
+        wkd_wire(&cfg, "GET", &policy, 200).await;
+        assert_eq!(wkd_wire(&cfg, "GET", &path, 200).await, [0xc6, 0xff, 0]);
+        wkd_wire(&cfg, "HEAD", &path, 200).await;
+
+        entry.expires_at = Some(0);
+        fs::write(&entry_path, serde_json::to_vec(&entry).unwrap()).unwrap();
+        wkd_wire(&cfg, "GET", &path, 404).await;
+        entry.expires_at = None;
+        fs::write(&entry_path, serde_json::to_vec(&entry).unwrap()).unwrap();
+        fs::rename(&source_key, base.join("old-key")).unwrap();
+        wkd_wire(&cfg, "GET", &path, 503).await;
+        fs::write(&source_key, "rotated armored key").unwrap();
+        wkd_wire(&cfg, "HEAD", &path, 503).await;
+
+        fs::remove_file(&entry_path).unwrap();
+        wkd_wire(&cfg, "GET", &path, 503).await;
+        fs::remove_file(&payload_path).unwrap();
+        fs::write(&fault_path, []).unwrap();
+        wkd_wire(&cfg, "HEAD", &path, 503).await;
+        fs::remove_file(&fault_path).unwrap();
+        wkd_wire(&cfg, "GET", &path, 404).await;
+        fs::write(&cfg.wkd.as_ref().unwrap().virtuals, "postmaster root\n").unwrap();
+        wkd_wire(&cfg, "GET", &path, 503).await;
+        active.virtuals = Stamp::of(&cfg.wkd.as_ref().unwrap().virtuals).unwrap();
+        active.checked_until = 0;
+        fs::write(&active_path, serde_json::to_vec(&active).unwrap()).unwrap();
+        wkd_wire(&cfg, "GET", &path, 503).await;
+        fs::remove_dir_all(&cfg.root).unwrap();
     }
 
     /// An answer as the front-end receives it, for the tests below.

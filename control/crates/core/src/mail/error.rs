@@ -74,6 +74,8 @@ pub enum Error {
     WriteGpg { source: io::Error },
     /// gpg ran past the deadline and was stopped.
     GpgTimedOut { program: String, seconds: u64 },
+    /// Gpg could not establish a safe certificate for WKD publication.
+    WkdCertificate(&'static str),
     /// A signature file could not be written before gpg read it.
     WriteSignature { path: PathBuf, source: io::Error },
 
@@ -273,6 +275,7 @@ impl fmt::Display for Error {
                 f,
                 "{program} did not finish within {seconds} seconds and was stopped"
             ),
+            Error::WkdCertificate(reason) => write!(f, "cannot verify the WKD certificate: {reason}"),
             Error::WriteSignature { path, source } => {
                 write!(f, "cannot write {}: {source}", path.display())
             }

@@ -1029,6 +1029,10 @@ static_httpd_socket=$(config_value httpd_socket /etc/onboard/static.toml)
 static_gemini_socket=$(config_value gemini_socket /etc/onboard/static.toml)
 [ -n "$static_httpd_socket" ] || die "/etc/onboard/static.toml names no httpd_socket"
 [ -n "$static_gemini_socket" ] || die "/etc/onboard/static.toml names no gemini_socket"
+static_root=$(config_value root /etc/onboard/static.toml)
+[ -n "$static_root" ] || die "/etc/onboard/static.toml names no root"
+# Only the drain writes this tree. Deploy never creates the enabled marker.
+install -d -m 0755 -o root -g wheel "$static_root/wkd" "$static_root/wkd/kyriakon.net"
 httpd_socket_path=$(config_value httpd_socket)
 gemini_socket_path=$(config_value gemini_socket)
 portal_socket_path=$(config_value portal_socket)

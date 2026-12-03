@@ -19,5 +19,6 @@ pub mod sandbox;
 pub mod socket;
 pub mod store;
 pub mod util;
+pub mod wkd;
 
 pub use error::{Error, Source};

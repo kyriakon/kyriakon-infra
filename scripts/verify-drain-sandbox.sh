@@ -66,6 +66,7 @@ case $keygen_check in /*) ;; *) keygen_check=$PWD/$keygen_check ;; esac
 # an environment variable a release build does not consult.
 config_src=$repo/openbsd/etc/onboard/drain.toml
 key_src=$repo/keygen/fixtures/generated-clean.asc
+wkd_key=$repo/keygen/fixtures/platform-uid.asc
 refused_key=$repo/keygen/fixtures/gpg-no-encryption-subkey.asc
 # The application's status token: 26 Crockford characters, the shape
 # Store::is_status_token accepts.
@@ -321,11 +322,12 @@ full_run() {
 	[ -x "$admin_bin" ] ||
 		missing "no console at $admin_bin; set KYRIAKON_ADMIN_BIN"
 	[ -f "$key_src" ] || missing "no test key source at $key_src"
+	[ -f "$wkd_key" ] || missing "no WKD test key source at $wkd_key"
 	command -v jq >/dev/null 2>&1 || missing "jq is needed to write the fixture's application"
 
 	# The console signs an approval of the fixture's application with the same
 	# key the drain verifies, so the pass below carries a real root verb.
-	file_approval "$tree" "$key_src" alice "$status_token"
+	file_approval "$tree" "$wkd_key" alice "$status_token"
 	if ! "$admin_bin" --config "$work/drain.toml" approve-free alice "$status_token" \
 		> "$work/admin-out" 2>&1; then
 		sed -n 1,20p "$work/admin-out" >&2
@@ -402,8 +404,17 @@ full_run() {
 	# the export: public_root is written and every file is chowned.
 	printf 'alice:*:1001:1001::0:0:Alice:/nonexistent:/sbin/nologin\n' >> "$tree/passwd"
 	mkdir -p "$tree/home/www/alice.kyriakon.net"
+	# The provisioning stubs leave the OS account and exact route to the fixture.
+	# Use real GnuPG for the passing publication, under the drain's actual pledge.
+	typeset wkd_view gpg_bin generation expected actual
+	wkd_view="$tree/home/www/wkd/kyriakon.net"
+	mkdir -p "$wkd_view"
+	: > "$wkd_view/enabled"
+	printf 'alice@kyriakon.net: alice\n' >> "$tree/etc/mail/virtuals"
+	gpg_bin=$(command -v gpg) || missing "gpg is needed to prepare the fixture's WKD key"
+	sed -e "s|^gpg = .*|gpg = \"$gpg_bin\"|" "$work/drain.toml" > "$work/wkd.toml"
 	file_export "$tree"
-	if ! "$drain_bin" --config "$work/drain.toml" > "$work/export-out" 2>&1; then
+	if ! "$drain_bin" --config "$work/wkd.toml" > "$work/export-out" 2>&1; then
 		sed -n 1,40p "$work/export-out" >&2
 		fail "the drain failed on the export pass"
 	fi
@@ -411,6 +422,19 @@ full_run() {
 	# grep exiting early would make the pipeline a SIGPIPE under pipefail.
 	find "$tree/home/www/alice.kyriakon.net/export" -type f > "$work/export-files" 2>/dev/null
 	[ -s "$work/export-files" ] || fail "the export wrote no bundle under public_root"
+	generation=$(jq -er '.generation' "$wkd_view/active") ||
+		fail "WKD did not activate a view under unveil and pledge"
+	expected=$(jq -er '.mail_key' "$tree/store/accounts/alice/account.json")
+	mkdir -m 700 "$work/wkd-gpg"
+	"$gpg_bin" --batch --no-options --homedir "$work/wkd-gpg" --with-colons --show-keys \
+		"$wkd_view/$generation/kei1q4tipxxu1yj79k9kfukdhfy631xe.pgp" \
+		> "$work/wkd-key" 2>&1 || {
+		sed -n 1,20p "$work/wkd-key" >&2
+		fail "WKD did not publish a readable binary key for alice"
+	}
+	actual=$(awk -F: '$1 == "fpr" && !found++ { print $10 }' "$work/wkd-key")
+	[ "$actual" = "$expected" ] || fail "WKD did not publish the installed primary fingerprint"
+	rm "$wkd_view/enabled"
 
 	# A box whose card rail is not configured has no webhook secret, and
 	# `transitions::stripe` reports that instead of failing the pass. The
