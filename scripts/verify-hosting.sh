@@ -28,6 +28,10 @@
 #   landing/www/.git/config                      [core], the link's target
 #   static-hosts/parish.example                  a group site: the domain names
 #                                                the vhost, alice names the tree
+#   acme/token                                    the HTTP-01 challenge control
+#   kyriakon.net/www/index.html                  the apex site control
+#   kyriakon.net/www/.well-known/openpgpkey/hu/..  a planted WKD decoy
+#   wkd/kyriakon.net/                            the WKD serving root
 #   logs/                                        httpd fatals without it
 #
 # The contract asserted: the plain file is served, a directory without its
@@ -38,11 +42,12 @@
 # shape without the other fails here.
 #
 # The full run is OpenBSD-only: it needs root for chroot(2), the www and _gmid
-# accounts, the two daemons, and built responder, drain, console and key
-# checker binaries (see verify-drain-sandbox.sh for the drain fixture).
-# builds the same fixture and checks its layout, its bytes and the generated
-# configs without starting anything, so a wrong fixture fails loudly instead of a
-# daemon quietly answering 404s on the box.
+# accounts, httpd, gmid, nsd and curl, and built responder, drain, console and
+# key checker binaries (KYRIAKON_STATIC_BIN names the responder; see
+# verify-drain-sandbox.sh for the drain fixture). --self-test builds the same
+# fixture and checks its layout, bytes and generated configs without starting
+# anything, so a wrong fixture fails loudly instead of a daemon quietly
+# answering 404s on the box.
 
 set -euo pipefail
 
@@ -122,7 +127,7 @@ make_fixture() {
 # fixture that is wrong here would make the daemon assertions pass or fail for
 # the wrong reason, so it is a hard stop.
 assert_fixture() {
-	typeset tree="$1" ok=yes want kind
+	typeset tree="$1" ok=yes want kind decoy
 
 	if [ ! -d "$tree/logs" ] || [ ! -d "$tree/run" ]; then
 		printf 'verify-hosting: fixture: no %s/logs or %s/run\n' "$tree" "$tree" >&2
@@ -165,6 +170,26 @@ assert_fixture() {
 	done
 	if ! grep -q '^\[core\]$' "$tree/landing/www/.git/config" 2>/dev/null; then
 		printf 'verify-hosting: fixture: the gitleak target has no [core]\n' >&2
+		ok=no
+	fi
+
+	# The apex and WKD controls: a missing or altered one would make the HTTPS
+	# assertions pass or fail for the wrong reason.
+	if [ "$(cat "$tree/acme/token" 2>/dev/null)" != 'challenge fixture' ]; then
+		printf 'verify-hosting: fixture: the ACME token is missing or altered\n' >&2
+		ok=no
+	fi
+	if [ "$(cat "$tree/kyriakon.net/www/index.html" 2>/dev/null)" != 'apex fixture' ]; then
+		printf 'verify-hosting: fixture: the apex index is missing or altered\n' >&2
+		ok=no
+	fi
+	if [ ! -d "$tree/wkd/kyriakon.net" ]; then
+		printf 'verify-hosting: fixture: no WKD serving root\n' >&2
+		ok=no
+	fi
+	decoy="$tree/kyriakon.net/www/.well-known/openpgpkey/hu/iffe93qcsgp4c8ncbb378rxjo6cn9q6u"
+	if [ ! -f "$decoy" ]; then
+		printf 'verify-hosting: fixture: no planted WKD decoy\n' >&2
 		ok=no
 	fi
 

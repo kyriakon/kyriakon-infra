@@ -214,6 +214,17 @@ config_for() {
 		"$config_src"
 }
 
+# key_fingerprint <key> <home>: the primary fingerprint, read in a scratch GnuPG
+# home so a missing or unwritable default home cannot fail the fixture.
+key_fingerprint() {
+	typeset key=$1 home=$2
+	mkdir -p "$home"
+	chmod 700 "$home"
+	gpg --homedir "$home" --batch --no-options --with-colons --show-keys "$key" \
+		2> "$home/stderr" |
+		awk -F: '$1 == "fpr" && !found++ { print $10 }'
+}
+
 # file_approval <tree> <key> <username> <token>: the handler-shaped application the console's
 # decision needs, filed in applications/ under its own token. Every field the
 # approval reads is here, and there is no outside address, so the confirmation
@@ -223,8 +234,10 @@ file_approval() {
 	# The handler records the inspected fingerprint when it files the
 	# application; the fixture stands in for that step, so it reads the same
 	# field from the key it was given.
-	fingerprint=$(gpg --batch --no-options --with-colons --show-keys "$key" 2>/dev/null |
-		awk -F: '$1 == "fpr" && !found++ { print $10 }')
+	fingerprint=$(key_fingerprint "$key" "$tree/gpg-read") || {
+		sed -n '1,10p' "$tree/gpg-read/stderr" >&2
+		die "the fixture key could not be read"
+	}
 	[ -n "$fingerprint" ] || die "the fixture key has no fingerprint"
 	mkdir -p "$tree/store/applications"
 	jq -n --arg token "$token" --arg username "$username" \
@@ -451,9 +464,10 @@ full_run() {
 	# what WKD must serve is the keyring entry delivery reads, so read that.
 	installed="$tree/keyring/alice.asc"
 	[ -f "$installed" ] || fail "the approval wrote no installed delivery key"
-	expected=$(gpg --batch --no-options --with-colons --show-keys "$installed" 2>/dev/null |
-		awk -F: '$1 == "fpr" && !found++ { print $10 }') ||
-		fail "the installed delivery key has no fingerprint"
+	expected=$(key_fingerprint "$installed" "$tree/gpg-read") || {
+		sed -n '1,10p' "$tree/gpg-read/stderr" >&2
+		fail "the installed delivery key could not be read"
+	}
 	[ -n "$expected" ] || fail "the installed delivery key has no fingerprint"
 	# A fixture approval that ran no key check records no fingerprint; when it
 	# did, it must name the installed key.
