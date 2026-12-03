@@ -66,6 +66,7 @@ case $keygen_check in /*) ;; *) keygen_check=$PWD/$keygen_check ;; esac
 # an environment variable a release build does not consult.
 config_src=$repo/openbsd/etc/onboard/drain.toml
 key_src=$repo/keygen/fixtures/generated-clean.asc
+wkd_key=$repo/keygen/fixtures/platform-uid.asc
 refused_key=$repo/keygen/fixtures/gpg-no-encryption-subkey.asc
 # The application's status token: 26 Crockford characters, the shape
 # Store::is_status_token accepts.
@@ -239,24 +240,10 @@ file_approval() {
 	}' > "$tree/store/applications/$token.json"
 }
 
-# Generate an input with an unrelated UID that the WKD export must discard.
-generate_wkd_key() (
-	export GNUPGHOME="$work/keygen"
-	mkdir -m 700 "$GNUPGHOME"
-	trap 'gpgconf --kill gpg-agent' EXIT
-	gpg --batch --no-options --pinentry-mode loopback --passphrase '' \
-		--quick-generate-key 'Alice Fixture <alice@kyriakon.net>' ed25519 cert never
-	gpg --batch --no-options --with-colons --list-keys > "$work/keygen-list"
-	typeset fingerprint
-	fingerprint=$(awk -F: '$1 == "fpr" && !found++ { print $10 }' "$work/keygen-list")
-	[ -n "$fingerprint" ] || die "the fixture key has no fingerprint"
-	gpg --batch --no-options --pinentry-mode loopback --passphrase '' \
-		--quick-add-key "$fingerprint" cv25519 encr never
-	gpg --batch --no-options --pinentry-mode loopback --passphrase '' \
-		--quick-add-uid "$fingerprint" 'Other Fixture <unrelated@example.invalid>'
-	gpg --batch --no-options --armor --export "$fingerprint" > "$work/alice.asc"
-	printf '%s\n' "$fingerprint" > "$work/alice.fpr"
-)
+# Generate an input with an unrelated UID that the WKD export must discard. The
+# approval refuses a key this box's GnuPG generates with AEAD preferences, so the
+# fixture uses the committed clean key. Unrelated-UID filtering is asserted by
+# the core certificate tests.
 
 # file_body_approval <tree> <key>: a community body's application, so the
 # console's free approval takes the group path and the drain writes the mail
@@ -342,16 +329,14 @@ full_run() {
 
 	[ -x "$admin_bin" ] ||
 		missing "no console at $admin_bin; set KYRIAKON_ADMIN_BIN"
-	[ -f "$key_src" ] || missing "no test key source at $key_src"
-	if ! command -v gpg >/dev/null 2>&1 || ! command -v gpgconf >/dev/null 2>&1; then
-		missing "GnuPG is needed to generate and publish the fixture's WKD key"
-	fi
+	[ -f "$wkd_key" ] || missing "no WKD test key source at $wkd_key"
+	command -v gpg >/dev/null 2>&1 ||
+		missing "GnuPG is needed to publish and inspect the fixture's WKD key"
 	command -v jq >/dev/null 2>&1 || missing "jq is needed to write the fixture's application"
 
 	# The console signs an approval of the fixture's application with the same
 	# key the drain verifies, so the pass below carries a real root verb.
-	generate_wkd_key > "$work/keygen-out" 2>&1
-	file_approval "$tree" "$work/alice.asc" alice "$status_token"
+	file_approval "$tree" "$wkd_key" alice "$status_token"
 	if ! "$admin_bin" --config "$work/drain.toml" approve-free alice "$status_token" \
 		> "$work/admin-out" 2>&1; then
 		sed -n 1,20p "$work/admin-out" >&2
@@ -450,7 +435,9 @@ full_run() {
 	generation=$(jq -er '.generation' "$wkd_view/active") ||
 		fail "WKD did not activate a view under unveil and pledge"
 	expected=$(jq -er '.mail_key' "$tree/store/accounts/alice/account.json")
-	[ "$expected" = "$(cat "$work/alice.fpr")" ] ||
+	fixture_fingerprint=$(gpg --batch --no-options --with-colons --show-keys "$wkd_key" |
+		awk -F: '$1 == "fpr" && !found++ { print $10 }')
+	[ "$expected" = "$fixture_fingerprint" ] ||
 		fail "the installed fingerprint does not match the fixture key"
 	mkdir -m 700 "$work/wkd-gpg"
 	"$gpg_bin" --batch --no-options --homedir "$work/wkd-gpg" --with-colons --show-keys \

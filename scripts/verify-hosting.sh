@@ -286,10 +286,11 @@ verify_wkd_apex() {
 		die "apex WKD GET did not return a readable key"
 	actual=$(awk -F: '$1 == "pub" { primary = 1 } $1 == "fpr" && primary { print $10; primary = 0 }' \
 		"$work/wkd-colons")
-	[ "$actual" = "$(cat "$work/drain/alice.fpr")" ] ||
+	[ "$actual" = "$(jq -r '.mail_key' \
+		"$work/drain/fixture/store/accounts/alice/account.json")" ] ||
 		die "apex WKD served the wrong primary key"
 	[ "$(awk -F: '$1 == "uid" { print $10 }' "$work/wkd-colons")" = \
-		'Alice Fixture <alice@kyriakon.net>' ] ||
+		'alice@kyriakon.net' ] ||
 		die "apex WKD did not serve exactly the approved mailbox UID"
 	gpg --batch --no-options --homedir "$work/http-gpg" --list-packets \
 		"$work/wkd-body" > "$work/wkd-packets" ||
