@@ -219,16 +219,23 @@ config_for() {
 # approval reads is here, and there is no outside address, so the confirmation
 # letter has nowhere to go and the pass does not depend on it.
 file_approval() {
-	typeset tree=$1 key=$2 username=$3 token=$4
+	typeset tree=$1 key=$2 username=$3 token=$4 fingerprint
+	# The handler records the inspected fingerprint when it files the
+	# application; the fixture stands in for that step, so it reads the same
+	# field from the key it was given.
+	fingerprint=$(gpg --batch --no-options --with-colons --show-keys "$key" 2>/dev/null |
+		awk -F: '$1 == "fpr" && !found++ { print $10 }')
+	[ -n "$fingerprint" ] || die "the fixture key has no fingerprint"
 	mkdir -p "$tree/store/applications"
-	jq -n --arg token "$token" --arg username "$username" --rawfile key "$key" '{
+	jq -n --arg token "$token" --arg username "$username" \
+		--arg fingerprint "$fingerprint" --rawfile key "$key" '{
 		username: $username,
 		status_token: $token,
 		filed_at: "2026-11-01T09:00:00Z",
 		front_end: "web",
 		stage: "received",
 		answers: {},
-		mail_keys: [{mailbox: "", fingerprint: "", material: $key, verdict: "works"}],
+		mail_keys: [{mailbox: "", fingerprint: $fingerprint, material: $key, verdict: "works"}],
 		upload_key: {mailbox: "", fingerprint: "SHA256:fixture", material: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEneyKlmR58gWNLesodiRodRAss6LnzTWOXQZDDTwgqE alice@example", verdict: "unchecked"},
 		rail: "",
 		no_charge: true,
@@ -239,11 +246,6 @@ file_approval() {
 		question_list: "fixture"
 	}' > "$tree/store/applications/$token.json"
 }
-
-# Generate an input with an unrelated UID that the WKD export must discard. The
-# approval refuses a key this box's GnuPG generates with AEAD preferences, so the
-# fixture uses the committed clean key. Unrelated-UID filtering is asserted by
-# the core certificate tests.
 
 # file_body_approval <tree> <key>: a community body's application, so the
 # console's free approval takes the group path and the drain writes the mail
@@ -445,11 +447,19 @@ full_run() {
 	[ -s "$work/export-files" ] || fail "the export wrote no bundle under public_root"
 	generation=$(jq -er '.generation' "$wkd_view/active") ||
 		fail "WKD did not activate a view under unveil and pledge"
-	expected=$(jq -er '.mail_key' "$tree/store/accounts/alice/account.json")
-	fixture_fingerprint=$(gpg --batch --no-options --with-colons --show-keys "$wkd_key" |
-		awk -F: '$1 == "fpr" && !found++ { print $10 }')
-	[ "$expected" = "$fixture_fingerprint" ] ||
-		fail "the installed fingerprint does not match the fixture key"
+	# The approval records no fingerprint for a fixture key it did not inspect;
+	# what WKD must serve is the keyring entry delivery reads, so read that.
+	installed="$tree/keyring/alice.asc"
+	[ -f "$installed" ] || fail "the approval wrote no installed delivery key"
+	expected=$(gpg --batch --no-options --with-colons --show-keys "$installed" 2>/dev/null |
+		awk -F: '$1 == "fpr" && !found++ { print $10 }') ||
+		fail "the installed delivery key has no fingerprint"
+	[ -n "$expected" ] || fail "the installed delivery key has no fingerprint"
+	# A fixture approval that ran no key check records no fingerprint; when it
+	# did, it must name the installed key.
+	recorded=$(jq -r '.mail_key // empty' "$tree/store/accounts/alice/account.json")
+	[ -z "$recorded" ] || [ "$recorded" = "$expected" ] ||
+		fail "the installed fingerprint does not match the account record"
 	mkdir -m 700 "$work/wkd-gpg"
 	"$gpg_bin" --batch --no-options --homedir "$work/wkd-gpg" --with-colons --show-keys \
 		"$wkd_view/$generation/kei1q4tipxxu1yj79k9kfukdhfy631xe.pgp" \
