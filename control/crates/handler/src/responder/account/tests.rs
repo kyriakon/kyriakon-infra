@@ -1157,6 +1157,85 @@ async fn a_group_site_owner_stops_the_groups_renewal_and_another_mailbox_cannot(
     assert_eq!(filed(&dir), 0);
 }
 
+/// A WKD refresh is two steps: the handler issues a challenge over the exact
+/// export and approved address set, then files the signature against it.
+#[tokio::test]
+async fn the_wkd_refresh_form_issues_and_files_a_signed_challenge() {
+    let (app, dir) = handler("account-wkd-refresh").await;
+    file_account(&dir);
+    let key = std::fs::read_to_string(format!(
+        "{}/../../../keygen/fixtures/generated-clean.asc",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap();
+    let fingerprint = pgp::fingerprint(&key).unwrap();
+    amend_account(&dir, "alice", |value| {
+        value["mail_key"] = serde_json::json!(fingerprint);
+    });
+    std::fs::write(dir.join("virtuals"), "alice@kyriakon.net: alice\n").unwrap();
+    let cookie = signed_in(&app, "alice").await;
+
+    // An address that does not route to the mailbox is refused before a
+    // challenge exists.
+    let body = format!(
+        "action=challenge&export={}&address=other%40kyriakon.net",
+        url_encode(&key)
+    );
+    let (code, _) = ask(
+        &app,
+        &httpd_post_with("/account/wkd-refresh", &body, Some(&cookie)),
+    )
+    .await;
+    assert_eq!(code, 403);
+
+    let body = format!(
+        "action=challenge&export={}&address=alice%40kyriakon.net",
+        url_encode(&key)
+    );
+    let (code, page) = ask(
+        &app,
+        &httpd_post_with("/account/wkd-refresh", &body, Some(&cookie)),
+    )
+    .await;
+    assert_eq!(code, 200, "{page}");
+    assert!(page.contains("kyriakon-wkd-refresh:1"), "{page}");
+    let challenge = std::fs::read_dir(dir.join("wkd-refresh"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .find(|entry| entry.path().extension().is_some_and(|e| e == "json"))
+        .map(|entry| entry.path())
+        .expect("the handler wrote no challenge");
+    let challenge_text = std::fs::read_to_string(&challenge).unwrap();
+    let challenge_value: serde_json::Value = serde_json::from_str(&challenge_text).unwrap();
+    assert_eq!(
+        challenge_value["addresses"],
+        serde_json::json!(["alice@kyriakon.net"])
+    );
+    assert_eq!(
+        challenge_value["digest"],
+        serde_json::json!(kyriakon_control_core::wkd::refresh_digest(
+            key.trim().as_bytes()
+        ))
+    );
+    let request = challenge_value["request"].as_str().unwrap().to_string();
+
+    let body = format!(
+        "action=submit&challenge={}&signature=signed",
+        url_encode(&request)
+    );
+    let (code, page) = ask(
+        &app,
+        &httpd_post_with("/account/wkd-refresh", &body, Some(&cookie)),
+    )
+    .await;
+    assert_eq!(code, 200, "{page}");
+    let intent = filed_intent(&dir);
+    assert_eq!(intent["kind"], "mail-key");
+    assert_eq!(intent["action"], "wkd-refresh");
+    assert_eq!(intent["challenge"], request);
+    assert_eq!(intent["signature"], "signed");
+}
+
 /// The mail key form rejects a block that is not a public key, a key approval
 /// would refuse, and the key already in use, and files both a replacement and a
 /// cancel.

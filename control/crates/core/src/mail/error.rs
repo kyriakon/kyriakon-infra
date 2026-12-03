@@ -159,6 +159,7 @@ pub enum Error {
         source: Utf8Error,
     },
     WkdExpectedCertificateNotImported,
+    WkdRefreshSubkeysChanged,
     WkdExportFingerprintChanged,
     WkdExportUidNotUtf8 {
         source: Utf8Error,
@@ -513,6 +514,9 @@ impl fmt::Display for Error {
             Error::WkdExpectedCertificateNotImported => {
                 f.write_str("WKD GnuPG did not import the expected certificate")
             }
+            Error::WkdRefreshSubkeysChanged => f.write_str(
+                "the refresh export changes the encryption subkeys delivery uses",
+            ),
             Error::WkdExportFingerprintChanged => f.write_str("WKD export changed the primary fingerprint"),
             Error::WkdExportUidNotUtf8 { .. } => f.write_str("WKD export contains a UID that is not UTF-8"),
             Error::WkdUnexpectedExportUid => f.write_str("WKD export contains an unexpected UID"),

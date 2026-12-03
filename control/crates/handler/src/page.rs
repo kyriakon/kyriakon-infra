@@ -65,6 +65,9 @@ pub struct AccountPage {
     /// Both are absent until the drain has recorded one.
     pub mail_key: Option<String>,
     pub rotation: Option<RotationView>,
+    /// The accepted WKD identity refresh, if one has been applied, with whether
+    /// an active generation serves it.
+    pub wkd_refresh: Option<WkdRefreshView>,
     /// Whether the card subscription is still set to renew: the page offers the
     /// control only while there is something to stop. A group's subscription is
     /// the site owner's to stop, so only that mailbox sees it.
@@ -108,6 +111,13 @@ pub struct UploadKeyView {
 pub struct RotationView {
     pub fingerprint: String,
     pub applies_at: String,
+}
+
+/// The accepted WKD refresh batch, as the page shows it.
+pub struct WkdRefreshView {
+    pub addresses: String,
+    pub accepted_at: String,
+    pub published: bool,
 }
 
 /// One notice, as the page shows it.
@@ -435,6 +445,15 @@ pub fn member_page(
                 .get(..16)
                 .unwrap_or(&rotation.applies_at)
                 .to_string(),
+        }),
+        wkd_refresh: account.wkd_refresh.as_ref().map(|refresh| WkdRefreshView {
+            addresses: refresh.addresses.join(", "),
+            accepted_at: refresh
+                .accepted_at
+                .get(..10)
+                .unwrap_or(&refresh.accepted_at)
+                .to_string(),
+            published: refresh.published_generation.is_some(),
         }),
         renews,
         renewal_stopped,

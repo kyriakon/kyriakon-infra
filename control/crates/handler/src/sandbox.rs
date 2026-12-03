@@ -30,6 +30,7 @@ const PROMISES: &str = "stdio rpath wpath cpath fattr flock unix inet proc exec"
 
 pub fn restrict(cfg: &Config) -> Result<(), sandbox::Error> {
     sandbox::unveil(&cfg.store_root, "rwc")?;
+    sandbox::unveil(&cfg.virtuals, "r")?;
     sandbox::unveil("/dev/urandom", "r")?;
     sandbox::unveil("/dev/null", "rw")?;
     sandbox::unveil(session::DOAS, "x")?;

@@ -908,6 +908,7 @@ mod tests {
             instance: "2026-01-01T00:00:00Z".into(),
             source: Stamp::of(&source_key).unwrap(),
             expires_at: None,
+            refresh: None,
         };
         fs::write(&active_path, serde_json::to_vec(&active).unwrap()).unwrap();
         fs::write(&entry_path, serde_json::to_vec(&entry).unwrap()).unwrap();
@@ -988,6 +989,7 @@ mod tests {
             instance: "2026-01-01T00:00:00Z".into(),
             source: Stamp::of(&source_key).unwrap(),
             expires_at: None,
+            refresh: None,
         };
         for (domain, payload) in [
             (DOMAIN, &[1, 2, 3][..]),

@@ -39,9 +39,10 @@ pub(crate) async fn handler(name: &str) -> (App, PathBuf) {
 pub(crate) fn fixture_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("onboard-responder-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    for sub in ["applications", "intents", "pages", "proofs"] {
+    for sub in ["applications", "intents", "pages", "proofs", "wkd-refresh"] {
         std::fs::create_dir_all(dir.join(sub)).unwrap();
     }
+    std::fs::write(dir.join("virtuals"), "").unwrap();
     dir
 }
 
@@ -51,6 +52,7 @@ pub(crate) fn handler_config(dir: &Path) -> config::Config {
     let crate_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
     config::Config {
         store_root: dir.to_str().unwrap().to_string(),
+        virtuals: dir.join("virtuals").to_str().unwrap().to_string(),
         reserved: crate_dir
             .join("reserved-usernames.txt")
             .to_str()

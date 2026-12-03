@@ -670,6 +670,7 @@ async fn write_group_account(
                     .clone()
                     .or_else(|| existing.and_then(|a| a.mail_key.clone())),
                 rotation: existing.and_then(|a| a.rotation.clone()),
+                wkd_refresh: existing.and_then(|a| a.wkd_refresh.clone()),
                 rotation_notices: existing
                     .map(|a| a.rotation_notices.clone())
                     .unwrap_or_default(),

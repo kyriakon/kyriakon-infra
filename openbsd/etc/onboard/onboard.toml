@@ -17,6 +17,7 @@
 # header, verified and settled by the drain). It reads no secret and no other
 # member's state.
 store_root = "/var/db/onboard"
+virtuals = "/etc/mail/virtuals"
 
 # The reserved set and the service catalogue the front-ends share, both 0644 at
 # the top of the store (scripts/control-store.sh installs them there). Named here

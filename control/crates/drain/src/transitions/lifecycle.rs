@@ -17,7 +17,7 @@ use super::groups::{
 use super::payments::{resolve_payment, token_join};
 use super::Error as Transitions;
 use super::{due, report_failure, write_journal, Settlement};
-use kyriakon_control_core::account::state::{Standing, WindowState};
+use kyriakon_control_core::account::state::{AccountState, Standing, WindowState};
 use kyriakon_control_core::account::{dns, export, session};
 use kyriakon_control_core::config::DrainConfig;
 use kyriakon_control_core::flow::validate;
@@ -3461,6 +3461,203 @@ pub async fn mail_key(
     };
     let application = ApplicationRef::account(account.username.clone());
     match intent.action.as_str() {
+        "wkd-refresh" => {
+            let Some(text) = store.wkd_challenge(&intent.challenge).await? else {
+                return Ok(Settlement::refused(
+                    "the signing challenge has expired or was already used; start again",
+                ));
+            };
+            let challenge =
+                match serde_json::from_str::<kyriakon_control_core::wkd::RefreshChallenge>(&text) {
+                    Ok(challenge) => challenge,
+                    Err(_) => {
+                        store.remove_wkd_challenge(&intent.challenge).await?;
+                        return Ok(Settlement::refused("the signing challenge is not readable"));
+                    }
+                };
+            let now = OffsetDateTime::now_utc().unix_timestamp().max(0) as u64;
+            if challenge.version != kyriakon_control_core::wkd::REFRESH_VERSION
+                || challenge.request != intent.challenge
+                || challenge.account != account.username
+                || challenge.expires <= now
+            {
+                store.remove_wkd_challenge(&intent.challenge).await?;
+                return Ok(Settlement::refused(
+                    "the signing challenge is stale or for another request; start again",
+                ));
+            }
+            if challenge.addresses.is_empty()
+                || !challenge.addresses.windows(2).all(|pair| pair[0] < pair[1])
+                || challenge
+                    .addresses
+                    .iter()
+                    .any(|address| address != &address.to_ascii_lowercase())
+            {
+                return Ok(Settlement::refused(
+                    "the challenge's address list is not the canonical one",
+                ));
+            }
+            let expected_payload = kyriakon_control_core::wkd::refresh_payload(
+                &challenge.request,
+                &challenge.account,
+                &challenge.instance,
+                &challenge.primary,
+                &challenge.addresses,
+                &challenge.digest,
+                challenge.expires,
+            );
+            if expected_payload != challenge.payload
+                || kyriakon_control_core::wkd::refresh_digest(challenge.export.as_bytes())
+                    != challenge.digest
+            {
+                return Ok(Settlement::refused(
+                    "the challenge does not match the material it covers",
+                ));
+            }
+            if account.decision != "approve"
+                || account.hold_until.is_some()
+                || matches!(account.lifecycle(), AccountState::Held)
+            {
+                return Ok(Settlement::refused(
+                    "this mailbox is not receiving mail yet, so it has no WKD identity to refresh",
+                ));
+            }
+            if account.created_at != challenge.instance
+                || account.mail_key.as_deref() != Some(challenge.primary.as_str())
+            {
+                return Ok(Settlement::refused(
+                    "the mailbox or its delivery key changed since the challenge was issued",
+                ));
+            }
+            let key_file = kyriakon_control_core::mail::keycheck::keyring_file(
+                &cfg.keyring_dir,
+                &account.username,
+            );
+            let material = match std::fs::read_to_string(&key_file) {
+                Ok(material) => material,
+                Err(_) => {
+                    return Ok(Settlement::refused(
+                        "the box holds no current key to verify the signature against",
+                    ))
+                }
+            };
+            if kyriakon_control_core::mail::pgp::fingerprint(&material)
+                .as_deref()
+                .is_none_or(|fingerprint| !fingerprint.eq_ignore_ascii_case(&challenge.primary))
+            {
+                return Ok(Settlement::refused(
+                    "the delivery key on the box is not the one the challenge names",
+                ));
+            }
+            if !signed_by_current_key(
+                cfg,
+                &key_file,
+                &challenge.primary,
+                &challenge.payload,
+                &intent.signature,
+            )
+            .await?
+            {
+                return Ok(Settlement::refused(
+                    "the signature does not verify against the key in use",
+                ));
+            }
+            let domain = account
+                .group
+                .as_deref()
+                .unwrap_or(kyriakon_control_core::wkd::DOMAIN);
+            let routes = match kyriakon_control_core::mail::table::Table::at(&cfg.virtuals)
+                .and_then(|table| table.exact_routes(domain))
+            {
+                Ok(routes) => routes,
+                Err(e) => return Err(Transitions::context("read the applied WKD addresses", e)),
+            };
+            let member = match account.group.as_deref() {
+                Some(group) => match store.group(group).await? {
+                    Some(record) => record.accounts.iter().any(|name| name == &account.username),
+                    None => false,
+                },
+                None => true,
+            };
+            if !member {
+                return Ok(Settlement::refused(
+                    "the mailbox is no longer a member of that group",
+                ));
+            }
+            for address in &challenge.addresses {
+                let bound = routes
+                    .get(address)
+                    .and_then(|target| target.as_deref())
+                    .is_some_and(|target| {
+                        target.trim().split('+').next() == Some(account.username.as_str())
+                    });
+                if !bound {
+                    return Ok(Settlement::refused(format!(
+                        "{address} is not an approved address of this mailbox"
+                    )));
+                }
+                match kyriakon_control_core::mail::pgp::refresh_certificate(
+                    &cfg.gpg,
+                    &material,
+                    &challenge.export,
+                    &challenge.primary,
+                    address,
+                )
+                .await
+                {
+                    Ok(Some(_)) => {}
+                    Ok(None) => {
+                        return Ok(Settlement::refused(format!(
+                        "{address} has no valid, unexpired self-certified identity in the export"
+                    )))
+                    }
+                    Err(e) => {
+                        return Ok(Settlement::refused(e.to_string()));
+                    }
+                }
+            }
+            let accepted_at = util::filed_at();
+            let state = kyriakon_control_core::wkd::RefreshState {
+                version: kyriakon_control_core::wkd::REFRESH_VERSION,
+                request: challenge.request.clone(),
+                primary: challenge.primary.clone(),
+                instance: challenge.instance.clone(),
+                addresses: challenge.addresses.clone(),
+                digest: challenge.digest.clone(),
+                export: challenge.export,
+                accepted_at: accepted_at.clone(),
+            };
+            let text = match serde_json::to_string(&state) {
+                Ok(text) => text,
+                Err(e) => {
+                    return Ok(Settlement::refused(format!(
+                        "the refresh cannot be stored: {e}"
+                    )))
+                }
+            };
+            store.write_wkd_refresh(&account.username, &text).await?;
+            let status = store::WkdRefreshStatus {
+                request: challenge.request.clone(),
+                addresses: challenge.addresses.clone(),
+                accepted_at: accepted_at.clone(),
+                published_generation: None,
+            };
+            let username = account.username.clone();
+            store
+                .update_account(&username, |current| {
+                    if let Some(account) = current.as_mut() {
+                        account.wkd_refresh = Some(status.clone());
+                    }
+                    Ok::<(), Transitions>(())
+                })
+                .await?;
+            store.remove_wkd_challenge(&challenge.request).await?;
+            Ok(Settlement::line(
+                "applied",
+                application.clone(),
+                Some("the refresh was accepted; publication follows".to_string()),
+            ))
+        }
         "cancel" => {
             let Some(cancelled) = account.rotation.as_ref().map(|r| r.fingerprint.clone()) else {
                 return Ok(Settlement::line(

@@ -296,6 +296,7 @@ store_dir webhooks     "$onboard_user" "$onboard_user" 700
 store_dir drafts       "$onboard_user" "$onboard_user" 700
 store_dir applications "$onboard_user" "$onboard_user" 700
 store_dir sessions     "$onboard_user" "$onboard_user" 700
+store_dir wkd-refresh  "$onboard_user" "$onboard_user" 700
 store_dir accounts     root "$onboard_user" 750
 store_dir groups       root "$onboard_user" 750
 store_dir tokens       root wheel 750

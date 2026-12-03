@@ -7,7 +7,8 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
-use sha1::{Digest, Sha1};
+use sha1::Sha1;
+use sha2::Digest;
 
 pub const DOMAIN: &str = "kyriakon.net";
 pub const NAMESPACE: &str = "/.well-known/openpgpkey";
@@ -137,6 +138,74 @@ pub struct Entry {
     pub instance: String,
     pub source: Stamp,
     pub expires_at: Option<u64>,
+    /// The accepted refresh batch an extra identity came from, when it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh: Option<String>,
+}
+
+/// One signed WKD identity refresh, as the handler files it and the drain
+/// checks it. The payload is the exact text the member signs; every field that
+/// authorizes the batch is in it, so a changed address set, export or key is a
+/// different signature.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct RefreshChallenge {
+    pub version: u32,
+    pub request: String,
+    pub account: String,
+    pub instance: String,
+    pub primary: String,
+    pub addresses: Vec<String>,
+    pub digest: String,
+    pub expires: u64,
+    pub export: String,
+    pub payload: String,
+}
+
+pub const REFRESH_VERSION: u32 = 1;
+pub const REFRESH_LIFETIME: u64 = 3600;
+
+/// The verified refresh batch kept beside the account record. Root-only: it
+/// carries the accepted public export, which is never published wholesale.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct RefreshState {
+    pub version: u32,
+    pub request: String,
+    pub primary: String,
+    pub instance: String,
+    pub addresses: Vec<String>,
+    pub digest: String,
+    pub export: String,
+    pub accepted_at: String,
+}
+
+/// The hex SHA-256 of the exact accepted public-export bytes.
+pub fn refresh_digest(bytes: &[u8]) -> String {
+    let digest = sha2::Sha256::digest(bytes);
+    let mut out = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+/// The text a member signs. `addresses` must already be canonical: sorted and
+/// deduplicated by the caller, so the handler and the drain can rebuild it.
+pub fn refresh_payload(
+    request: &str,
+    account: &str,
+    instance: &str,
+    primary: &str,
+    addresses: &[String],
+    digest: &str,
+    expires: u64,
+) -> String {
+    format!(
+        "kyriakon-wkd-refresh:{REFRESH_VERSION}\nrequest:{request}\naccount:{account}\ninstance:{instance}\nprimary:{primary}\naddresses:{}\ndigest:{digest}\nexpires:{expires}\n",
+        addresses.join(",")
+    )
 }
 
 pub fn open_regular(path: &Path) -> io::Result<File> {
@@ -167,6 +236,43 @@ pub fn read_json<T: DeserializeOwned>(path: &Path) -> io::Result<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refresh_payload_covers_every_bound_fact() {
+        let addresses = vec!["a@example.org".to_string(), "b@example.org".to_string()];
+        let digest = refresh_digest(b"export");
+        let payload = refresh_payload(
+            "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+            "alice",
+            "2026-01-01T00:00:00Z",
+            "ABC",
+            &addresses,
+            &digest,
+            100,
+        );
+        assert_eq!(
+            payload,
+            format!(
+                "kyriakon-wkd-refresh:1\nrequest:01ARZ3NDEKTSV4RRFFQ69G5FAV\naccount:alice\ninstance:2026-01-01T00:00:00Z\nprimary:ABC\naddresses:a@example.org,b@example.org\ndigest:{digest}\nexpires:100\n"
+            )
+        );
+        assert_ne!(
+            payload,
+            refresh_payload(
+                "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+                "alice",
+                "2026-01-01T00:00:00Z",
+                "ABC",
+                &addresses,
+                &refresh_digest(b"other"),
+                100,
+            )
+        );
+        assert_eq!(
+            refresh_digest(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
 
     #[test]
     fn wkd_hash_preserves_punctuation_and_folds_ascii_case() {
