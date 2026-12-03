@@ -308,6 +308,9 @@ assert_fixture() {
 }
 
 full_run() {
+	# pdksh traces a function call but not its body when the caller sets -x, so
+	# the trace is switched on here, where it covers each step.
+	if [ "${WKD_FIXTURE_TRACE:-}" = 1 ]; then set -x; fi
 	[ "$(uname -s)" = OpenBSD ] || missing "the full run needs OpenBSD's unveil(2) and pledge(2); use --self-test"
 	[ -x "$drain_bin" ] || missing "no drain binary at $drain_bin; set KYRIAKON_DRAIN_BIN"
 	[ -x "$keygen_check" ] || missing "no key checker"
@@ -539,10 +542,6 @@ case "${1:-}" in
 	;;
 --with-hosting)
 	[ "$#" -eq 3 ] || usage
-	# The captured log is the only way to see which step a daemon fixture failed
-	# at; the harness keeps it for the caller and discards it on success.
-	PS4='+${LINENO}: '
-	set -x
 	full_run "$2" "$3"
 	;;
 "")

@@ -270,7 +270,7 @@ verify_wkd_apex() {
 
 	# The console and drain write directly to the sources and view the responder
 	# already has open to it. Copying the source files would invalidate stamps.
-	if ! ksh "$script_dir/verify-drain-sandbox.sh" --with-hosting "$work/drain" "$chroot_dir" \
+	if ! WKD_FIXTURE_TRACE=1 ksh "$script_dir/verify-drain-sandbox.sh" --with-hosting "$work/drain" "$chroot_dir" \
 		> "$work/drain-fixture.log" 2>&1; then
 		tail -n 120 "$work/drain-fixture.log" >&2
 		die "could not publish the approved WKD fixture for HTTPS"
