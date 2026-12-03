@@ -433,7 +433,15 @@ full_run() {
 	fi
 	# A file list rather than `find -quit`: OpenBSD's find has no `-quit`, and
 	# grep exiting early would make the pipeline a SIGPIPE under pipefail.
-	find "$public_root/alice.kyriakon.net/export" -type f > "$work/export-files" 2>/dev/null
+	# A refused export still exits zero, so the bundle's absence is asserted
+	# before find, whose failure under `set -e` would otherwise be silent.
+	if [ ! -d "$public_root/alice.kyriakon.net/export" ]; then
+		sed -n '1,40p' "$work/export-out" >&2
+		tail -n 8 "$tree/store/journal.jsonl" >&2
+		fail "the export pass wrote no bundle under public_root"
+	fi
+	find "$public_root/alice.kyriakon.net/export" -type f > "$work/export-files" 2>/dev/null ||
+		fail "the export bundle could not be listed"
 	[ -s "$work/export-files" ] || fail "the export wrote no bundle under public_root"
 	generation=$(jq -er '.generation' "$wkd_view/active") ||
 		fail "WKD did not activate a view under unveil and pledge"
