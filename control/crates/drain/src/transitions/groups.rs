@@ -11,8 +11,7 @@
 //! `payments` for one line.
 
 use super::boxrun::{
-    cancel_stripe_if_active, publish_mail_keys, publish_mail_keys_publicly, run_script,
-    run_script_tolerating, write_public_key,
+    cancel_stripe_if_active, publish_mail_keys, run_script, run_script_tolerating, write_public_key,
 };
 use super::lifecycle::{close_box_account, dns_contact};
 use super::Error as Transitions;
@@ -484,13 +483,6 @@ pub async fn provision_group(
     // body's line is not live until it restarts. Without this, mail to a group
     // provisioned between deploys is still trapped and its senders blocklisted.
     run_script(cfg, "reload-spamd.sh", &[]).await?;
-
-    // The published set is what the drift check compares the keyring against.
-    for mailbox in &intent.mailboxes {
-        if let Some(mine) = keys.get(mailbox) {
-            publish_mail_keys_publicly(cfg, mailbox, mine).await?;
-        }
-    }
 
     // The group's one token, after the accounts it pays for exist. The index
     // resolves the token to the group, so the prepaid credit and the card rail
@@ -1237,10 +1229,6 @@ pub async fn group_address(
                 (!keep_key).then_some(&key),
             )
             .await?;
-            if !keep_key {
-                publish_mail_keys_publicly(cfg, &intent.mailbox, std::slice::from_ref(&key))
-                    .await?;
-            }
         }
         "upgrade" => {
             if !in_group(&intent.mailbox) {
@@ -1290,7 +1278,6 @@ pub async fn group_address(
             // Without this the upgraded address keeps reaching the shared
             // mailbox.
             run_script(cfg, "reload-smtpd.sh", &[]).await?;
-            publish_mail_keys_publicly(cfg, &intent.mailbox, std::slice::from_ref(&key)).await?;
         }
         "remove" => {
             // What this pass actually closes. A mistyped name that is neither in

@@ -27,7 +27,6 @@ There is no single source root. Each Rust crate has its own `Cargo.toml`, and th
 ├── scripts/              deploys, drain scripts, operator checks, self-tests
 ├── openbsd/              every config the box runs, plus the restore template
 ├── terraform/            hcloud stack for the live box and the throwaway
-├── keys/                 published member mail keys
 └── docs/                 runbook, policies, threat model, agents/, planning/
 ```
 

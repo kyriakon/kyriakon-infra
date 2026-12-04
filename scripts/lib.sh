@@ -1,10 +1,10 @@
 #!/bin/ksh
 # lib.sh: shared helpers for the scripts that run on the box (backup.sh,
 # restore-test.sh, rehearsal.sh, abuse-monitor.sh, check-hygiene.sh,
-# check-keyring-drift.sh, renew-acme.sh, restore-standup.sh, acme-queue.sh,
-# deploy-mail.sh, add-user.sh, provision-member.sh, delete-user.sh,
-# remove-group.sh, publish-mail-key.sh, remove-upload-key.sh, the
-# provision-member-* and provision-group-* lane scripts, and
+# check-keyring-inventory.sh, collect-key-inventory.sh, check-wkd-readiness.sh,
+# renew-acme.sh, restore-standup.sh, acme-queue.sh, deploy-mail.sh, add-user.sh,
+# provision-member.sh, delete-user.sh, remove-group.sh, remove-upload-key.sh,
+# the provision-member-* and provision-group-* lane scripts, and
 # kyriakon-authcheck.sh). Source it from the script's own directory:
 #
 #   . "$(dirname "$0")/lib.sh"
@@ -320,7 +320,7 @@ dnsbl_verdict() {
 #   ssh      sshd, and the keys and accounts it admits
 #   acme     certificate issuance, renewal and the queue
 #   backup   the nightly restic snapshot and the weekly restore test
-#   keyring  the published mail keys the encrypting LMTP reads
+#   keyring  the delivery keys the encrypting LMTP reads
 #   host     the box itself: filesystems, snapshots and the hygiene checks
 #
 # Never fails the caller, for the reason ping_url gives: an alert that cannot be
@@ -360,17 +360,14 @@ run: $0 on $(hostname) at $(date '+%F %T')"
 	return 0
 }
 
-# --- keys -------------------------------------------------------------------
-#
 # key_problems <file> — why a public key cannot serve this platform's mail, one
 # line each, and nothing at all when it can. Two faults, both silent at delivery
 # time: gpg encrypts with packet tag 20 whenever the key advertises AEAD, and a
 # client that implements MDC alone cannot open that; an expiring key, on the
 # primary or on its encryption subkey, makes the encryptor fail closed at the
-# date, and the drift check compares fingerprints only, so nothing reports it.
-# deploy-mail.sh warns about the first at install and rekey-mail-key.sh fixes it,
-# both on the side of the box; this is the gate the key has to pass before it is
-# published at all.
+# date, and the inventory check compares fingerprints only, so nothing reports
+# it. The approval refuses the first, and rekey-mail-key.sh can repair a key
+# already installed; this is the gate the key passes before it is installed.
 key_problems() {
 	typeset key_file="$1" prefs
 	# GnuPG reports the preferences of the self-signature it uses for each User
@@ -386,7 +383,7 @@ key_problems() {
 		printf 'it advertises AEAD, so delivery would use a packet a client with MDC alone cannot read (fix on the workstation holding it: scripts/rekey-mail-key.sh)\n'
 	fi
 	# A revoked or cert-only key is accepted by the checks above and then
-	# refused by kyriakon-encrypt at delivery time, so the publish gate reads
+	# refused by kyriakon-encrypt at delivery time, so the approval gate reads
 	# capability and validity too: `pub`/`sub` field 12 is the capability
 	# column, field 2 the validity.
 	gpg --batch --with-colons --show-keys "$key_file" 2>/dev/null |
@@ -409,17 +406,6 @@ key_problems() {
 			printf 'it expires on %s, and delivery stops then without a word (a mail key must not expire)\n' \
 				"$(date -r "$expires" +%Y-%m-%d)"
 		done
-}
-
-# uid_warnings <key-file> <localpart> — the User IDs the published
-# keys/<localpart>.asc would carry beyond <localpart>@kyriakon.net, one line
-# each, and nothing when the key is the platform identity alone. A display name
-# or another address is allowed, because a member may want it, but the published
-# set is public forever, so it is a warning rather than a refusal.
-uid_warnings() {
-	gpg --batch --with-colons --show-keys "$1" 2>/dev/null |
-		awk -F: -v want="$2@kyriakon.net" \
-			'$1 == "uid" && tolower($10) != want { print $10 }'
 }
 
 # --- tables ----------------------------------------------------------------
@@ -958,7 +944,7 @@ SETPREF
 		gpg --batch --import "$tree/aead.asc" >/dev/null 2>&1
 		gpg --batch --armor --export 'gate@example.invalid' >"$tree/superseded.asc" 2>/dev/null
 		if gpg --list-packets "$tree/superseded.asc" 2>/dev/null | grep -q 'pref-aead-algos'; then
-			check "a superseded AEAD advert does not block publication" \
+			check "a superseded AEAD advert does not block installation" \
 				"$(key_problems "$tree/superseded.asc")" ''
 		else
 			printf 'skip: this gpg dropped the superseded signature, so there is nothing to read\n'

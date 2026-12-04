@@ -2141,10 +2141,7 @@ pub async fn resume(
 /// and their indexes first, reloads the daemons, then the published tree, the
 /// member's certificate, the OS account and home (Maildir and repositories),
 /// the quota record and the store directory, and regenerates the finger page.
-/// The published mail key goes next, through scripts/publish-mail-key.sh
-/// --remove, so a name reused after the hold cannot meet a publish that refuses
-/// to replace a key the deleted member left behind; the keyring entry and the
-/// token index entry are the drain's and go after it:
+/// The keyring entry and the token index entry are the drain's and go after it:
 /// the account record is what names the token, so removing the record first is
 /// what makes the surviving ledger line unlinkable. The ledger line itself is
 /// never touched.
@@ -2303,19 +2300,14 @@ pub async fn delete_account(
     .await
 }
 
-/// The five steps every closed account takes: hold its name for ninety days,
-/// drop the stored upload key, run scripts/delete-user.sh, publish the mail
-/// key's removal, and drop the box keyring entry. Shared by `delete_account`
-/// and a group mailbox's closure, so the two cannot disagree about a closed
-/// account and a name reused after the hold can publish again.
+/// The four steps every closed account takes: hold its name for ninety days,
+/// drop the stored upload key, run scripts/delete-user.sh, and drop the box
+/// keyring entry. Shared by `delete_account` and a group mailbox's closure, so
+/// the two cannot disagree about a closed account.
 ///
-/// The publish removal goes before the keyring entry because
-/// scripts/check-keyring-drift.sh alerts on a published key the box no longer
-/// serves: publishing first leaves only the seven days the check allows a key
-/// on the box and not yet in the published set. The keyring entry goes after
-/// the account, because the encryptor failing closed for a mailbox that still
-/// exists would bounce its mail. A missing key, publication or keyring entry is
-/// already done, which is what makes a retry safe.
+/// The keyring entry goes after the account, because the encryptor failing
+/// closed for a mailbox that still exists would bounce its mail. A missing key
+/// or keyring entry is already done, which is what makes a retry safe.
 pub(super) async fn close_box_account(
     cfg: &DrainConfig,
     store: &Store,
@@ -2324,7 +2316,6 @@ pub(super) async fn close_box_account(
     hold_name(store, username).await?;
     store.remove("keys", &format!("{username}.pub")).await?;
     run_script(cfg, "delete-user.sh", &[username]).await?;
-    remove_published_key(cfg, username).await?;
     remove_keyring_entry(cfg, username).await?;
     Ok(())
 }
@@ -2351,31 +2342,8 @@ async fn erasure_refund(store: &Store, account: &Account) -> Result<Option<Strin
     )))
 }
 
-/// Unpublish the account's mail key, `keys/<localpart>.asc` in the repository.
-/// `scripts/publish-mail-key.sh --remove` opens the deletion through the same
-/// token the approval published the key with, and a non-zero exit fails the
-/// transition so the intent is retried. A key that was never published is
+/// Drop one account's key from the box keyring. A missing directory or file is
 /// already done, which is what makes a retry safe.
-///
-/// This runs before the box keyring entry goes, because
-/// `scripts/check-keyring-drift.sh` alerts on a published key the box no longer
-/// serves: publishing the removal first keeps that signal to the window the
-/// change takes to merge.
-pub(super) async fn remove_published_key(
-    cfg: &DrainConfig,
-    username: &str,
-) -> Result<(), Transitions> {
-    run_script(
-        cfg,
-        "publish-mail-key.sh",
-        &["--remove", username, cfg.keyring_publish_token.as_str()],
-    )
-    .await
-    .map_err(Transitions::from)
-}
-
-/// Drop one account's published key from the box keyring. A missing directory or
-/// file is already done, which is what makes a retry safe.
 pub(super) async fn remove_keyring_entry(
     cfg: &DrainConfig,
     username: &str,
@@ -2411,7 +2379,6 @@ async fn finish_erasure(
         run_script(cfg, "delete-user.sh", &[username]).await?;
     }
     store.remove("keys", &format!("{username}.pub")).await?;
-    remove_published_key(cfg, username).await?;
     remove_keyring_entry(cfg, username).await?;
     close_group_tokens(store, &[username.to_string()]).await?;
     if let Some(id) = id {
@@ -3346,11 +3313,10 @@ enum RotationOutcome {
 
 /// Apply a pending rotation: the new key into the keyring delivery reads, the
 /// fingerprint onto the account, the window cleared and the notice it owes left
-/// on the record for [`retry_rotation_notices`] to send. The published set is
-/// not touched here: scripts/publish-mail-key.sh refuses to replace a key
-/// already on the default branch, because that is this rotation, so the operator
-/// publishes it (the runbook's "Replace a member's key") and is alerted here to
-/// do so. scripts/deploy-mail.sh keeps the rotated keyring file until they do.
+/// on the record for [`retry_rotation_notices`] to send. No deploy replaces the
+/// rotated keyring file, and the WKD view rebuilds from that file on the next
+/// pass, so the operator is alerted only that a refresh bound to the old key is
+/// now withheld.
 ///
 /// The check runs again at the window's end. Its verdict is acted on, not just
 /// its fingerprint: a key that was only advisory when the request arrived can be
@@ -3425,9 +3391,9 @@ async fn apply_rotation(
     account.mail_key = Some(fingerprint);
     account.rotation = None;
     account.rotation_notices.push(notice);
-    // The published set is the operator's step, and the box keyring and the
-    // repository now disagree until they take it. The drift check waits seven
-    // days, so say so now rather than make the operator find out then.
+    // Delivery already uses the new key. Say so, and name the one thing that
+    // needs a human: a signed refresh accepted under the old key is withheld
+    // because it no longer matches the delivery key.
     notice::alert(
         cfg,
         "keyring",
@@ -3440,10 +3406,10 @@ async fn apply_rotation(
             keyring.display()
         ),
         &format!(
-            "put the new key in keys/{}.asc on main and deploy, as docs/runbook.md \"Replace \
-             a member's key\" describes, before scripts/check-keyring-drift.sh's seven-day \
-             window ends. scripts/publish-mail-key.sh refuses to replace a key already \
-             published, which is this rotation.",
+            "The WKD view rebuilds from the keyring on the next pass, so the new key is \
+             served without a deploy. An accepted identity refresh signed under the old key \
+             is withheld; if {} needs extra addresses, ask them for a fresh signed batch \
+             from the account page.",
             account.username
         ),
     )
@@ -5138,21 +5104,16 @@ pub async fn export_account(
 /// Erase what an approval that began left on the box, for a decline over a
 /// failed approval. The approval journals "applying" before it provisions and
 /// writes `accounts/<user>/account.json` last, so a failure in between leaves a
-/// live OS account, its Maildir, the keyring file, the published key and the
-/// virtuals line with no record any sweep starts from; a decline accepted over
-/// that would leave an account nobody owns and a name held by it. `true` means
-/// something was erased.
+/// live OS account, its Maildir, the keyring file and the virtuals line with no
+/// record any sweep starts from; a decline accepted over that would leave an
+/// account nobody owns and a name held by it. `true` means something was erased.
 ///
 /// A record means the account was made, so the delete transition's own path
-/// applies, with the published key's removal ahead of it. Without one the box is
-/// cleared the way a closed account is: the name held for ninety days, the
-/// stored key dropped, `delete-user.sh`, the published key and the keyring
-/// entry. Nothing is held when the box never held the name: the approval stopped
-/// before `add-user.sh`, so no address could have received mail for it. The
-/// published key is removed either way, because the approval publishes it before
-/// the record is written and a name reused after the hold would otherwise meet a
-/// publish that refuses to replace it. A failed script fails the decline,
-/// leaving its intent for the next pass.
+/// applies. Without one the box is cleared the way a closed account is: the name
+/// held for ninety days, the stored key dropped, `delete-user.sh` and the
+/// keyring entry. Nothing is held when the box never held the name: the approval
+/// stopped before `add-user.sh`, so no address could have received mail for it.
+/// A failed script fails the decline, leaving its intent for the next pass.
 pub(super) async fn erase_half_made(
     cfg: &DrainConfig,
     store: &Store,
@@ -5166,9 +5127,6 @@ pub(super) async fn erase_half_made(
         if account.group.is_some() {
             return Ok(false);
         }
-        // Before the deletion, so the drift check never sees a key that is
-        // published and no longer served.
-        remove_published_key(cfg, username).await?;
         delete_account(cfg, store, journal, username, false).await?;
         return Ok(true);
     }
@@ -5180,7 +5138,6 @@ pub(super) async fn erase_half_made(
     if on_box {
         run_script(cfg, "delete-user.sh", &[username]).await?;
     }
-    remove_published_key(cfg, username).await?;
     remove_keyring_entry(cfg, username).await?;
     Ok(on_box)
 }
@@ -5238,13 +5195,8 @@ async fn release_username(
             report_failure(cfg, store, journal, purge_id, kind, &e).await;
             return Ok(false);
         }
-        // The approval published the key before it wrote the record, so the
-        // half-made account's own publications go with it: the repository's
-        // key first, then the box keyring entry, then the account itself.
-        if let Err(e) = remove_published_key(cfg, username).await {
-            report_failure(cfg, store, journal, purge_id, kind, &e).await;
-            return Ok(false);
-        }
+        // The approval wrote the keyring entry before it wrote the record, so
+        // the half-made account's own key goes with it, then the account.
         if let Err(e) = remove_keyring_entry(cfg, username).await {
             report_failure(cfg, store, journal, purge_id, kind, &e).await;
             return Ok(false);

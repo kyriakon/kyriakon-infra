@@ -34,7 +34,7 @@
 
 set -euo pipefail
 
-key_seed=git
+key_seed=production
 
 # Everything this installs lives under /usr/local, and doas, cron and rcctl all
 # hand over a minimal PATH, so set it explicitly instead of trusting the caller.
@@ -183,79 +183,6 @@ install_indexes() {
 	done
 }
 
-# fpr_of <file>: the primary fingerprint of the first key in a public key file,
-# or nothing when it cannot be read. The same colon-output shape
-# scripts/check-keyring-drift.sh compares.
-fpr_of() {
-	gpg --batch --no-tty --with-colons --import-options show-only --import "$1" 2>/dev/null \
-		| awk -F: '$1 == "fpr" { print $10; exit }'
-}
-
-# install_keyring_key <key-file>: install one tracked key into the keyring, unless
-# the account record names a different fingerprint. A member's rotation writes the
-# new key into the keyring and the record together; installing the tracked key
-# over it would silently revert delivery to a key the member no longer holds, and
-# the published set is the operator's to update after a rotation.
-#
-# The file has to be a regular file gpg can read. `install -m 0644` dereferences a
-# symlink, so a link pushed as keys/<localpart>.asc would copy its target into
-# /etc/kyriakon/keys as a world-readable key on every deploy: the auto-merge guard
-# refuses one, but a human merge is enough to get one in, so the deploy is the
-# boundary that matters. Both refusals name the file and stop the install; a
-# skipped key that the published set names is drift, which
-# scripts/check-keyring-drift.sh would then report for ever.
-install_keyring_key() {
-	typeset name localpart account recorded tracked
-	name=$(basename "$1")
-	localpart=${name%.asc}
-	if [ -L "$1" ] || [ ! -f "$1" ]; then
-		printf 'refused %s: not a regular file\n' "$1" >&2
-		return 1
-	fi
-	tracked=$(fpr_of "$1")
-	if [ -z "$tracked" ]; then
-		printf 'refused %s: gpg can read no key from it\n' "$1" >&2
-		return 1
-	fi
-	account="$store_root/accounts/$localpart/account.json"
-	if [ -f "$account" ] && command -v jq >/dev/null 2>&1; then
-		recorded=$(jq -r '.mail_key // empty' "$account")
-		if [ -n "$recorded" ] && [ "$recorded" != "$tracked" ]; then
-			printf 'kept %s: the account record names %s and the tracked key is %s\n' \
-				"$name" "$recorded" "$tracked" >&2
-			printf '  the box keeps delivering with the rotated key; publish it to keys/%s.asc and deploy again\n' \
-				"$localpart" >&2
-			return 0
-		fi
-	fi
-	write_atomic "$keyring_dir/$name" "" 0644 "$1" || return 1
-	if [ "$localpart" = oliver ] && [ ! -e "$account" ]; then
-		write_atomic "${keyring_dir%/*}/operator-key.fingerprint" "" 0644 print_operator_fingerprint ||
-			return 1
-	fi
-	printf 'installed %s\n' "$name"
-	warn_aead "$1"
-}
-
-print_operator_fingerprint() {
-	printf '%s\n' "$tracked"
-}
-
-# The AEAD warning for one installed key. gpg picks AEAD (packet tag 20) when the
-# recipient key advertises it, and no flag on the encrypt side overrides that:
-# --rfc4880 does not stop it. That leaves delivery depending on the reader's AEAD
-# support, where SEIPD (tag 18) is read by every implementation, and
-# Thunderbird's feature check (MDC alone) reports such a key as advertising an
-# unsupported feature. Dropping AEAD from the key's preferences (setpref) removes
-# both the pref-aead subpacket and the AEAD feature bit, which makes gpg emit
-# SEIPD instead. The fix itself runs on the workstation that holds the secret
-# key, not here: scripts/rekey-mail-key.sh.
-warn_aead() {
-	if gpg --list-packets "$1" 2>/dev/null | grep -q 'pref-aead-algos'; then
-		printf 'warning: %s advertises AEAD, so delivery would use packet tag 20 rather than SEIPD\n' "$(basename "$1")" >&2
-		printf '  fix on the workstation holding the key: scripts/rekey-mail-key.sh\n' >&2
-	fi
-}
 
 # queue_key_ensure <file>: leave <file> holding a queue key smtpd accepts, or
 # refuse and say why.
@@ -454,6 +381,13 @@ verify_deploy_delivery() {
 		rm -rf \"\$d\"
 		exit \$rc"
 	if id oliver >/dev/null 2>&1; then
+		if [ ! -r "$probe_key" ]; then
+			printf 'encryptor probe skipped: no %s yet, so every save would fail closed.\n' \
+				"$probe_key" >&2
+			printf 'The first approved mailbox installs its key; see the clean-install\n' >&2
+			printf 'step in docs/runbook.md.\n' >&2
+			return 0
+		fi
 		if su oliver -c "$probe_cmd"; then
 			printf 'encryptor: runs as oliver and encrypted a probe message\n'
 		else
@@ -874,89 +808,6 @@ self_test() {
 	done
 	check "the index is 0644" "$(stat -f %Lp "$tree/etc/httpd.d/index.conf")" 644
 
-	# --- the keyring install and a rotated key ---
-	# A rotation writes a key the tracked set does not hold. The deploy leaves it
-	# alone rather than putting the old key back, and names both fingerprints in
-	# what it prints. gpg is stubbed: this checks the decision, not GnuPG.
-	gpg() {
-		case " $* " in
-		*carol.asc*) return 0 ;;
-		*" --list-packets "*) return 0 ;;
-		*oliver.asc*) printf 'fpr:::::::::AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA:\n'; return 0 ;;
-		esac
-		printf 'fpr:::::::::BBBB BBBB BBBB BBBB:\n'
-	}
-	keyring_dir="$tree/keyring"
-	store_root="$tree/store"
-	install -d -m 0755 "$keyring_dir" "$store_root/accounts/alice"
-	printf 'tracked alice key\n' > "$tree/alice.asc"
-	printf 'tracked bob key\n' > "$tree/bob.asc"
-	printf '{"version": 1, "username": "alice", "mail_key": "AAAA AAAA AAAA AAAA"}\n' \
-		> "$store_root/accounts/alice/account.json"
-	install_keyring_key "$tree/alice.asc" > "$tree/rotated.out" 2>&1
-	check "a rotated key is not overwritten" \
-		"$([ -f "$keyring_dir/alice.asc" ] && printf yes || printf no)" no
-	check "and the deploy names the account's fingerprint" \
-		"$(grep -c 'AAAA AAAA AAAA AAAA' "$tree/rotated.out")" 1
-	check "and the tracked one" \
-		"$(grep -c 'BBBB BBBB BBBB BBBB' "$tree/rotated.out")" 1
-	check "and says where to publish it" \
-		"$(grep -c 'keys/alice.asc' "$tree/rotated.out")" 1
-
-	# A key with no account record is the ordinary case and installs.
-	install_keyring_key "$tree/bob.asc" > "$tree/new.out" 2>&1
-	check "a key with no account record installs" \
-		"$(cat "$keyring_dir/bob.asc")" 'tracked bob key'
-	printf 'trusted operator key\n' > "$tree/oliver.asc"
-	install_keyring_key "$tree/oliver.asc" > "$tree/operator.out" 2>&1
-	check "the legacy operator pin comes from the tracked key" \
-		"$(cat "$tree/operator-key.fingerprint")" AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
-	# The record names the tracked key, which is what a published rotation looks
-	# like: the tracked file is the one to install.
-	printf '{"mail_key": "BBBB BBBB BBBB BBBB"}\n' \
-		> "$store_root/accounts/alice/account.json"
-	install_keyring_key "$tree/alice.asc" > "$tree/published.out" 2>&1
-	check "a published rotation installs the tracked key" \
-		"$(cat "$keyring_dir/alice.asc")" 'tracked alice key'
-
-	# A symlink at keys/<localpart>.asc is refused before install: `install -m
-	# 0644` follows it, so the target's bytes would land in the keyring as a key
-	# every account on the box can read. The auto-merge guard refuses one too, but
-	# a human merge is enough to publish it, so this boundary is the one that has
-	# to hold.
-	printf 'a target that must not be published\n' > "$tree/secret"
-	ln -s "$tree/secret" "$tree/mallory.asc"
-	code=0
-	( install_keyring_key "$tree/mallory.asc" ) > "$tree/link.out" 2>&1 || code=$?
-	check "a symlinked key is refused" \
-		"$([ "$code" -ne 0 ] && printf yes || printf no)" yes
-	check "and nothing is installed under its name" \
-		"$([ -e "$keyring_dir/mallory.asc" ] && printf yes || printf no)" no
-	check "and the refusal names the link" \
-		"$(grep -cF "refused $tree/mallory.asc: not a regular file" "$tree/link.out")" 1
-	# Any other non-regular file is refused the same way: -f is the check, not
-	# only -L.
-	mkdir "$tree/kept.asc"
-	code=0
-	( install_keyring_key "$tree/kept.asc" ) > "$tree/kept.out" 2>&1 || code=$?
-	check "a directory in keys/ is refused" \
-		"$([ "$code" -ne 0 ] && printf yes || printf no)" yes
-	check "and the refusal names it" \
-		"$(grep -cF "refused $tree/kept.asc: not a regular file" "$tree/kept.out")" 1
-
-	# gpg finding no key in the file used to pass: the rotation comparison was
-	# skipped for an empty fingerprint and the install ran, putting a file that
-	# delivers nothing into the keyring. It is a refusal now, naming the file.
-	printf 'not a key at all\n' > "$tree/carol.asc"
-	code=0
-	( install_keyring_key "$tree/carol.asc" ) > "$tree/nokey.out" 2>&1 || code=$?
-	check "a file gpg can read no key from is refused" \
-		"$([ "$code" -ne 0 ] && printf yes || printf no)" yes
-	check "and nothing is installed for it" \
-		"$([ -e "$keyring_dir/carol.asc" ] && printf yes || printf no)" no
-	check "and the refusal names the file" \
-		"$(grep -cF "refused $tree/carol.asc: gpg can read no key" "$tree/nokey.out")" 1
-
 	# --- the queue key ---
 	# smtpd's crypto_setup() takes exactly 32 characters and exits otherwise, and
 	# the key has to stay the one the queue's mail was encrypted with. A new key is
@@ -1014,62 +865,6 @@ self_test() {
 	check "and leaves no candidate beside it" \
 		"$(find "$tree" -maxdepth 1 -name 'qk-nomv.new.*' | wc -l | tr -d ' ')" 0
 	unset -f mv
-
-	# --- the auto-merge guard ---
-	# A key's name is not the key. The pull request's file list carries no mode, so
-	# the workflow reads each blob's mode from the head commit's tree; the snippet
-	# is run here from the workflow's own bytes, with gh stubbed, because it is the
-	# only check standing between a symlink pushed as keys/x.asc and the install
-	# above.
-	workflow="$repo_dir/.github/workflows/auto-merge-key.yml"
-	guard=$(awk '/# --- added key blob guard: run by/ { found = 1 }
-		found { print }
-		/# --- end added key blob guard ---/ { found = 0 }' "$workflow")
-	check "the workflow's guard is a snippet this test can read" \
-		"$([ -n "$guard" ] && printf yes || printf no)" yes
-	# shellcheck disable=SC2294 # the shipped snippet, read from the workflow above
-	eval "$guard"
-	# Exported because the workflow's snippet reads them from the environment, the
-	# same way lib.sh exports cert_chain so shellcheck sees the cross-file use.
-	export GITHUB_REPOSITORY=kyriakon/kyriakon-infra
-	export HEAD_SHA=0123456789abcdef0123456789abcdef01234567
-	gh() {
-		case "$*" in
-		*git/trees/*)
-			printf '%s\n' \
-				'100644 keys/good.asc' \
-				'120000 keys/link.asc' \
-				'120000 keys/oliver.asc?x=.asc'
-			;;
-		# A contents URL read the old way: GitHub takes the path up to the first
-		# ?, so the injected query answers for the plain key on the default
-		# branch. Stubbed so this case fails against that guard.
-		*contents/keys/link.asc*) printf 'symlink\n' ;;
-		*contents/keys/absent.asc*) return 1 ;;
-		*contents/keys/oliver.asc*) printf 'file\n' ;;
-		*contents/*) printf 'file\n' ;;
-		*) printf 'file\n' ;;
-		esac
-	}
-	code=0
-	( keys_regular keys/good.asc ) >/dev/null 2>&1 || code=$?
-	check "the guard accepts a regular added key" "$code" 0
-	code=0
-	( keys_regular keys/good.asc keys/link.asc ) > "$tree/guard.out" 2>&1 || code=$?
-	check "a symlinked added key is not merged" "$code" 1
-	check "and the guard names it and what it is" \
-		"$(grep -c '^keys/link.asc is not a regular file (symlink)$' "$tree/guard.out")" 1
-	code=0
-	( keys_regular 'keys/oliver.asc?x=.asc' ) > "$tree/guard-inject.out" 2>&1 || code=$?
-	check "a name that injects a contents query is not merged" "$code" 1
-	check "and the guard names it and what it is" \
-		"$(grep -c '^keys/oliver.asc?x=.asc is not a regular file (symlink)$' "$tree/guard-inject.out")" 1
-	code=0
-	( keys_regular keys/absent.asc ) > "$tree/guard-absent.out" 2>&1 || code=$?
-	check "a blob the tree cannot answer for is not merged" "$code" 1
-	code=0
-	( keys_regular ) >/dev/null 2>&1 || code=$?
-	check "a removal with no added key passes the guard" "$code" 0
 
 	# --- the install-set reader ---
 	# The /root/bin installs are the table's rows, so this reader decides what
@@ -1217,7 +1012,6 @@ EOF
 	check "the operator login has not acquired a Maildir" \
 		"$([ -e "$tree/operator/Maildir" ] && printf present || printf absent)" absent
 	printf 'alice:*:1001:1001:Member:%s/member:/sbin/nologin\n' "$tree" >"$tree/no-git-passwd"
-	cp "$tree/alice.asc" "$keyring_dir/alice.asc"
 	rc=0
 	verify_deploy_delivery restore "$tree/no-git-passwd" >"$tree/no-git.out" 2>&1 || rc=$?
 	check "a member-only recovery does not require the legacy operator" "$rc" 0
@@ -1261,7 +1055,7 @@ for f in openbsd/etc/smtpd.conf openbsd/etc/httpd.conf openbsd/etc/gmid.conf \
 	[ -e "$repo_dir/$f" ] || { printf 'missing from repo_dir: %s\n' "$f" >&2; exit 1; }
 done
 case "$key_seed" in
-git) [ -d "$repo_dir/keys" ] || die "missing from repo_dir: keys" ;;
+production) ;;
 *) [ -f "$repo_dir/scripts/seed-keyring.sh" ] || die "missing from repo_dir: scripts/seed-keyring.sh" ;;
 esac
 
@@ -1442,7 +1236,7 @@ install -m 0644 "$repo_dir/openbsd/etc/acme-client.conf" /etc/acme-client.conf
 install -m 0644 "$repo_dir/openbsd/etc/newsyslog.conf" /etc/newsyslog.conf
 start_service httpd
 
-if [ "$key_seed" = git ]; then
+if [ "$key_seed" = production ]; then
 # acme-client exits 0 on change, 2 when the certificate is already current.
 # The mail certificate is fatal: smtpd and Dovecot do not start without it.
 acme_rc=0
@@ -1459,7 +1253,7 @@ for f in /etc/ssl/mail.kyriakon.net.fullchain.pem /etc/ssl/private/mail.kyriakon
 	[ -s "$f" ] || { printf 'missing certificate file: %s\n' "$f" >&2; exit 1; }
 done
 
-if [ "$key_seed" = git ]; then
+if [ "$key_seed" = production ]; then
 
 # The landing site's certificate is issued here because this script is what
 # installs httpd.conf, and the site's vhosts reference it. A failure warns
@@ -1796,7 +1590,7 @@ abuse: oliver
 dmarc: oliver
 admin: oliver+Admin
 hello: oliver"
-if [ "$key_seed" = git ]; then
+if [ "$key_seed" = production ]; then
 # Fed to each loop through a here-document rather than a here-string. OpenBSD's
 # /bin/ksh is pdksh-derived and has no `<<<`, which fails at parse time with
 # "syntax error: `< ' unexpected" and takes the whole deploy down with it. The
@@ -1940,7 +1734,7 @@ if [ ! -s "$dkim_key" ]; then
 	chmod 0600 "$dkim_key"
 	printf 'generated %s\n' "$dkim_key"
 fi
-if [ "$key_seed" = git ]; then
+if [ "$key_seed" = production ]; then
 dkim_pub=$(openssl rsa -in "$dkim_key" -pubout -outform DER | openssl base64 -A)
 # The selector comes from the filter line, not a literal: after a rotation -s
 # names the new selector and the old one is published only until its messages
@@ -2001,17 +1795,10 @@ say "kyriakon-encrypt"
 install -m 0755 "$repo_dir/kyriakon-encrypt/target/release/kyriakon-encrypt" "$encrypt_bin"
 
 say "keyring"
-if [ "$key_seed" = git ]; then
+# Only the directory. The delivery keyring is written by an approved transition
+# (an approval, a rotation or a signed refresh) and by the restore verifier, so
+# a deploy never replaces a key the box is delivering with.
 install -d -m 0755 "$keyring_dir"
-for k in "$repo_dir"/keys/*.asc; do
-	# A dangling symlink is matched by the glob but not by -e; it still reaches
-	# install_keyring_key, whose refusal is the point. The refusal is one bad
-	# tracked file, not a reason to abandon the rest of the deploy: the config
-	# is already installed and the services still have to be restarted.
-	[ -e "$k" ] || [ -L "$k" ] || continue
-	install_keyring_key "$k" || continue
-done
-fi
 
 # --- 6. services --------------------------------------------------------
 
@@ -2083,7 +1870,7 @@ printf 'installed /etc/mail/nospamd (%s networks)\n' "$(grep -c . /etc/mail/nosp
 # add-user.sh, which forces /sbin/nologin because standard-tier accounts must
 # not have one. The Maildir is what the mail stack needs, and it is created
 # either way.
-if [ "$key_seed" = git ]; then
+if [ "$key_seed" = production ]; then
 say "account oliver"
 if id oliver >/dev/null 2>&1; then
 	printf 'account exists: oliver\n'
@@ -2108,8 +1895,8 @@ else
 fi
 
 # Where the operator's cron scripts live. The crontab lines in backup.sh,
-# abuse-monitor.sh, check-keyring-drift.sh, restore-standup.sh, renew-acme.sh and
-# acme-queue.sh all call /root/bin/<script>,
+# abuse-monitor.sh, restore-standup.sh, renew-acme.sh and acme-queue.sh all call
+# /root/bin/<script>,
 # and nothing else creates the directory, so a fresh box fails on the first
 # install with "install: /root/bin/INS@...: No such file or directory".
 # 0755 inside /root, which is already 0700 root.
@@ -2241,7 +2028,7 @@ else
 	printf 'greylist exemption: OFF - senders that rotate their IP will be deferred until they give up.\n'
 	printf '                    Apply it with: doas ksh scripts/pf-apply.sh\n'
 fi
-if [ "$key_seed" = git ]; then
+if [ "$key_seed" = production ]; then
 printf 'MX:   %s\n' "$(dig +short @ns1.he.net kyriakon.net MX)"
 printf 'mail: %s %s\n' "$(dig +short @ns1.he.net mail.kyriakon.net A)" \
 	"$(dig +short @ns1.he.net mail.kyriakon.net AAAA)"
@@ -2259,7 +2046,7 @@ fi
 
 
 # The operator setup instructions below belong to the production deploy only.
-if [ "$key_seed" != git ]; then
+if [ "$key_seed" != production ]; then
 	printf 'isolated mail stack is up; see the recovery runbook for fixture checks\n'
 	exit 0
 fi

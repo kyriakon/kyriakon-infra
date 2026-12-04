@@ -39,10 +39,6 @@
 #
 #   export ALERT_EMAIL='you@example.invalid'                   # off-box alert address
 #   export HEALTHCHECKS_URL='https://hc-ping.com/<uuid>'       # dead-man's switch
-# check-keyring-drift.sh has its own check, with a daily period. It cannot be
-# HEALTHCHECKS_URL above: that period belongs to the fifteen-minute monitor, and a
-# second, daily pinger would make its liveness say nothing.
-#   export KEYRING_HEALTHCHECKS_URL='https://hc-ping.com/<uuid>'
 # check-keyring-inventory.sh has its own, optional URL. It is not in the required
 # set because the check runs and compares without it; set it and the daily run
 # also proves it is alive.
@@ -105,7 +101,7 @@ bak_dir=/root
 # its /root/bin rows; deploy-mail.sh installs them, deploy-control.sh installs
 # the drain's, and deploy.sh routes a changed script by its row.
 install_set="$script_dir/install-set.tsv"
-needed_vars="ALERT_EMAIL HEALTHCHECKS_URL KEYRING_HEALTHCHECKS_URL RESTIC_REPOSITORY RESTIC_PASSWORD_FILE HCLOUD_TOKEN RESTORE_TEST_REPOSITORY RESTORE_TEST_HEALTHCHECKS_URL"
+needed_vars="ALERT_EMAIL HEALTHCHECKS_URL RESTIC_REPOSITORY RESTIC_PASSWORD_FILE HCLOUD_TOKEN RESTORE_TEST_REPOSITORY RESTORE_TEST_HEALTHCHECKS_URL"
 
 # row_dir <destination> — where the box reads that destination's scripts from at
 # run time. This is the one place the destinations are named: /root/bin, the

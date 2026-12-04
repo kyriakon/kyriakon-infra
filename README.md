@@ -34,7 +34,6 @@ scripts/              deploys, the drain's scripts, certificates, backups, check
 control/              the control plane: handler, drain, store, ledger, pages, console
 kyriakon-encrypt/     the CLI the save path runs to encrypt each message
 dovecot-plugin/       the Dovecot storage hook that hands mail to kyriakon-encrypt
-keys/                 published member mail keys
 docs/                 threat model, terms, privacy, runbook; planning under docs/planning/
 CONTEXT.md            the words this project uses, and what they mean here
 ```

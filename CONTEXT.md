@@ -94,6 +94,13 @@ one, from the session's own terminal rather than from a flag, so a session with 
 terminal and a screen reader both get the plain one.
 _Avoid_: terminal wizard (the ksh program it replaced, gone from the repository in #373)
 
+**WKD disable marker**:
+The root-owned `disabled` file under `/home/www/wkd/<domain>/`. While it exists the
+drain withdraws that domain's `enabled` marker and leaves other domains alone. Removing
+it lets the next pass re-enable the domain when readiness passes. The apex `enabled`
+marker remains the release switch for the whole platform.
+_Avoid_: kill switch (it does not say whether one domain or the platform is meant)
+
 **Line-ending rule**:
 The rule the shared message parsers use: a line ends at LF, CRLF, or a bare CR.
 A bare CR is a real line end, so the header split, the header spans, and the

@@ -258,15 +258,13 @@ pub struct DrainConfig {
     /// The root-only HMAC key the review and password links are signed with.
     pub approval_key: String,
     /// The box keyring the encrypting LMTP reads: one `<localpart>.asc` per
-    /// account. `scripts/deploy-mail.sh` seeds it from the tracked `keys/`, and
-    /// the drain writes an approved member's mail key here before anything can
-    /// deliver to the account. A configuration value so a test can drive it.
+    /// account. The drain writes an approved member's mail key here before
+    /// anything can deliver to the account; no deploy seeds it from Git. A
+    /// configuration value so a test can drive it.
     pub keyring_dir: String,
-    /// Stripe's signing secret and the keyring publish token. The drain reads
-    /// the token and hands its path to scripts/publish-mail-key.sh, which is
-    /// what opens an approved member's key against the public repository. The
-    /// webhook pass reads the signing secret from the first file and the
-    /// restricted API key from the next, both root-only.
+    /// Stripe's signing secret, which the webhook pass reads. The root-only
+    /// restricted API key below is the second: the drain reads neither into a
+    /// log and passes the API key to `scripts/stripe-api.sh` by path.
     pub stripe_webhook_secret: String,
     /// The root-only restricted Stripe key the drain reads to retrieve one
     /// subscription. The webhook path makes no Stripe writes, and the key is
@@ -281,7 +279,6 @@ pub struct DrainConfig {
     /// its own price, so its link is a separate Stripe object; the account link
     /// keyed to a group's token would bill a person's price for a body.
     pub stripe_group_payment_link: String,
-    pub keyring_publish_token: String,
     /// The one reviewer the whole application is mailed to.
     pub reviewer: String,
 
@@ -541,7 +538,6 @@ mod tests {
              stripe_api_key = \"/etc/kyriakon/onboard/stripe-api-key\"\n\
              stripe_payment_link = \"REPLACE_ME\"\n\
              stripe_group_payment_link = \"REPLACE_ME\"\n\
-             keyring_publish_token = \"/etc/kyriakon/onboard/keyring-publish-token\"\n\
              reviewer = \"admin@kyriakon.net\"\n\
              from = \"kyriakon <hello@kyriakon.net>\"\n\
              base_url = \"https://signup.kyriakon.net\"\n\

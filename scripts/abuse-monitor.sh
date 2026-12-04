@@ -557,7 +557,7 @@ alert() {
 # log_failure <paths>: the report for a run whose log it could not read. The
 # caller exits non-zero after this, which skips the dead-man's-switch ping, and
 # the alert marks the check down itself: a run that cannot see what it is
-# checking is a finding, the shape check-keyring-drift.sh uses for a missing
+# checking is a finding, the shape check-keyring-inventory.sh uses for a missing
 # keyring.
 log_failure() {
 	alert mail "log unreadable" \
@@ -841,7 +841,7 @@ STUB
 	# A missing log is a failed check, not a clean run. new_lines used to return 0
 	# with no lines, so a lost or rotated-away maillog silenced six of the ten
 	# signals and the run still pinged Healthy. The path is named and the check is
-	# marked down, which is what check-keyring-drift.sh does for a missing keyring.
+	# marked down, which is what check-keyring-inventory.sh does for a missing keyring.
 	unset HEALTHCHECKS_URL
 	if new_lines "$work/absent-maillog" "$work/absent.pos" >/dev/null 2>&1; then missing_rc=0; else missing_rc=$?; fi
 	check "a missing log is not an empty one" "$missing_rc" "1"

@@ -11,10 +11,9 @@
 # the password separately (doas passwd <username>) or passes -p with an
 # encrypt(1) hash — never a plaintext password.
 #
-# The user's PGP public key is NOT touched here; it is synced into the keyring
-# (/etc/kyriakon/keys/<localpart>.asc) from the git-tracked published set.
-# Until that key exists, delivery to the account fails closed (see
-# kyriakon-encrypt).
+# The user's PGP public key is NOT touched here; the approval writes it into the
+# delivery keyring (/etc/kyriakon/keys/<localpart>.asc). Until that key exists,
+# delivery to the account fails closed (see kyriakon-encrypt).
 
 set -euo pipefail
 

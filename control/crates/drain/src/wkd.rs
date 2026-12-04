@@ -180,6 +180,33 @@ async fn publish_groups(cfg: &DrainConfig, store: &Store, journal: &Journal) {
     for record in &records {
         let domain = &record.domain;
         let dir = wkd::directory(Path::new(&cfg.public_root), domain);
+        match wkd::disabled(&dir) {
+            Ok(true) => {
+                // The operator's scoped rollback: this domain goes off, its
+                // neighbours keep the generation and marker they have.
+                if let Err(withdraw) = withdraw_marker(&dir) {
+                    at(
+                        "withdraw the WKD enable file",
+                        &dir.join("enabled"),
+                        withdraw,
+                    )
+                    .report("WKD");
+                }
+                continue;
+            }
+            Ok(false) => {}
+            Err(e) => {
+                report_once(
+                    cfg,
+                    store,
+                    journal,
+                    domain,
+                    &at("read the WKD disable file", &dir.join("disabled"), e),
+                )
+                .await;
+                continue;
+            }
+        }
         let outcome =
             match tokio::time::timeout(REBUILD_BUDGET, reconcile_group(cfg, store, record)).await {
                 Ok(result) => result,
@@ -495,10 +522,16 @@ fn write_marker(dir: &Path) -> Result<(), Error> {
 }
 
 fn withdraw_marker(dir: &Path) -> io::Result<()> {
-    match fs::remove_file(dir.join("enabled")) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-        _ => Ok(()),
+    // The view goes with the marker: a later enable must not serve a
+    // generation built from whatever the operator rolled back before the
+    // drain has rebuilt it.
+    for name in ["enabled", "active"] {
+        match fs::remove_file(dir.join(name)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
     }
+    Ok(())
 }
 
 async fn reconcile(
@@ -1020,6 +1053,20 @@ mod tests {
 
     const ALICE: &str = include_str!("../../../../keygen/fixtures/platform-uid.asc");
     const OTHER: &str = include_str!("../../../../keygen/fixtures/generated-clean.asc");
+
+    #[test]
+    fn disabling_a_scope_removes_its_active_view() {
+        let fixture =
+            Fixture(Path::new("/tmp").join(format!("kyriakon-wkd-{}", wkd::generation_id())));
+        fs::create_dir(&fixture.0).unwrap();
+        for name in ["enabled", "active"] {
+            fs::write(fixture.0.join(name), b"").unwrap();
+        }
+        withdraw_marker(&fixture.0).unwrap();
+        for name in ["enabled", "active"] {
+            assert!(!fixture.0.join(name).exists(), "{name} survived disable");
+        }
+    }
 
     struct Fixture(PathBuf);
 

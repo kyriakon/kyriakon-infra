@@ -174,12 +174,12 @@ pub fn restrict(cfg: &DrainConfig) -> Result<(), Transitions> {
     // The generated group vhosts WKD readiness reads; one domain's block is
     // what says its loopback route exists.
     unveil(&cfg.group_conf_dir, "r")?;
-    // Stripe's signing secret, read at the top of the webhook pass. The API key
-    // and the keyring publish token are not here: the drain passes their paths
-    // as argv to `stripe-api.sh` and `publish-mail-key.sh`, which read them
-    // after `execve` has dropped this process's unveils. This succeeds on a
-    // missing final component and fails on a missing directory, which keeps
-    // the startup diagnostic; only the probe is conditional.
+    // Stripe's signing secret, read at the top of the webhook pass. The
+    // restricted API key is not here: the drain passes its path as argv to
+    // `stripe-api.sh`, which reads it after `execve` has dropped this process's
+    // unveils. This succeeds on a missing final component and fails on a missing
+    // directory, which keeps the startup diagnostic; only the probe is
+    // conditional.
     unveil(&cfg.stripe_webhook_secret, "r")?;
     // The five mail tables. Each is replaced through a sibling candidate and a
     // `<name>.lock` kernel-flock file, so the containing directory needs read,

@@ -127,12 +127,6 @@ fn the_console_delete_removes_the_account_and_leaves_the_ledger_unlinkable() {
     assert!(log.contains("delete-user.sh secretary"), "{log}");
     assert!(log.contains("quota-apply --clear secretary"), "{log}");
     assert!(log.contains("gen-finger-page"), "{log}");
-    // The published set loses the key through the same token the approval
-    // published it with, so a name reused after the hold can publish again.
-    assert!(
-        log.contains("publish-mail-key.sh --remove secretary"),
-        "the published key was not removed: {log}"
-    );
 
     // The ledger is unchanged and still resolves to the token alone.
     assert_eq!(fix.read("ledger/payments.jsonl"), ledger_before);
@@ -261,117 +255,9 @@ fn the_page_close_and_the_console_delete_end_in_the_same_transition() {
     );
     assert!(console.scripts_log().contains("delete-user.sh secretary"));
     // The record has gone but the journal line remains, so a retry is accepted
-    // rather than refused as an unknown name, and the retry repeats the
-    // publication cleanup because the first pass may have died before it.
+    // rather than refused as an unknown name.
     let again = console.ctl(&["delete", "secretary"]);
     assert!(again.status.success(), "{}", body(&again));
-    assert_eq!(
-        console
-            .scripts_log()
-            .matches("publish-mail-key.sh --remove secretary")
-            .count(),
-        2,
-        "the retry did not remove the published key: {}",
-        console.scripts_log()
-    );
-}
-
-/// #1074: an automatic deletion whose forge call fails after `delete-user.sh`
-/// has removed the account directory has nothing left for `purge_closing` to
-/// enumerate. The journal's `applying` line is the durable marker: a later pass
-/// finishes the key removal once the forge recovers, and does not repeat the
-/// local destruction.
-#[test]
-fn a_failed_forge_after_the_account_is_gone_is_finished_by_a_later_pass() {
-    let fix = Fix::new("erasure-forge-retry");
-    approved_paid(&fix, "secretary", "cash");
-    fix.mail_key("secretary", "the box's copy of the mail key");
-    fix.file_close("secretary");
-    assert!(fix.drain().status.success());
-    let mut account = fix.account("secretary");
-    account["closing_until"] = json!(kyriakon_control_core::util::date_after_days(-1));
-    fix.write_account("secretary", &account);
-
-    // The forge is down for the unpublish, the step after `delete-user.sh` has
-    // removed the account directory. The pass reports the failure and keeps the
-    // journal's `applying` line.
-    fix.publish_fails();
-    let out = fix.drain();
-    assert!(out.status.success(), "{}", body(&out));
-    assert!(
-        !fix.dir.join("store/accounts/secretary").exists(),
-        "the account directory stayed"
-    );
-    assert!(
-        !fix.passwd_file().contains("secretary:"),
-        "the box account stayed: {}",
-        fix.passwd_file()
-    );
-    assert_eq!(
-        fix.scripts_log()
-            .matches("delete-user.sh secretary")
-            .count(),
-        1,
-        "the first pass did not run delete-user.sh once: {}",
-        fix.scripts_log()
-    );
-    assert!(
-        fix.dir.join("keyring/secretary.asc").exists(),
-        "the keyring entry went before the forge took the published key"
-    );
-    let outcomes: Vec<String> = fix
-        .journal()
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .filter(|line| line["kind"] == json!("delete"))
-        .map(|line| line["outcome"].as_str().unwrap_or_default().to_string())
-        .collect();
-    assert!(
-        outcomes.iter().any(|outcome| outcome == "applying")
-            && !outcomes.iter().any(|outcome| outcome == "applied"),
-        "the erasure did not stay pending: {outcomes:?}"
-    );
-
-    // The forge recovers, and the backoff has passed. A later pass has no
-    // account record to start from, so the journal is what it resumes.
-    fix.script(
-        "publish-mail-key.sh",
-        &format!(
-            "#!/bin/sh\necho \"publish-mail-key.sh $*\" >> '{}'\n",
-            fix.path("scripts.log")
-        ),
-    );
-    fix.age_failures();
-    let out = fix.drain();
-    assert!(out.status.success(), "{}", body(&out));
-    assert!(
-        !fix.dir.join("keyring/secretary.asc").exists(),
-        "the later pass did not finish the keyring removal"
-    );
-    assert_eq!(
-        fix.scripts_log()
-            .matches("publish-mail-key.sh --remove secretary")
-            .count(),
-        2,
-        "the later pass did not retry the published key: {}",
-        fix.scripts_log()
-    );
-    assert_eq!(
-        fix.scripts_log()
-            .matches("delete-user.sh secretary")
-            .count(),
-        1,
-        "the later pass repeated delete-user.sh: {}",
-        fix.scripts_log()
-    );
-    assert!(
-        fix.journal().lines().any(|line| {
-            let line: Value = serde_json::from_str(line).unwrap();
-            line["kind"] == json!("delete") && line["outcome"] == json!("applied")
-        }),
-        "the finished erasure was not recorded: {}",
-        fix.journal()
-    );
 }
 
 /// Closing a card-paying account stops the subscription when the closure is

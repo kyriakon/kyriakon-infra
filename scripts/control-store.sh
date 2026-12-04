@@ -33,7 +33,7 @@
 # runs as _onboard, so a root:wheel 0750 directory would make every page read as
 # missing; the group lets it read without letting it write.
 # `/etc/kyriakon/onboard/` is the drain's own root-only home for Stripe's
-# signing secret and the keyring publish token; it is not under the store root,
+# signing secret and restricted API key; it is not under the store root,
 # which is why it is created here too.
 #
 # The `_onboard` user is created by hand, never by this script: it is a

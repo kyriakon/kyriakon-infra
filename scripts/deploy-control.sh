@@ -524,7 +524,7 @@ die() { printf '%s: %s\n' "$0" "$*" >&2; exit 1; }
 # The scripts the drain runs, read from the install-set table's drain rows. The
 # set has to cover everything the drain's Rust invokes and what those scripts in
 # turn run, because they run from the drain's directory and nowhere else: it
-# invokes add-user.sh, provision-member.sh, delete-user.sh, publish-mail-key.sh,
+# invokes add-user.sh, provision-member.sh, delete-user.sh,
 # remove-upload-key.sh, stripe-api.sh, provision-group-web.sh,
 # provision-group-capsule.sh, provision-group-acme.sh, remove-group.sh and
 # reload-smtpd.sh directly, and those invoke quota-apply.sh,
@@ -593,7 +593,7 @@ fi
 
 say "build"
 # The rows for this deploy are in openbsd/packages.tsv, including rust, curl and
-# jq for the publish path, and gmid for the capsule socket directory.
+# jq for the Stripe API script, and gmid for the capsule socket directory.
 need_packages "$repo_dir/openbsd/packages.tsv" deploy-control.sh
 cargo build --release --manifest-path "$repo_dir/control/Cargo.toml"
 # The helper is its own build root so the control programs do not link pgp. It
@@ -961,26 +961,10 @@ fi
 # Stripe's webhook secret is the exception: a real secret cannot live in this
 # repository, so the card rail's ticket leaves that file as a paste by hand.
 
-# The keyring publish token, the other credential a deploy cannot generate: a
-# fine-grained token for the public repository with contents and pull requests
-# and nothing else, which publish-mail-key.sh opens an approved member's key
-# with. Like the webhook secret it is a paste by hand, so a box without it is
-# deployed rather than refused, and the publish path reports its own failure
-# until it is there. What is checked here is the shape the entry has to keep: a
-# token another local user could read is a token that can write the published
-# set, which is the repository the whole audit trail rests on.
-publish_token=/etc/kyriakon/onboard/keyring-publish-token
-if [ -e "$publish_token" ]; then
-	[ "$(stat -f '%Lp' "$publish_token")" = 600 ] \
-		|| die "$publish_token is not mode 600"
-	[ "$(stat -f '%Su' "$publish_token")" = root ] \
-		|| die "$publish_token is not owned by root"
-	printf 'kept the existing %s\n' "$publish_token"
-else
-	printf 'no %s yet, so an approval will report a failed publish until it is\n' "$publish_token"
-	printf 'there and the drift check will alert seven days later. Install one as root:\n'
-	printf '  doas install -m 600 -o root -g wheel <token-file> %s\n' "$publish_token"
-fi
+# The Git key publisher's token is retired, not installed: no key leaves the box
+# for a public repository any more. A box that still carries the old credential
+# keeps it until the operator revokes it at cutover; docs/runbook.md names that
+# step, and the deploy neither reads nor requires the file.
 
 # The tree the drain looks in, taken back from its own installed config, so the
 # install and the drain cannot disagree about the path. The scripts run from
