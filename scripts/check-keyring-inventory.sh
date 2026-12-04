@@ -423,23 +423,25 @@ self_test() {
 	run_case 'operator key missing despite a local pin' 1 'missing from the delivery keyring'
 
 	new_case health
-	mkdir "$case_dir/bin"
-	cat >"$case_dir/bin/curl" <<'EOF'
-#!/bin/sh
-for arg do conf=$arg; done
-cat "$conf" >"$INVENTORY_TEST_PING"
-EOF
-	chmod +x "$case_dir/bin/curl"
-	(
-		export INVENTORY_TEST_PING="$case_dir/ping"
-		export PATH="$case_dir/bin:$PATH"
-		export KEYRING_INVENTORY_HEALTHCHECKS_URL=https://example.invalid/health
-		run_case 'healthy liveness' 0 ''
-		grep -qxF 'url = "https://example.invalid/health"' "$case_dir/ping"
-		account alice "$alice"
-		run_case 'failed liveness' 1 'missing from the delivery keyring'
-		grep -qxF 'url = "https://example.invalid/health/fail"' "$case_dir/ping"
+	run_health_case() (
+		store_root="$case_dir/store"
+		keyring_dir="$case_dir/keyring"
+		operator_pin="$case_dir/operator-key.fingerprint"
+		passwd="$case_dir/passwd"
+		inventory="$case_dir/inventory.json"
+		health_url=https://example.invalid/health
+		# Stub the shared notifier in-process; lib.sh puts the real curl first on PATH.
+		ping_url() { printf '%s\n' "$1" >"$case_dir/ping"; }
+		trap - EXIT
+		run_check
 	)
+	run_health_case
+	grep -qxF 'https://example.invalid/health' "$case_dir/ping"
+	account alice "$alice"
+	rc=0
+	run_health_case >"$case_dir/out" 2>&1 || rc=$?
+	[ "$rc" -eq 1 ]
+	grep -qxF 'https://example.invalid/health/fail' "$case_dir/ping"
 	new_case missing
 	account alice "$alice"
 	run_case 'missing key' 1 'missing from the delivery keyring'
