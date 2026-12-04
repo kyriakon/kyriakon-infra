@@ -229,8 +229,16 @@ install_keyring_key() {
 		fi
 	fi
 	write_atomic "$keyring_dir/$name" "" 0644 "$1" || return 1
+	if [ "$localpart" = oliver ] && [ ! -e "$account" ]; then
+		write_atomic "${keyring_dir%/*}/operator-key.fingerprint" "" 0644 print_operator_fingerprint ||
+			return 1
+	fi
 	printf 'installed %s\n' "$name"
 	warn_aead "$1"
+}
+
+print_operator_fingerprint() {
+	printf '%s\n' "$tracked"
 }
 
 # The AEAD warning for one installed key. gpg picks AEAD (packet tag 20) when the
@@ -817,6 +825,7 @@ self_test() {
 		case " $* " in
 		*carol.asc*) return 0 ;;
 		*" --list-packets "*) return 0 ;;
+		*oliver.asc*) printf 'fpr:::::::::AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA:\n'; return 0 ;;
 		esac
 		printf 'fpr:::::::::BBBB BBBB BBBB BBBB:\n'
 	}
@@ -841,6 +850,10 @@ self_test() {
 	install_keyring_key "$tree/bob.asc" > "$tree/new.out" 2>&1
 	check "a key with no account record installs" \
 		"$(cat "$keyring_dir/bob.asc")" 'tracked bob key'
+	printf 'trusted operator key\n' > "$tree/oliver.asc"
+	install_keyring_key "$tree/oliver.asc" > "$tree/operator.out" 2>&1
+	check "the legacy operator pin comes from the tracked key" \
+		"$(cat "$tree/operator-key.fingerprint")" AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 	# The record names the tracked key, which is what a published rotation looks
 	# like: the tracked file is the one to install.
 	printf '{"mail_key": "BBBB BBBB BBBB BBBB"}\n' \

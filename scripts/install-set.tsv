@@ -33,6 +33,10 @@ lib/manifest.sh	/root/bin	-		mail	-	active
 lib/paths.sh	/root/bin	-		mail	-	active
 abuse-monitor.sh	/root/bin	*/15 * * * *		mail	-	active
 check-keyring-drift.sh	/root/bin	0 4 * * *	--box	mail	-	active
+# The local inventory compared against applied account records, independent of
+# the merged published set. Fifteen minutes after the drift check so one broken
+# keyring is two mails, not two at the same minute.
+check-keyring-inventory.sh	/root/bin	15 4 * * *		mail	-	active
 renew-acme.sh	/root/bin	0 3 * * *		mail	-	active
 backup.sh	/root/bin	30 2 * * *		mail	-	active
 # Monday, not Sunday. The run creates a box, restores the snapshot into it and
