@@ -236,6 +236,11 @@ impl Fix {
         // The rate fetch: unreachable by default, so no test reaches CoinGecko
         // unless it says which rate the source answers with.
         fix.rate_source(None);
+        let gpg = if std::path::Path::new("/usr/local/bin/gpg").exists() {
+            "/usr/local/bin/gpg"
+        } else {
+            "gpg"
+        };
         let cfg = format!(
             "store_root = \"{}\"\n\
              reserved = \"{}\"\n\
@@ -277,7 +282,7 @@ impl Fix {
              rate_endpoint = \"https://rates.example.invalid/simple/price\"\n\
              rates_fetch = \"{}\"\n\
              public_root = \"{}\"\n\
-             gpg = \"gpg\"\n\
+             gpg = \"{}\"\n\
              keygen_check = \"{}\"\n\
              proof_dir = \"{}\"\n",
             fix.path("store"),
@@ -304,6 +309,7 @@ impl Fix {
             fix.dir.display(),
             fix.path("bin/curl"),
             fix.path("home/www"),
+            gpg,
             kyriakon_control_core::mail::pgp::keygen_check_program(),
             fix.path("proofs"),
         );
