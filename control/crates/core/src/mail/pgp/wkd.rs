@@ -17,9 +17,55 @@ pub async fn wkd_certificate(
     fingerprint: &str,
     address: &str,
 ) -> Result<Option<(Vec<u8>, Option<u64>)>, Error> {
-    if !filter_safe_address(address) {
-        return Err(Error::WkdUnsupportedMailbox);
+    let (cert, raw, packets) = public_packets(armor)?;
+    if !cert.fingerprint.eq_ignore_ascii_case(fingerprint)
+        || !packets.iter().any(|packet| packet.tag == 13)
+    {
+        return Ok(None);
     }
+    certificate(gpg, &raw, &cert.fingerprint, address).await
+}
+
+pub fn refresh_export_fingerprint(armor: &str) -> Result<String, Error> {
+    let armor = armor.trim();
+    if !armor.starts_with(super::BEGIN) || !armor.ends_with(super::END) {
+        return Err(Error::NotArmoured);
+    }
+    public_packets(armor).map(|(cert, _, _)| cert.fingerprint)
+}
+
+/// Retain only requested identities in durable refresh state. The original
+/// upload and its digest are needed only while proving the signing challenge.
+pub fn refresh_evidence(armor: &str, addresses: &[String]) -> Result<String, Error> {
+    let (_, _, packets) = public_packets(armor)?;
+    let mut bytes = Vec::new();
+    let mut keep = false;
+    for packet in &packets {
+        if packet.tag != 2 {
+            keep = matches!(packet.tag, 6 | 14)
+                || packet.tag == 13
+                    && std::str::from_utf8(&packet.body)
+                        .is_ok_and(|uid| addresses.iter().any(|address| uid_matches(uid, address)));
+        }
+        if keep {
+            append_packet(&mut bytes, packet);
+        }
+    }
+    let mut result = format!("{}\n\n", super::BEGIN);
+    let mut base64 = super::base64_encode(&bytes);
+    while !base64.len().is_multiple_of(4) {
+        base64.push('=');
+    }
+    for line in base64.as_bytes().chunks(64) {
+        result.push_str(std::str::from_utf8(line).expect("base64 is ASCII"));
+        result.push('\n');
+    }
+    result.push_str(super::END);
+    result.push('\n');
+    Ok(result)
+}
+
+fn public_packets(armor: &str) -> Result<(super::Cert, Vec<u8>, Vec<super::Packet>), Error> {
     if armor.len() > MAX_KEY {
         return Err(Error::WkdCertificateTooLarge {
             size: armor.len(),
@@ -32,9 +78,6 @@ pub async fn wkd_certificate(
         return Err(Error::WkdPrivateKeyArmor);
     }
     let (cert, raw, incoming) = inspected_packets(armor)?;
-    if !cert.fingerprint.eq_ignore_ascii_case(fingerprint) {
-        return Ok(None);
-    }
     if incoming.first().map(|packet| packet.tag) != Some(6) {
         return Err(Error::WkdInputMissingLeadingPrimary);
     }
@@ -44,10 +87,18 @@ pub async fn wkd_certificate(
     {
         return Err(Error::WkdUnexpectedInputPacket { tag: packet.tag });
     }
-    if !incoming.iter().any(|packet| packet.tag == 13) {
-        return Ok(None);
+    Ok((cert, raw, incoming))
+}
+
+async fn certificate(
+    gpg: &str,
+    raw: &[u8],
+    fingerprint: &str,
+    address: &str,
+) -> Result<Option<(Vec<u8>, Option<u64>)>, Error> {
+    if !filter_safe_address(address) {
+        return Err(Error::WkdUnsupportedMailbox);
     }
-    drop(incoming);
     let home = ScratchHome::new()?;
     let stop = Instant::now() + GPG_TIMEOUT;
     // A real import verifies self-signatures and bindings before any filtering.
@@ -66,7 +117,7 @@ pub async fn wkd_certificate(
             "import-show",
             "--import",
         ],
-        Some(&raw),
+        Some(raw),
     )
     .await?;
     let imported = std::str::from_utf8(&imported).map_err(|source| Error::WkdListingNotUtf8 {
@@ -78,7 +129,7 @@ pub async fn wkd_certificate(
         fields.next() == Some("[GNUPG:]")
             && fields.next() == Some("IMPORT_OK")
             && fields.next() == Some("1")
-            && fields.next() == Some(cert.fingerprint.as_str())
+            && fields.next() == Some(fingerprint)
     }) {
         // IMPORT_RES count, no_user_id, imported. No self-certified UID survived import.
         if imported
@@ -89,8 +140,7 @@ pub async fn wkd_certificate(
         }
         return Err(Error::WkdExpectedCertificateNotImported);
     }
-    let Some(original_until) =
-        valid_until(imported, &cert.fingerprint, None, Some(address), now_secs())?
+    let Some(original_until) = valid_until(imported, fingerprint, None, Some(address), now_secs())?
     else {
         return Ok(None);
     };
@@ -107,13 +157,13 @@ pub async fn wkd_certificate(
             "--export-filter",
             &filter,
             "--export",
-            &cert.fingerprint,
+            fingerprint,
         ],
         None,
     )
     .await?;
     let filtered = packets(&binary).ok_or(Error::PacketStructureUnreadable)?;
-    if single_fingerprint(&filtered)? != cert.fingerprint {
+    if single_fingerprint(&filtered)? != fingerprint {
         return Err(Error::WkdExportFingerprintChanged);
     }
     let mut uid_count = 0;
@@ -151,7 +201,7 @@ pub async fn wkd_certificate(
     })?;
     let Some(filtered_until) = valid_until(
         listed,
-        &cert.fingerprint,
+        fingerprint,
         Some(uid_count),
         Some(address),
         now_secs(),
@@ -163,10 +213,8 @@ pub async fn wkd_certificate(
     Ok((until > now_secs()).then_some((binary, (until != NEVER).then_some(until))))
 }
 
-/// Verify a same-fingerprint refresh export against the authoritative delivery
-/// key before it may add identities to WKD. The export may add User IDs, but its
-/// encryption subkeys must be the ones delivery already uses: otherwise the
-/// published answer would invite mail to material the box never installed.
+/// Add only the requested self-certified identities to the authoritative key.
+/// Neither direct-key packets nor subkey bindings from the upload enter the answer.
 pub async fn refresh_certificate(
     gpg: &str,
     authority: &str,
@@ -174,22 +222,129 @@ pub async fn refresh_certificate(
     fingerprint: &str,
     address: &str,
 ) -> Result<Option<(Vec<u8>, Option<u64>)>, Error> {
-    let (_, _, authority_packets) = inspected_packets(authority)?;
-    let (cert, _, export_packets) = inspected_packets(export)?;
-    if !cert.fingerprint.eq_ignore_ascii_case(fingerprint) {
+    let (current, authoritative, authority_packets) = public_packets(authority)?;
+    let (proposed, export, export_packets) = public_packets(export)?;
+    if !current.fingerprint.eq_ignore_ascii_case(fingerprint)
+        || proposed.fingerprint != current.fingerprint
+    {
         return Ok(None);
     }
-    let subkeys = |packets: &[super::Packet]| {
-        packets
+    let fingerprint = current.fingerprint.as_str();
+    let subkeys = |packet: &super::Packet| packet.tag == 14;
+    if !authority_packets
+        .iter()
+        .filter(|p| subkeys(p))
+        .map(|p| &p.body)
+        .eq(export_packets
             .iter()
-            .filter(|packet| packet.tag == 14)
-            .map(|packet| packet.body.clone())
-            .collect::<Vec<_>>()
-    };
-    if subkeys(&authority_packets) != subkeys(&export_packets) {
+            .filter(|p| subkeys(p))
+            .map(|p| &p.body))
+    {
         return Err(Error::WkdRefreshSubkeysChanged);
     }
-    wkd_certificate(gpg, export, fingerprint, address).await
+    let Some((certified, _)) = certificate(gpg, &export, fingerprint, address).await? else {
+        return Ok(None);
+    };
+    let matches = |packet: &super::Packet| {
+        packet.tag == 13
+            && std::str::from_utf8(&packet.body).is_ok_and(|uid| uid_matches(uid, address))
+    };
+    if authority_packets.iter().any(matches) {
+        // An existing UID's self-signatures, including revocations, belong to delivery.
+        return certificate(gpg, &authoritative, fingerprint, address).await;
+    }
+    let home = ScratchHome::new()?;
+    let stop = Instant::now() + GPG_TIMEOUT;
+    let authoritative_listing = key_listing(gpg, &home, stop, &authoritative).await?;
+    let Some(authoritative_until) = valid_until(
+        &authoritative_listing,
+        fingerprint,
+        None,
+        Some(address),
+        now_secs(),
+    )?
+    else {
+        return Ok(None);
+    };
+    let certified = packets(&certified).ok_or(Error::PacketStructureUnreadable)?;
+    let mut candidate = Vec::with_capacity(authoritative.len());
+    let mut inserted = false;
+    for packet in &authority_packets {
+        if packet.tag == 14 && !inserted {
+            append_uids(&mut candidate, &certified);
+            inserted = true;
+        }
+        append_packet(&mut candidate, packet);
+    }
+    if !inserted {
+        append_uids(&mut candidate, &certified);
+    }
+    let Some((answer, expires)) = certificate(gpg, &candidate, fingerprint, address).await? else {
+        return Ok(None);
+    };
+    let answer_listing = key_listing(gpg, &home, stop, &answer).await?;
+    if key_policy(&answer_listing) != key_policy(&authoritative_listing) {
+        return Err(Error::WkdRefreshKeyPolicyChanged);
+    }
+    let until = authoritative_until.min(expires.unwrap_or(NEVER));
+    Ok((until > now_secs()).then_some((answer, (until != NEVER).then_some(until))))
+}
+
+fn append_packet(out: &mut Vec<u8>, packet: &super::Packet) {
+    out.extend([0xc0 | packet.tag, 255]);
+    out.extend((packet.body.len() as u32).to_be_bytes());
+    out.extend(&packet.body);
+}
+
+fn append_uids(out: &mut Vec<u8>, certified: &[super::Packet]) {
+    let mut in_uid = false;
+    for packet in certified {
+        if packet.tag != 2 {
+            in_uid = packet.tag == 13;
+        }
+        if in_uid {
+            append_packet(out, packet);
+        }
+    }
+}
+
+async fn key_listing(
+    gpg: &str,
+    home: &ScratchHome,
+    stop: Instant,
+    certificate: &[u8],
+) -> Result<String, Error> {
+    let listing = run(
+        gpg,
+        home,
+        stop,
+        WkdGpgStage::InspectExport,
+        &["--with-colons", "--with-sig-check", "--show-keys"],
+        Some(certificate),
+    )
+    .await?;
+    String::from_utf8(listing).map_err(|error| Error::WkdListingNotUtf8 {
+        stage: WkdGpgStage::InspectExport,
+        source: error.utf8_error(),
+    })
+}
+
+fn key_policy(listing: &str) -> Vec<(&str, &str, &str, &str)> {
+    listing
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split(':');
+            let kind = fields.next()?;
+            if !matches!(kind, "pub" | "sub") {
+                return None;
+            }
+            let validity = fields.next()?;
+            let key_id = fields.nth(2)?;
+            let expires = fields.nth(1)?;
+            let capabilities = fields.nth(3)?;
+            Some((validity, key_id, expires, capabilities))
+        })
+        .collect()
 }
 
 async fn run(

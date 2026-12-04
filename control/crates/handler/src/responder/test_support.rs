@@ -53,6 +53,8 @@ pub(crate) fn handler_config(dir: &Path) -> config::Config {
     config::Config {
         store_root: dir.to_str().unwrap().to_string(),
         virtuals: dir.join("virtuals").to_str().unwrap().to_string(),
+        public_root: dir.join("www").to_str().unwrap().to_string(),
+        keyring_dir: dir.join("keys").to_str().unwrap().to_string(),
         reserved: crate_dir
             .join("reserved-usernames.txt")
             .to_str()

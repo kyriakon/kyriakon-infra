@@ -80,6 +80,10 @@ pub struct Config {
     /// addresses that route to the signed-in mailbox for a WKD refresh.
     #[serde(default = "virtuals")]
     pub virtuals: String,
+    #[serde(default = "public_root")]
+    pub public_root: String,
+    #[serde(default = "keyring_dir")]
+    pub keyring_dir: String,
     /// The directory of mirrored capsule pages, 0644 at the top of the store:
     /// the terms, the acceptable use policy, the privacy notice and the key
     /// walkthrough, rendered to gemtext by `scripts/render-docs.sh --gemini` and
@@ -400,6 +404,10 @@ fn virtuals() -> String {
 
 fn public_root() -> String {
     "/home/www".to_string()
+}
+
+fn keyring_dir() -> String {
+    "/etc/kyriakon/keys".to_string()
 }
 
 fn bounce_dir() -> String {

@@ -260,16 +260,7 @@ impl Store {
     /// not a root-only record.
     pub async fn wkd_challenge(&self, id: &str) -> Result<Option<String>, Error> {
         check_name(id)?;
-        let path = self.root.join("wkd-refresh").join(format!("{id}.json"));
-        match tokio::fs::read_to_string(&path).await {
-            Ok(text) => Ok(Some(text)),
-            Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(source) => Err(Error::Io {
-                action: Action::Read,
-                path,
-                source,
-            }),
-        }
+        self.record_text(&format!("wkd-refresh/{id}.json")).await
     }
 
     pub async fn file_wkd_challenge(&self, id: &str, bytes: &[u8]) -> Result<(), Error> {
@@ -280,16 +271,31 @@ impl Store {
 
     pub async fn remove_wkd_challenge(&self, id: &str) -> Result<(), Error> {
         check_name(id)?;
-        let path = self.root.join("wkd-refresh").join(format!("{id}.json"));
-        match tokio::fs::remove_file(&path).await {
-            Ok(()) => Ok(()),
-            Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(source) => Err(Error::Io {
-                action: Action::Remove,
-                path,
-                source,
-            }),
-        }
+        self.remove("wkd-refresh", &format!("{id}.json")).await
+    }
+
+    pub async fn wkd_result(&self, id: &str) -> Result<Option<crate::wkd::RefreshResult>, Error> {
+        check_name(id)?;
+        self.typed_record(&format!("wkd-refresh/{id}.result")).await
+    }
+
+    pub async fn write_wkd_result(
+        &self,
+        id: &str,
+        result: &crate::wkd::RefreshResult,
+    ) -> Result<(), Error> {
+        check_name(id)?;
+        let bytes = serde_json::to_vec(result).map_err(|source| Error::Encode {
+            what: "the WKD refresh result",
+            source,
+        })?;
+        self.write_record_owned(
+            "wkd-refresh",
+            &format!("{id}.result"),
+            &bytes,
+            self.dir_owner("wkd-refresh"),
+        )
+        .await
     }
 
     /// The verified refresh state beside the account record. Root-only: it
@@ -306,23 +312,6 @@ impl Store {
             text.as_bytes(),
         )
         .await
-    }
-
-    pub async fn remove_wkd_refresh(&self, username: &str) -> Result<(), Error> {
-        let path = self
-            .root
-            .join("accounts")
-            .join(username)
-            .join("wkd-refresh.json");
-        match tokio::fs::remove_file(&path).await {
-            Ok(()) => Ok(()),
-            Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(source) => Err(Error::Io {
-                action: Action::Remove,
-                path,
-                source,
-            }),
-        }
     }
 
     /// One group record, `groups/<domain>/group.json`.

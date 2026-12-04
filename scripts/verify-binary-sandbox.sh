@@ -159,7 +159,7 @@ make_fixture() {
 	mkdir -p "$tree/store/accounts/alice" "$tree/store/applications" \
 		"$tree/store/intents" "$tree/store/sessions" "$tree/store/groups" \
 		"$tree/store/pages" "$tree/proofs" "$tree/run" "$tree/www/example.test/www" \
-		"$tree/static-hosts" "$tree/keyring" "$tree/gpg" "$tree/mail" \
+		"$tree/www/wkd" "$tree/static-hosts" "$tree/keyring" "$tree/gpg" "$tree/mail" \
 		"$tree/logs" "$tree/state" || return 1
 
 	cp "$reserved_src" "$tree/store/reserved-usernames.txt"
@@ -172,6 +172,7 @@ make_fixture() {
 "rail":"no_charge","no_charge":true,"created_at":"2026-09-30T09:00:00Z","certificates":[],"mail_key":"AAAA"}
 ACCOUNT
 	printf 'kyriakon.net\n' > "$tree/mail/mail_from"
+	printf 'alice@kyriakon.net: alice\n' > "$tree/mail/virtuals"
 	cp "$fixture_key" "$tree/keyring/alice.asc"
 	chmod 700 "$tree/gpg"
 }
@@ -186,6 +187,9 @@ handler_config() {
 		-e "s|^catalogue = .*|catalogue = \"$tree/store/catalogue.toml\"|" \
 		-e "s|^pages = .*|pages = \"$tree/store/pages\"|" \
 		-e "s|^proof_dir = .*|proof_dir = \"$tree/proofs\"|" \
+		-e "s|^virtuals = .*|virtuals = \"$tree/mail/virtuals\"|" \
+		-e "s|^public_root = .*|public_root = \"$tree/www\"|" \
+		-e "s|^keyring_dir = .*|keyring_dir = \"$tree/keyring\"|" \
 		-e "s|^httpd_socket = .*|httpd_socket = \"$tree/run/httpd.sock\"|" \
 		-e "s|^gemini_socket = .*|gemini_socket = \"$tree/run/gemini.sock\"|" \
 		-e "s|^portal_socket = .*|portal_socket = \"$tree/run/portal.sock\"|" \

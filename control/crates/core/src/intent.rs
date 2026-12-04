@@ -371,6 +371,8 @@ pub struct MailKeyIntent {
     /// signed. Empty for every other action.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub challenge: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub session_binding: String,
 }
 
 /// A `test-mail` intent: the page's "Send a test encrypted email", filed by the

@@ -121,6 +121,17 @@ impl Stamp {
             changed: (meta.ctime(), meta.ctime_nsec()),
         })
     }
+
+    pub fn binding(&self) -> String {
+        let Stamp {
+            device,
+            inode,
+            bytes,
+            modified: (mtime, mns),
+            changed: (ctime, cns),
+        } = self;
+        refresh_digest(format!("{device}:{inode}:{bytes}:{mtime}:{mns}:{ctime}:{cns}").as_bytes())
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -153,10 +164,14 @@ pub struct RefreshChallenge {
     pub version: u32,
     pub request: String,
     pub account: String,
+    pub session_binding: String,
+    #[serde(default)]
+    pub group_instance: Option<String>,
     pub instance: String,
     pub primary: String,
     pub addresses: Vec<String>,
     pub digest: String,
+    pub routes_binding: String,
     pub expires: u64,
     pub export: String,
     pub payload: String,
@@ -178,6 +193,129 @@ pub struct RefreshState {
     pub digest: String,
     pub export: String,
     pub accepted_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_instance: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authorization: Option<RefreshAuthorization>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub previous: Vec<RefreshState>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub retired: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct RefreshAuthorization {
+    pub intent: String,
+    pub session_binding: String,
+    pub signature_digest: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RefreshResult {
+    pub account: String,
+    pub instance: String,
+    pub session_binding: String,
+    pub delete_after: u64,
+    pub outcome: RefreshOutcome,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RefreshOutcome {
+    Refused(String),
+    Accepted {
+        request: String,
+        addresses: Vec<String>,
+    },
+}
+
+pub const MAX_REFRESH_SIGNATURE: usize = 16 * 1024;
+
+pub fn detached_signature_form(value: &str) -> bool {
+    value.len() <= MAX_REFRESH_SIGNATURE
+        && value.starts_with("-----BEGIN PGP SIGNATURE-----")
+        && value.ends_with("-----END PGP SIGNATURE-----")
+        && value.matches("-----BEGIN PGP ").count() == 1
+}
+
+/// Match the exact route rules used for WKD, rather than the SMTP fallback.
+pub fn refresh_route(username: &str, group: Option<&str>, address: &str, target: &str) -> bool {
+    let Some((local, domain)) = address.split_once('@') else {
+        return false;
+    };
+    match group {
+        None => domain == DOMAIN && local == username && target == username,
+        Some(group) => {
+            domain == group
+                && crate::flow::validate::address_localpart_shape(local).is_none()
+                && target.trim().split('+').next() == Some(username)
+        }
+    }
+}
+
+/// A status refers to a completed batch in the healthy current view, not a
+/// generation that happened to contain the same addresses at an earlier time.
+pub fn refresh_served(
+    root: &Path,
+    sources: &Sources,
+    domain: &str,
+    account: &str,
+    request: &str,
+    addresses: &[String],
+) -> bool {
+    let check = || -> io::Result<bool> {
+        let dir = directory(root, domain);
+        if !valid_generation(request) || addresses.is_empty() || !enabled(&dir)? {
+            return Ok(false);
+        }
+        let path = dir.join("active");
+        let stamp = Stamp::of(&path)?;
+        let active: Active = read_json(&path)?;
+        if !valid_generation(&active.generation) {
+            return Ok(false);
+        }
+        let stage = dir.join(&active.generation);
+        if !fs::symlink_metadata(&stage)?.is_dir() {
+            return Ok(false);
+        }
+        let mut deadline: u64 = read_json(&stage.join(format!("{request}.refresh")))?;
+        let key_stamp = Stamp::of(&sources.key(account))?;
+        deadline = deadline.min(active.checked_until);
+        for address in addresses {
+            let Some((local, address_domain)) = address.split_once('@') else {
+                return Ok(false);
+            };
+            if address_domain != domain {
+                return Ok(false);
+            }
+            let hash = hash(local);
+            match fs::symlink_metadata(stage.join(format!("{hash}.fault"))) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                _ => return Ok(false),
+            }
+            let entry: Entry = read_json(&stage.join(format!("{hash}.json")))?;
+            let len = open_regular(&stage.join(format!("{hash}.pgp")))?
+                .metadata()?
+                .len();
+            if entry.account != account
+                || entry.source != key_stamp
+                || len == 0
+                || len > MAX_KEY as u64
+            {
+                return Ok(false);
+            }
+            deadline = deadline.min(entry.expires_at.unwrap_or(u64::MAX));
+        }
+        let now = time::OffsetDateTime::now_utc().unix_timestamp().max(0) as u64;
+        Ok(now < deadline
+            && Stamp::of(&sources.virtuals)? == active.virtuals
+            && Stamp::of(&sources.key(account))? == key_stamp
+            && enabled(&dir)?
+            && Stamp::of(&path)? == stamp)
+    };
+    check().unwrap_or(false)
 }
 
 /// The hex SHA-256 of the exact accepted public-export bytes.
@@ -191,21 +329,16 @@ pub fn refresh_digest(bytes: &[u8]) -> String {
     out
 }
 
-/// The text a member signs. `addresses` must already be canonical: sorted and
-/// deduplicated by the caller, so the handler and the drain can rebuild it.
-pub fn refresh_payload(
-    request: &str,
-    account: &str,
-    instance: &str,
-    primary: &str,
-    addresses: &[String],
-    digest: &str,
-    expires: u64,
-) -> String {
-    format!(
-        "kyriakon-wkd-refresh:{REFRESH_VERSION}\nrequest:{request}\naccount:{account}\ninstance:{instance}\nprimary:{primary}\naddresses:{}\ndigest:{digest}\nexpires:{expires}\n",
-        addresses.join(",")
-    )
+impl RefreshChallenge {
+    /// The exact bytes to sign, with the address set sorted and deduplicated.
+    pub fn signing_payload(&self) -> String {
+        format!(
+            "kyriakon-wkd-refresh:{}\nrequest:{}\naccount:{}\ninstance:{}\ngroup-instance:{}\nsession:{}\nprimary:{}\naddresses:{}\ndigest:{}\nroutes:{}\nexpires:{}\n",
+            self.version, self.request, self.account, self.instance,
+            self.group_instance.as_deref().unwrap_or_default(), self.session_binding,
+            self.primary, self.addresses.join(","), self.digest, self.routes_binding, self.expires,
+        )
+    }
 }
 
 pub fn open_regular(path: &Path) -> io::Result<File> {
@@ -239,35 +372,28 @@ mod tests {
 
     #[test]
     fn a_refresh_payload_covers_every_bound_fact() {
-        let addresses = vec!["a@example.org".to_string(), "b@example.org".to_string()];
-        let digest = refresh_digest(b"export");
-        let payload = refresh_payload(
-            "01ARZ3NDEKTSV4RRFFQ69G5FAV",
-            "alice",
-            "2026-01-01T00:00:00Z",
-            "ABC",
-            &addresses,
-            &digest,
-            100,
-        );
-        assert_eq!(
-            payload,
-            format!(
-                "kyriakon-wkd-refresh:1\nrequest:01ARZ3NDEKTSV4RRFFQ69G5FAV\naccount:alice\ninstance:2026-01-01T00:00:00Z\nprimary:ABC\naddresses:a@example.org,b@example.org\ndigest:{digest}\nexpires:100\n"
-            )
-        );
-        assert_ne!(
-            payload,
-            refresh_payload(
-                "01ARZ3NDEKTSV4RRFFQ69G5FAV",
-                "alice",
-                "2026-01-01T00:00:00Z",
-                "ABC",
-                &addresses,
-                &refresh_digest(b"other"),
-                100,
-            )
-        );
+        let mut challenge = RefreshChallenge {
+            version: REFRESH_VERSION,
+            request: generation_id(),
+            account: "alice".into(),
+            instance: "2026-01-01T00:00:00Z".into(),
+            group_instance: Some("2025-01-01T00:00:00Z".into()),
+            session_binding: refresh_digest(b"first login"),
+            primary: "ABC".into(),
+            addresses: vec!["a@example.org".into(), "b@example.org".into()],
+            digest: refresh_digest(b"export"),
+            routes_binding: refresh_digest(b"route witness"),
+            expires: 100,
+            export: "export".into(),
+            payload: String::new(),
+        };
+        let payload = challenge.signing_payload();
+        assert!(payload.contains("\naddresses:a@example.org,b@example.org\n"));
+        challenge.session_binding = refresh_digest(b"second login");
+        assert_ne!(payload, challenge.signing_payload());
+        let payload = challenge.signing_payload();
+        challenge.digest = refresh_digest(b"other");
+        assert_ne!(payload, challenge.signing_payload());
         assert_eq!(
             refresh_digest(b"abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"

@@ -1271,6 +1271,15 @@ pub async fn group_address(
                 Some(&key),
             )
             .await?;
+            if let Some(previous) = current
+                .as_deref()
+                .filter(|previous| *previous != intent.mailbox)
+            {
+                let mailbox = previous.trim().split('+').next().unwrap_or_default();
+                if validate::username_shape(mailbox).is_none() {
+                    crate::wkd::retire_refreshes(store, mailbox, Some(&entry)).await;
+                }
+            }
             repoint_table_line(&cfg.virtuals, &entry, &intent.mailbox)?;
             // The sender identity moves with the route: off the shared
             // mailbox's line and onto the new mailbox's, which may have no line
