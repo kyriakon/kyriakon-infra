@@ -60,6 +60,22 @@ pub fn refresh_evidence(armor: &str, addresses: &[String]) -> Result<String, Err
         result.push_str(std::str::from_utf8(line).expect("base64 is ASCII"));
         result.push('\n');
     }
+    // GnuPG 2.4 misreads some unpadded v4 blocks without the CRC. V6 omits it.
+    if packets[0].body.first() == Some(&4) {
+        let mut crc = 0x00B7_04CEu32;
+        for byte in bytes {
+            crc ^= u32::from(byte) << 16;
+            for _ in 0..8 {
+                crc <<= 1;
+                if crc & 0x0100_0000 != 0 {
+                    crc ^= 0x0186_4CFB;
+                }
+            }
+        }
+        result.push('=');
+        result.push_str(&super::base64_encode(&crc.to_be_bytes()[1..]));
+        result.push('\n');
+    }
     result.push_str(super::END);
     result.push('\n');
     Ok(result)
