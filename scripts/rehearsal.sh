@@ -9,7 +9,10 @@
 # with restic + jq installed and read-only storage credentials:
 #   RESTIC_REPOSITORY          sftp:…
 #   RESTIC_PASSWORD_FILE       mode-0600 password file
-#   REHEARSAL_HEALTHCHECKS_URL Healthchecks ping URL for the ~90-day check (optional)
+#   RESTORE_SNAPSHOT_ID      full ID of the selected snapshot
+#   RESTORE_RECOVERY_RECORD  private current fingerprint observation
+#   RESTORE_RECOVERY_MANIFEST   independent operator attestation for that snapshot
+#   REHEARSAL_HEALTHCHECKS_URL   Healthchecks ping URL for the quarterly check
 #
 # The script restores the whole snapshot into the box's live paths, /home and the
 # state beside it (/etc/mail, /etc/kyriakon, the account database, the generated
@@ -36,6 +39,30 @@ fi
 
 : "${RESTIC_REPOSITORY:?RESTIC_REPOSITORY is required}"
 : "${RESTIC_PASSWORD_FILE:?RESTIC_PASSWORD_FILE is required}"
+: "${RESTORE_SNAPSHOT_ID:?RESTORE_SNAPSHOT_ID is required}"
+: "${RESTORE_RECOVERY_RECORD:?RESTORE_RECOVERY_RECORD is required}"
+: "${RESTORE_RECOVERY_MANIFEST:?RESTORE_RECOVERY_MANIFEST is required}"
+case "$RESTORE_SNAPSHOT_ID" in *[!0-9a-f]*) exit 2 ;; esac
+[ "${#RESTORE_SNAPSHOT_ID}" -eq 64 ] || exit 2
+export RESTORE_SNAPSHOT_ID RESTORE_RECOVERY_RECORD RESTORE_RECOVERY_MANIFEST
+
+for pkg in gpg jq; do
+	command -v "$pkg" >/dev/null || { printf '%s is required (pkg_add gnupg jq)\n' "$pkg" >&2; exit 1; }
+done
+for service in smtpd dovecot httpd relayd kyriakon_control kyriakon_control_static; do
+	if rcctl check "$service" >/dev/null 2>&1; then
+		printf 'stop and disable %s on the isolated restore box first\n' "$service" >&2
+		exit 1
+	fi
+done
+if crontab -l 2>/dev/null | awk '
+	!/^[[:space:]]*#/ && /kyriakon-control-drain|\/kyriakon-drain([[:space:]]|$)/ { found = 1 }
+	END { exit !found }'; then
+	printf 'remove the drain cron entry on the isolated restore box first\n' >&2
+	exit 1
+fi
+recovery_path -f "$RESTORE_RECOVERY_RECORD" root 600
+recovery_path -f "$RESTORE_RECOVERY_MANIFEST" root 600
 
 # restic caches repository metadata under $HOME, and cron hands these scripts
 # HOME=/var/log, so the cache would sit in the log directory instead. All three
@@ -48,29 +75,29 @@ export RESTIC_CACHE_DIR
 trap 'hc_fail "${REHEARSAL_HEALTHCHECKS_URL:-}"' ERR
 
 # --target / puts /home/... back under the box's real /home paths.
-restic restore latest --target / --no-lock
+restic restore "$RESTORE_SNAPSHOT_ID" --target / --no-lock
 
 # libc reads /etc/pwd.db and /etc/spwd.db, not /etc/master.passwd, so the restored
 # account database is invisible to sshd, dovecot and smtpd until it is rebuilt.
 # -p writes the /etc/passwd that carries no password hashes.
+recovery_path -f /etc/master.passwd root 600
 pwd_mkdb -p /etc/master.passwd
 printf 'password databases rebuilt from the restored /etc/master.passwd\n'
 
-# The backup leaves the ACME pairs out (#1151), so a restored box has the
-# generated blocks and the queue but no pair for a name whose request had
-# closed. Refiling those here is what lets the ordinary queue lane make the box
-# serve the right certificate again. The capsule pair is in the backup and is
-# not touched by this.
-ksh "$script_dir/acme-queue.sh" --reconcile
+# The drain and responders must not run against an unverified restore.
+KYRIAKON_ENV=/dev/null ksh "$script_dir/seed-keyring.sh" --reconcile
+
+# Do not replay the production certificate queue during an isolated rehearsal.
+printf 'verified restored snapshot %s\n' "$RESTORE_SNAPSHOT_ID"
 
 printf '\nrestore complete — now the manual full-dress steps:\n'
 cat <<'EOF'
-1. start daemons:  rcctl start smtpd dovecot httpd gmid
+1. deploy the isolated mail stack with --no-git-seed=restore as in docs/runbook.md
 2. git repos:      ssh -T git@<box> and clone a test pass repo (git-shell path)
 3. mail round-trip: send to you@example.invalid from an EXTERNAL mailbox, read it
    back over IMAP with a PGP client — ciphertext on disk, decrypt client-side
 4. confirm MX/PTR still point at THIS box for the rehearsal window, then revert
-5. record the run: date, snapshot id (restic snapshots latest), what passed/failed
+5. record the run: date, the pinned snapshot ID printed above, and what passed
 6. mark the quarter done: curl the REHEARSAL_HEALTHCHECKS_URL (only after all
    of the above pass — this is what stops the ~90-day reminder)
 EOF

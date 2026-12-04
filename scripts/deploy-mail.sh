@@ -6,7 +6,7 @@
 # steps.
 #
 # Usage:
-#   doas ksh deploy-mail.sh [repo_dir]
+#   doas ksh deploy-mail.sh [--no-git-seed=empty|--no-git-seed=restore] [repo_dir]
 #
 #   repo_dir   checkout to install from; defaults to /usr/local/src/kyriakon-infra
 #
@@ -34,7 +34,7 @@
 
 set -euo pipefail
 
-repo_dir="${1:-/usr/local/src/kyriakon-infra}"
+key_seed=git
 
 # Everything this installs lives under /usr/local, and doas, cron and rcctl all
 # hand over a minimal PATH, so set it explicitly instead of trusting the caller.
@@ -409,6 +409,63 @@ lmtp_listener_ok() {
 		exit bad
 	}
 	' "$file" >/dev/null
+}
+
+verify_deploy_delivery() {
+	typeset mode="$1" passwd_file="$2" home shell owner d probe_key probe_cmd
+	case "$mode" in
+	empty)
+		printf 'encryptor probe skipped: the isolated install has no provisioned mailbox\n'
+		return 0
+		;;
+	restore)
+		printf 'encryptor probe deferred: send fixture mail to the expected restored address and decrypt it as described in the recovery runbook\n'
+		return 0
+		;;
+	esac
+
+	home=$(awk -F: '$1 == "oliver" { print $6 }' "$passwd_file")
+	[ -n "$home" ] || { printf 'cannot read the home directory for oliver from /etc/passwd\n' >&2; return 1; }
+	shell=$(awk -F: '$1 == "oliver" { print $7 }' "$passwd_file")
+	if [ "$shell" = /sbin/nologin ]; then
+		chsh -s /bin/ksh oliver || return 1
+		shell=/bin/ksh
+		printf 'set oliver shell to /bin/ksh (operator account, not a standard-tier one)\n'
+	fi
+
+	# Dovecot also needs to write its UID list and indexes at the Maildir root.
+	for d in "$home/Maildir" "$home/Maildir/cur" "$home/Maildir/new" "$home/Maildir/tmp"; do
+		install -d -m 0700 -o oliver -g oliver "$d" &&
+			chown oliver:oliver "$d" || return 1
+	done
+	owner=$(stat -f '%Su' "$home/Maildir") || return 1
+	[ "$owner" = oliver ] || { printf 'Maildir root is owned by %s, not oliver; Dovecot cannot open INBOX\n' "$owner" >&2; return 1; }
+	printf 'Maildir: %s/Maildir (owner %s, shell %s)\n' "$home" "$owner" "$shell"
+
+	# The save path runs the encryptor as the mailbox user, not as root.
+	probe_key="$keyring_dir/oliver.asc"
+	probe_cmd="test -x '$encrypt_bin' &&
+		test -x '$keyring_dir' &&
+		test -r '$probe_key' || exit 1
+		d=\$(mktemp -d) || exit 1
+		printf 'From: deploy-check@example.invalid\n\nprobe\n' |
+			'$encrypt_bin' encrypt --user oliver --keyring '$keyring_dir' --gpg-home \"\$d\" >/dev/null
+		rc=\$?
+		rm -rf \"\$d\"
+		exit \$rc"
+	if id oliver >/dev/null 2>&1; then
+		if su oliver -c "$probe_cmd"; then
+			printf 'encryptor: runs as oliver and encrypted a probe message\n'
+		else
+			printf 'encryptor probe failed as oliver: every save would fail closed.\n' >&2
+			printf 'Check that %s and %s are readable by a non-root account.\n' \
+				"$encrypt_bin" "$probe_key" >&2
+			return 1
+		fi
+	else
+		printf 'encryptor probe skipped: no oliver account to run it as, so the first\n' >&2
+		printf 'LMTP delivery is the first proof it runs as the mailbox user.\n' >&2
+	fi
 }
 
 self_test() {
@@ -1150,6 +1207,22 @@ EOF
 	rc=0
 	lmtp_listener_ok "$tree/lmtp.absolute" || rc=$?
 	check "an absolute-path listener is refused" "$rc" 1
+	# A legacy OS login alone does not turn an empty fixture into a mailbox.
+	keyring_dir="$tree/no-git-keys"
+	mkdir "$keyring_dir"
+	printf 'oliver:*:1000:1000:Operator:%s/operator:/bin/ksh\n' "$tree" >"$tree/no-git-passwd"
+	rc=0
+	verify_deploy_delivery empty "$tree/no-git-passwd" >"$tree/no-git.out" 2>&1 || rc=$?
+	check "an empty install does not require the legacy operator delivery key" "$rc" 0
+	check "the operator login has not acquired a Maildir" \
+		"$([ -e "$tree/operator/Maildir" ] && printf present || printf absent)" absent
+	printf 'alice:*:1001:1001:Member:%s/member:/sbin/nologin\n' "$tree" >"$tree/no-git-passwd"
+	cp "$tree/alice.asc" "$keyring_dir/alice.asc"
+	rc=0
+	verify_deploy_delivery restore "$tree/no-git-passwd" >"$tree/no-git.out" 2>&1 || rc=$?
+	check "a member-only recovery does not require the legacy operator" "$rc" 0
+	check "the recovery still requires delivery to the expected fixture address" \
+		"$(grep -c 'send fixture mail to the expected restored address' "$tree/no-git.out")" 1
 	self_test_end
 }
 
@@ -1163,11 +1236,16 @@ case "${1:-}" in
 	repo_dir="${2:-$(cd "$(dirname "$0")/.." && pwd)}"
 	self_test
 	;;
--*)
-	printf 'usage: ksh %s [repo_dir] | ksh %s --self-test [repo_root]\n' "$0" "$0" >&2
-	exit 2
+--no-git-seed=empty|--no-git-seed=restore)
+	key_seed=${1#*=}
+	shift
 	;;
 esac
+if [ "$#" -gt 1 ] || case "${1:-}" in -*) true ;; *) false ;; esac; then
+	printf 'usage: ksh %s [--no-git-seed=empty|--no-git-seed=restore] [repo_dir]\n' "$0" >&2
+	exit 2
+fi
+repo_dir="${1:-/usr/local/src/kyriakon-infra}"
 
 # --- the preconditions, for a live run -----------------------------------
 [ "$(id -u)" -eq 0 ] || { printf 'run as root (doas ksh %s)\n' "$0" >&2; exit 1; }
@@ -1179,9 +1257,13 @@ for f in openbsd/etc/smtpd.conf openbsd/etc/httpd.conf openbsd/etc/gmid.conf \
 	openbsd/etc/spamd.alloweddomains openbsd/etc/spamd.conf openbsd/etc/nospamd \
 	openbsd/etc/kyriakon.env openbsd/etc/newsyslog.conf \
 	dovecot-plugin/Makefile kyriakon-encrypt/Cargo.toml mailparse/Cargo.toml \
-	keys scripts/setup-env.sh; do
+	scripts/setup-env.sh; do
 	[ -e "$repo_dir/$f" ] || { printf 'missing from repo_dir: %s\n' "$f" >&2; exit 1; }
 done
+case "$key_seed" in
+git) [ -d "$repo_dir/keys" ] || die "missing from repo_dir: keys" ;;
+*) [ -f "$repo_dir/scripts/seed-keyring.sh" ] || die "missing from repo_dir: scripts/seed-keyring.sh" ;;
+esac
 
 # --- 1. packages ---------------------------------------------------------
 
@@ -1189,6 +1271,24 @@ say "packages"
 # The rows for this deploy are in openbsd/packages.tsv. The table is also what
 # CI reads, so a package this deploy needs has one place to be declared.
 need_packages "$repo_dir/openbsd/packages.tsv" deploy-mail.sh
+
+# Check restored authority before any mail or web service starts. An isolated
+# rebuild must already have run rehearsal.sh before the control deploy.
+case "$key_seed" in
+empty)
+	KYRIAKON_ENV=/dev/null STORE_ROOT="$store_root" KEYRING_DIR="$keyring_dir" \
+		KYRIAKON_PASSWD=/etc/passwd RECOVERY_OWNER=root \
+		ksh "$repo_dir/scripts/seed-keyring.sh" --empty
+	;;
+restore)
+	for service in smtpd dovecot httpd relayd; do
+		if rcctl check "$service" >/dev/null 2>&1; then
+			die "stop $service on the isolated restore box before enabling restored services"
+		fi
+	done
+	KYRIAKON_ENV=/dev/null ksh "$repo_dir/scripts/seed-keyring.sh" --reconcile
+	;;
+esac
 
 # The blocklist check asks Spamhaus, and Spamhaus refuses to answer any resolver
 # serving more than one machine, which is every resolver a Hetzner box is handed.
@@ -1342,6 +1442,7 @@ install -m 0644 "$repo_dir/openbsd/etc/acme-client.conf" /etc/acme-client.conf
 install -m 0644 "$repo_dir/openbsd/etc/newsyslog.conf" /etc/newsyslog.conf
 start_service httpd
 
+if [ "$key_seed" = git ]; then
 # acme-client exits 0 on change, 2 when the certificate is already current.
 # The mail certificate is fatal: smtpd and Dovecot do not start without it.
 acme_rc=0
@@ -1353,9 +1454,12 @@ case "$acme_rc" in
 	   printf 'reachable and the challenge directory served? see /home/www/acme\n' >&2
 	   exit 1 ;;
 esac
+fi
 for f in /etc/ssl/mail.kyriakon.net.fullchain.pem /etc/ssl/private/mail.kyriakon.net.key; do
 	[ -s "$f" ] || { printf 'missing certificate file: %s\n' "$f" >&2; exit 1; }
 done
+
+if [ "$key_seed" = git ]; then
 
 # The landing site's certificate is issued here because this script is what
 # installs httpd.conf, and the site's vhosts reference it. A failure warns
@@ -1399,6 +1503,7 @@ case "$acme_rc" in
 	   printf '  pair to present for the redirector until that succeeds, and\n' >&2
 	   printf '  scripts/deploy-relayd.sh refuses to run without it.\n' >&2 ;;
 esac
+fi
 
 # --- Gemini --------------------------------------------------------------
 
@@ -1606,6 +1711,7 @@ queue_key_ensure "$queue_key_file" || exit 1
 platform_domain=kyriakon.net
 mail_domains_table=/etc/mail/mail_domains
 virtuals_table=/etc/mail/virtuals
+if [ "$key_seed" != restore ]; then
 if [ -s "$mail_domains_table" ]; then
 	require_mail_domains "$mail_domains_table" "$platform_domain" || exit 1
 	printf 'kept existing %s\n' "$mail_domains_table"
@@ -1616,6 +1722,9 @@ else
 fi
 [ -e "$virtuals_table" ] || : > "$virtuals_table"
 chmod 0644 "$virtuals_table"
+else
+	require_mail_domains "$mail_domains_table" "$platform_domain" || exit 1
+fi
 
 # The DKIM filter's domain list, one domain per line, generated on the box the way
 # the two tables above are. The single filter process signs every domain in it
@@ -1687,6 +1796,7 @@ abuse: oliver
 dmarc: oliver
 admin: oliver+Admin
 hello: oliver"
+if [ "$key_seed" = git ]; then
 # Fed to each loop through a here-document rather than a here-string. OpenBSD's
 # /bin/ksh is pdksh-derived and has no `<<<`, which fails at parse time with
 # "syntax error: `< ' unexpected" and takes the whole deploy down with it. The
@@ -1747,6 +1857,9 @@ EOF
 mail_from_table=/etc/mail/mail_from
 mail_table regenerate "$mail_from_table" /etc/passwd "$virtuals_table" "$platform_domain" || exit 1
 printf 'mail_from: %s entries\n' "$(grep -c . "$mail_from_table" || true)"
+elif [ "$key_seed" = empty ]; then
+	[ -e /etc/mail/mail_from ] || install -m 0644 /dev/null /etc/mail/mail_from
+fi
 
 # The table's /usr/local/libexec rows, installed before the configuration that
 # names them: the member session shell on 2222 (the member login class names that
@@ -1827,6 +1940,7 @@ if [ ! -s "$dkim_key" ]; then
 	chmod 0600 "$dkim_key"
 	printf 'generated %s\n' "$dkim_key"
 fi
+if [ "$key_seed" = git ]; then
 dkim_pub=$(openssl rsa -in "$dkim_key" -pubout -outform DER | openssl base64 -A)
 # The selector comes from the filter line, not a literal: after a rotation -s
 # names the new selector and the old one is published only until its messages
@@ -1871,6 +1985,7 @@ else
 		   printf '  doas ksh %s/deploy-nsd.sh\n\n' "$(dirname "$0")" ;;
 	esac
 fi
+fi
 
 # --- 5. components ------------------------------------------------------
 
@@ -1886,6 +2001,7 @@ say "kyriakon-encrypt"
 install -m 0755 "$repo_dir/kyriakon-encrypt/target/release/kyriakon-encrypt" "$encrypt_bin"
 
 say "keyring"
+if [ "$key_seed" = git ]; then
 install -d -m 0755 "$keyring_dir"
 for k in "$repo_dir"/keys/*.asc; do
 	# A dangling symlink is matched by the glob but not by -e; it still reaches
@@ -1895,6 +2011,7 @@ for k in "$repo_dir"/keys/*.asc; do
 	[ -e "$k" ] || [ -L "$k" ] || continue
 	install_keyring_key "$k" || continue
 done
+fi
 
 # --- 6. services --------------------------------------------------------
 
@@ -1966,6 +2083,7 @@ printf 'installed /etc/mail/nospamd (%s networks)\n' "$(grep -c . /etc/mail/nosp
 # add-user.sh, which forces /sbin/nologin because standard-tier accounts must
 # not have one. The Maildir is what the mail stack needs, and it is created
 # either way.
+if [ "$key_seed" = git ]; then
 say "account oliver"
 if id oliver >/dev/null 2>&1; then
 	printf 'account exists: oliver\n'
@@ -1973,6 +2091,7 @@ else
 	useradd -m -d /home/oliver -s /bin/ksh -g =uid oliver
 	printf 'created oliver with an interactive shell\n'
 	printf 'set the password with: doas passwd oliver\n'
+fi
 fi
 
 # The members group is what openbsd/etc/sshd_config matches, to give member
@@ -2077,33 +2196,6 @@ if grep -q 'REPLACE_ME' "$env_dst"; then
 	exit 1
 fi
 
-home=$(awk -F: '$1 == "oliver" { print $6 }' /etc/passwd)
-[ -n "$home" ] || { printf 'cannot read the home directory for oliver from /etc/passwd\n' >&2; exit 1; }
-shell=$(awk -F: '$1 == "oliver" { print $7 }' /etc/passwd)
-if [ "$shell" = /sbin/nologin ]; then
-	chsh -s /bin/ksh oliver
-	shell=/bin/ksh
-	printf 'set oliver shell to /bin/ksh (operator account, not a standard-tier one)\n'
-fi
-
-# add-user.sh creates these for standard accounts; an account made by hand may
-# not have them, and Dovecot's maildir:~/Maildir needs them. The root of the
-# Maildir is in the list too, because Dovecot creates dovecot-uidlist and its
-# index files there, not only in the subdirectories. install -d creates missing
-# parents itself and leaves the owner of a directory it did not create alone, so
-# a Maildir root left behind by an earlier run stays root-owned, every service
-# still reports healthy, and then each IMAP session fails with
-# "file_dotlock_create ... Permission denied". Hence the explicit chown and the
-# ownership check below.
-for d in "$home/Maildir" "$home/Maildir/cur" "$home/Maildir/new" "$home/Maildir/tmp"; do
-	install -d -m 0700 -o oliver -g oliver "$d"
-	chown oliver:oliver "$d"
-done
-
-owner=$(stat -f '%Su' "$home/Maildir")
-[ "$owner" = oliver ] || { printf 'Maildir root is owned by %s, not oliver; Dovecot cannot open INBOX\n' "$owner" >&2; exit 1; }
-printf 'Maildir: %s/Maildir (owner %s, shell %s)\n' "$home" "$owner" "$shell"
-
 # --- 8. verify ----------------------------------------------------------
 
 say "verify"
@@ -2111,33 +2203,8 @@ for s in dovecot smtpd httpd spamd inetd; do
 	printf '%-18s %s\n' "$s" "$(rcctl check "$s" 2>&1 || true)"
 done
 
-# The save path runs the encryptor as the mailbox user, not as root, so prove
-# the installed binary and keyring work for that identity. oliver is the
-# account this deploy creates and the operator's mail account, so it is the
-# one the LMTP process runs as for the first mailbox.
-probe_key="$keyring_dir/oliver.asc"
-probe_cmd="test -x '$encrypt_bin' &&
-	test -x '$keyring_dir' &&
-	test -r '$probe_key' || exit 1
-	d=\$(mktemp -d) || exit 1
-	printf 'From: deploy-check@example.invalid\n\nprobe\n' |
-		'$encrypt_bin' encrypt --user oliver --keyring '$keyring_dir' --gpg-home \"\$d\" >/dev/null
-	rc=\$?
-	rm -rf \"\$d\"
-	exit \$rc"
-if id oliver >/dev/null 2>&1; then
-	if su oliver -c "$probe_cmd"; then
-		printf 'encryptor: runs as oliver and encrypted a probe message\n'
-	else
-		printf 'encryptor probe failed as oliver: every save would fail closed.\n' >&2
-		printf 'Check that %s and %s are readable by a non-root account.\n' \
-			"$encrypt_bin" "$probe_key" >&2
-		exit 1
-	fi
-else
-	printf 'encryptor probe skipped: no oliver account to run it as, so the first\n' >&2
-	printf 'LMTP delivery is the first proof it runs as the mailbox user.\n' >&2
-fi
+verify_deploy_delivery "$key_seed" /etc/passwd
+
 # The daemon being up says nothing about whether greylisting is on: the switch is
 # the pf divert, which this script must not apply. Report which state the box is
 # actually in rather than implying the enabled one.
@@ -2174,6 +2241,7 @@ else
 	printf 'greylist exemption: OFF - senders that rotate their IP will be deferred until they give up.\n'
 	printf '                    Apply it with: doas ksh scripts/pf-apply.sh\n'
 fi
+if [ "$key_seed" = git ]; then
 printf 'MX:   %s\n' "$(dig +short @ns1.he.net kyriakon.net MX)"
 printf 'mail: %s %s\n' "$(dig +short @ns1.he.net mail.kyriakon.net A)" \
 	"$(dig +short @ns1.he.net mail.kyriakon.net AAAA)"
@@ -2187,7 +2255,14 @@ ip4=$(ifconfig egress inet 2>/dev/null | awk '/inet / { print $2; exit }')
 ip6=$(ifconfig egress inet6 2>/dev/null | awk '$1 == "inet6" && $2 !~ /^fe80/ { print $2; exit }')
 printf 'PTR4: %s\n' "$(dig +short -x "$ip4")"
 printf 'PTR6: %s\n' "$(dig +short -x "$ip6")"
+fi
 
+
+# The operator setup instructions below belong to the production deploy only.
+if [ "$key_seed" != git ]; then
+	printf 'isolated mail stack is up; see the recovery runbook for fixture checks\n'
+	exit 0
+fi
 printf '\nmail stack is up. Remaining manual steps:\n'
 printf '  1. doas passwd oliver, then configure your client:\n'
 printf '     IMAP mail.kyriakon.net:993 (TLS), submission :465 (auth; port 25 is inbound only)\n'

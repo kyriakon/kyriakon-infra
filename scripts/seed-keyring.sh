@@ -1,65 +1,6 @@
 #!/bin/ksh
-# seed-keyring.sh — deliver and publish from restored authority without Git.
-#
-# Runs ON the box as root, by hand, on an isolated install or a rebuild before
-# the #1213 cutover. It is the no-Git half of scripts/deploy-mail.sh's keyring
-# step: deploy-mail.sh keeps seeding /etc/kyriakon/keys from the tracked keys/
-# directory, and this script refuses to invent a key from Git, an old snapshot,
-# another account or a WKD answer. A rebuild's keys come from the encrypted
-# snapshot; a clean install starts with none and gains them as mailboxes are
-# approved.
-#
-# What it does, one action per run:
-#
-#   (no argument)        verify the restored authority and the WKD structure
-#   --empty              create the empty delivery keyring, only when the store
-#                        is genuinely empty; a missing store is not empty
-#   --record FILE        verify, then write the keyring's private inventory
-#   --compare FILE       verify, then compare it with a recovery record (the
-#                        operator's off-box last-good.json from
-#                        scripts/collect-key-inventory.sh)
-#   --invalidate-wkd     verify, then remove every pre-restore WKD generation
-#                        and clear the stale published_generation claim. Run it
-#                        before the drain starts; the drain's next pass rebuilds
-#                        from the verified state.
-#
-# Verification prints one line per fact, naming the account and never key bytes
-# or a raw submission:
-#
-#   * the keyring is 0755 root; each key is 0644 root, regular and exactly one
-#     public key;
-#   * every applied, provisioned mailbox has the fingerprint its account record
-#     names, and no key exists without an account record;
-#   * group records name restored accounts that agree about membership;
-#   * an accepted wkd-refresh.json still names the delivery key and instance,
-#     matches its digest, carries the same encryption subkeys, and every address
-#     in it still routes to that mailbox and appears in its User IDs;
-#   * a WKD domain with an enable marker has a 0755 root, 0644 active pointer,
-#     0755 generation and 0644 entries.
-#
-# A non-zero exit means do not start the affected services and do not declare
-# the mailbox restored. The runbook's "Restore from backup" section says how to
-# reconcile a missing key, a stale key, and a removed or changed address. Leave
-# an unreconciled mailbox or route disabled; this script never substitutes.
-#
-# Env (defaults are the box's own; a fixture overrides them):
-#   STORE_ROOT                 account records (default /var/db/onboard)
-#   KEYRING_DIR                delivery keyring (default /etc/kyriakon/keys)
-#   KYRIAKON_VIRTUALS          exact address table (default /etc/mail/virtuals)
-#   KYRIAKON_PASSWD            account database (default /etc/passwd)
-#   KYRIAKON_PUBLIC_ROOT       public trees (default /home/www)
-#   RECOVERY_OWNER             ownership a live restore must carry (default
-#                              root; empty skips it for fixtures)
-#   RESTORE_RECOVERY_RECORD    optional recovery record for --verify to compare
-#   RESTORE_SNAPSHOT_ID        logged when the caller knows it
-#
-# Usage:
-#   doas ksh seed-keyring.sh [--empty|--record FILE|--compare FILE|--invalidate-wkd]
-#   ksh seed-keyring.sh --self-test
-#
-# Exit: 0 verified (and the action, if one was asked for, completed);
-#       1 unreconciled, or a recovery-record difference; 2 the arguments or the
-#       environment are not usable, or the action could not run.
+# Verify restored delivery and WKD authority without Git. The operator procedure
+# and the trust requirements for the recovery files are in docs/runbook.md.
 
 set -euo pipefail
 umask 077
@@ -82,18 +23,16 @@ owner="${RECOVERY_OWNER-root}"
 
 usage() {
 	cat <<'EOF'
-usage: seed-keyring.sh [--verify | --empty | --record FILE | --compare FILE |
-                        --invalidate-wkd | --self-test]
+usage: seed-keyring.sh [--verify | --empty | --compare FILE | --attest FILE |
+                        --reconcile | --self-test]
 
-  (no argument)      verify restored delivery keys, refresh state and WKD shape
-  --empty            create the empty delivery keyring on a genuinely empty store
-  --record FILE      verify, then write the keyring's private inventory
-  --compare FILE     verify, then compare with a recovery-record inventory
-  --invalidate-wkd   verify, then remove pre-restore WKD generations
-  --self-test        run fixtures under TMPDIR (needs gpg and jq)
+  --verify           check snapshot consistency only; does not authorize startup
+  --empty            create the keyring on a genuinely empty install
+  --compare FILE     also compare an off-box fingerprint observation
+  --attest FILE      write digests from independently checked current authority
+  --reconcile        require current evidence and invalidate pre-restore WKD
+  --self-test        run disposable fixtures
 
-The header documents the checks and the exit codes; docs/runbook.md documents
-the operator procedure and the reconciliation of an unreconciled mailbox.
 EOF
 }
 
@@ -129,15 +68,7 @@ log_context() {
 verify_authority() {
 	typeset rc=0
 	recovery_verify "$store_root" "$keyring_dir" "$virtuals" "$passwd" "$owner" || rc=1
-	if [ -d "$public_root/wkd" ]; then
-		recovery_wkd_verify "$public_root" "$owner" || rc=1
-	fi
-	if [ "$rc" -eq 0 ]; then
-		printf 'delivery authority verified: %s keyring file(s), %s account record(s), %s group record(s)\n' \
-			"$(recovery_inventory "$keyring_dir" | grep -c . || true)" \
-			"$(find "$store_root/accounts" -mindepth 2 -maxdepth 2 -name account.json 2>/dev/null | grep -c . || true)" \
-			"$(find "$store_root/groups" -mindepth 2 -maxdepth 2 -name group.json 2>/dev/null | grep -c . || true)"
-	fi
+	recovery_wkd_verify "$public_root" "$owner" || rc=1
 	return "$rc"
 }
 
@@ -146,70 +77,90 @@ verify_authority() {
 # missing directory, so a restore that lost /var/db/onboard cannot pass as a
 # fresh install and leave delivery with no keys by accident.
 seed_keyring_empty() {
-	typeset accounts="$store_root/accounts" count
-	if [ ! -d "$accounts" ]; then
-		printf '%s: no account state at %s; a missing directory is not an empty installation\n' \
-			"$0" "$accounts" >&2
+	typeset accounts="$store_root/accounts" entry
+	recovery_path -d "$store_root" "$owner" &&
+		recovery_path -d "$accounts" "$owner" &&
+		recovery_path -d "${keyring_dir%/*}" "$owner" &&
+		recovery_path -f "$passwd" "$owner" || return 1
+	for entry in "$accounts"/* "$accounts"/.[!.]* "$accounts"/..?*; do
+		[ -e "$entry" ] || [ -L "$entry" ] || continue
+		printf '%s: %s is not an empty account store\n' "$0" "$accounts" >&2
+		return 1
+	done
+	if awk -F: '$1 != "oliver" && $6 ~ /^\/home\// { found = 1 } END { exit !found }' "$passwd"; then
+		printf '%s: restored OS mailboxes are present; refusing empty mode\n' "$0" >&2
 		return 1
 	fi
-	count=$(find "$accounts" -mindepth 2 -maxdepth 2 -name account.json 2>/dev/null | grep -c . || true)
-	if [ "$count" -ne 0 ]; then
-		printf '%s: %s holds %s account record(s); this is not an empty installation\n' \
-			"$0" "$accounts" "$count" >&2
-		return 1
+	if [ -e "$keyring_dir" ] || [ -L "$keyring_dir" ]; then
+		recovery_path -d "$keyring_dir" "$owner" 755 || return 1
+		for entry in "$keyring_dir"/* "$keyring_dir"/.[!.]* "$keyring_dir"/..?*; do
+			[ -e "$entry" ] || [ -L "$entry" ] || continue
+			printf '%s: %s is not empty\n' "$0" "$keyring_dir" >&2
+			return 1
+		done
+		return 0
 	fi
-	if [ -e "$keyring_dir" ] && [ ! -d "$keyring_dir" ]; then
-		printf '%s: %s exists and is not a directory\n' "$0" "$keyring_dir" >&2
-		return 1
-	fi
-	if [ -d "$keyring_dir" ] &&
-		find "$keyring_dir" -mindepth 1 -maxdepth 1 -print -quit | grep -q .; then
-		printf '%s: %s is not empty, but no account record names its keys\n' \
-			"$0" "$keyring_dir" >&2
-		return 1
-	fi
-	install -d -m 0755 "$keyring_dir" || return 1
-	chmod 0755 "$keyring_dir" || return 1
-	if [ -n "$owner" ] && [ "$owner" = root ]; then
-		chown root "$keyring_dir" 2>/dev/null || true
-	fi
-	printf 'created the empty delivery keyring at %s (0755)\n' "$keyring_dir"
+	install -d -m 0755 "$keyring_dir" &&
+		recovery_path -d "$keyring_dir" "$owner" 755 || return 1
 	return 0
 }
 
-write_record() {
-	typeset destination="$1" dir candidate
-	dir=${destination%/*}
-	[ "$dir" = "$destination" ] && dir=.
-	[ -d "$dir" ] || die "the record directory does not exist: $dir"
-	candidate="$destination.tmp.$$"
-	recovery_record "$keyring_dir" >"$candidate" || {
-		rm -f "$candidate"
-		die "cannot write the recovery record"
-	}
-	chmod 0600 "$candidate" || {
-		rm -f "$candidate"
-		die "cannot set the recovery record's mode"
-	}
-	mv "$candidate" "$destination" || {
-		rm -f "$candidate"
-		die "cannot install the recovery record at $destination"
-	}
-	printf 'wrote the recovery record to %s (0600)\n' "$destination"
+snapshot_id() {
+	case "${RESTORE_SNAPSHOT_ID:-}" in '' | *[!0-9a-f]*) return 1 ;; esac
+	[ "${#RESTORE_SNAPSHOT_ID}" -eq 64 ]
 }
+
+current_manifest() {
+	recovery_manifest "$store_root" "$keyring_dir" "$virtuals" "$passwd" "$RESTORE_SNAPSHOT_ID"
+}
+
+compare_inventory() (
+	current=$(mktemp "${TMPDIR:-/tmp}/seed-keyring-record.XXXXXX") || return 2
+	trap 'rm -f "$current"' EXIT
+	recovery_record "$keyring_dir" >"$current" &&
+		recovery_compare "$1" "$current"
+)
+
+compare_manifest() (
+	current=$(mktemp "${TMPDIR:-/tmp}/seed-keyring-manifest.XXXXXX") || return 2
+	trap 'rm -f "$current"' EXIT
+	current_manifest >"$current" &&
+		recovery_compare_manifest "$1" "$current"
+)
 
 invalidate_wkd() {
-	[ -d "$public_root/wkd" ] || {
-		printf 'WKD: no tree under %s, so there is no pre-restore generation to invalidate\n' \
-			"$public_root/wkd"
-		return 0
-	}
-	recovery_wkd_invalidate "$public_root" "$store_root" || {
-		printf '%s: could not invalidate every pre-restore WKD generation\n' "$0" >&2
+	recovery_wkd_invalidate "$public_root" "${1-$store_root}" "$owner"
+}
+
+reconcile() {
+	typeset rc=0
+	if ! verify_authority; then
+		rc=1
+	else
+		if ! snapshot_id; then
+			printf 'set RESTORE_SNAPSHOT_ID to the full restored snapshot ID\n' >&2
+			rc=1
+		fi
+		if ! recovery_path -f "${RESTORE_RECOVERY_RECORD:-}" "$owner" 600 ||
+			! compare_inventory "$RESTORE_RECOVERY_RECORD"; then
+			rc=1
+		fi
+		if ! recovery_path -f "${RESTORE_RECOVERY_MANIFEST:-}" "$owner" 600 ||
+			! snapshot_id || ! compare_manifest "$RESTORE_RECOVERY_MANIFEST"; then
+			rc=1
+		fi
+	fi
+	if [ "$rc" -ne 0 ]; then
+		# Withhold stale answers even when the authority cannot be reconciled.
+		invalidate_wkd '' || printf 'could not invalidate the pre-restore WKD view\n' >&2
+	else
+		invalidate_wkd || rc=1
+	fi
+	if [ "$rc" -ne 0 ]; then
+		printf '%s: not reconciled; do not enable mail, WKD or the drain\n' "$0" >&2
 		return 1
-	}
-	printf 'WKD invalidated; the drain rebuilds every enabled domain from the verified authority on its next pass\n'
-	return 0
+	fi
+	printf 'current authority reconciled and pre-restore WKD invalidated\n'
 }
 
 # --- self-test --------------------------------------------------------------
@@ -250,8 +201,16 @@ self_test() {
 		owner=''
 		mkdir -p "$store_root/accounts" "$keyring_dir" "$public_root"
 		: >"$virtuals"
-		printf 'alice:*:1000:1000:Alice:/home/alice:/sbin/nologin\nbob:*:1001:1001:Bob:/home/bob:/sbin/nologin\n' \
-			>"$passwd"
+		printf 'kyriakon.net\n' >"$work/$name/mail_domains"
+		: >"$work/$name/mail_from"
+		: >"$passwd"
+	}
+
+	provision_fixture_account() {
+		printf '%s:*:1000:1000:Fixture:/home/%s:/sbin/nologin\n' "$1" "$1" >>"$passwd"
+	}
+
+	prepare_test_keyring() {
 		chmod 0755 "$keyring_dir"
 	}
 
@@ -292,6 +251,7 @@ self_test() {
 	# A clean install: the store exists and has no mailbox. Missing state is
 	# refused instead of passing as empty.
 	fixture clean
+	rmdir "$keyring_dir"
 	code=0
 	seed_keyring_empty >"$work/clean.out" 2>&1 || code=$?
 	check "a genuinely empty store creates the keyring" "$code" 0
@@ -319,6 +279,8 @@ self_test() {
 	check "a store with an account is not empty" "$code" 1
 
 	fixture matching
+	prepare_test_keyring
+	provision_fixture_account alice
 	alice=$(make_key 'alice@kyriakon.net' "$work/alice.asc")
 	write_account alice "$alice"
 	cp "$work/alice.asc" "$keyring_dir/alice.asc"
@@ -347,6 +309,8 @@ self_test() {
 		"$(printf '%s' "$out" | grep -c 'alice: the applied key')" 1
 
 	fixture mismatch
+	prepare_test_keyring
+	provision_fixture_account alice
 	make_key 'bob@kyriakon.net' "$work/bob.asc" >/dev/null
 	write_account alice "$alice"
 	cp "$work/bob.asc" "$keyring_dir/alice.asc"
@@ -360,6 +324,8 @@ self_test() {
 	# A same-fingerprint refresh that still qualifies: the export carries the
 	# alias identity and the same encryption material, and the route is restored.
 	fixture refresh
+	prepare_test_keyring
+	provision_fixture_account alice
 	make_key 'alice-refresh@kyriakon.net' "$work/alice-refresh.asc" >/dev/null
 	alice_fpr=$(recovery_fingerprint "$work/alice-refresh.asc")
 	gpg --batch --pinentry-mode loopback --passphrase '' \
@@ -380,6 +346,25 @@ self_test() {
 	chmod 0640 "$store_root/accounts/alice/account.json"
 	run_verify
 	check "an accepted same-fingerprint refresh still qualifies" "$code" 0
+	printf 'alice@kyriakon.net: alice\nalias@kyriakon.net alice+Archive\n' >"$virtuals"
+	run_verify
+	check "space-separated exact route with a mailbox detail qualifies" "$code" 0
+	printf 'ALIAS@KYRIAKON.NET: alice\n' >>"$virtuals"
+	run_verify
+	check "even duplicate agreeing exact routes are ambiguous" "$code" 1
+	printf 'alice@kyriakon.net: alice\nalias@kyriakon.net: alice\n' >"$virtuals"
+
+	refresh="$store_root/accounts/alice/wkd-refresh.json"
+	jq '.previous = [(. | .request = "01ARZ3NDEKTSV4RRFFQ69G5FAW" |
+		.addresses = ["removed-alias@kyriakon.net"])]' "$refresh" >"$work/previous-refresh"
+	cp "$work/previous-refresh" "$refresh"
+	run_verify
+	check "a retained refresh binding is checked independently of the latest batch" "$code" 1
+	check "the removed binding is named rather than ignored" \
+		"$(printf '%s' "$out" | grep -c 'removed-alias@kyriakon.net, which is not routed')" 1
+	jq '.previous[0].retired = true' "$work/previous-refresh" >"$refresh"
+	run_verify
+	check "a withdrawn retained batch need not have a routable address" "$code" 0
 
 	# The stale publication the snapshot carried: enabled, an active pointer and
 	# a generation holding the alias answer. Invalidation removes every prepared
@@ -387,11 +372,13 @@ self_test() {
 	wkd="$public_root/wkd/kyriakon.net"
 	generation=01ARZ3NDEKTSV4RRFFQ69G5FAV
 	mkdir -p "$wkd/$generation"
+	chmod 0755 "$public_root/wkd"
 	printf 'stale alias answer\n' >"$wkd/$generation/alias.pgp"
 	printf '{"account":"alice","instance":"x","source":{}}\n' >"$wkd/$generation/alias.json"
 	printf '{"generation":"%s","virtuals":{"device":1,"inode":1,"bytes":1,"modified":[0,0],"changed":[0,0]},"checked_until":1}\n' \
 		"$generation" >"$wkd/active"
 	: >"$wkd/enabled"
+	cp "$wkd/active" "$wkd/.active-$generation"
 	chmod 0755 "$wkd" "$wkd/$generation"
 	chmod 0644 "$wkd/active" "$wkd/enabled" "$wkd/$generation/alias.pgp" "$wkd/$generation/alias.json"
 	run_verify
@@ -403,6 +390,8 @@ self_test() {
 		"$([ -e "$wkd/active" ] && printf present || printf absent)" absent
 	check "the pre-restore generation is gone" \
 		"$([ -e "$wkd/$generation" ] && printf present || printf absent)" absent
+	check "and the abandoned active pointer is gone" \
+		"$([ -e "$wkd/.active-$generation" ] && printf present || printf absent)" absent
 	check "the enable marker is kept for the rebuild" \
 		"$([ -e "$wkd/enabled" ] && printf present || printf absent)" present
 	check "and the stale published claim is cleared" \
@@ -424,6 +413,8 @@ self_test() {
 	# The off-box recovery record: unchanged passes, a changed fingerprint is a
 	# change after the snapshot and must not be declared restored.
 	fixture record
+	prepare_test_keyring
+	provision_fixture_account alice
 	make_key 'alice-record@kyriakon.net' "$work/record.asc" >/dev/null
 	alice_fpr=$(recovery_fingerprint "$work/record.asc")
 	write_account alice "$alice_fpr"
@@ -445,100 +436,114 @@ self_test() {
 	check "and the account is named" \
 		"$(grep -c 'alice: the recovery record names' "$work/compare-bad.out")" 1
 
+	RESTORE_SNAPSHOT_ID=$(printf '%064d' 42)
+	current_manifest >"$work/current.json"
+	code=0
+	compare_manifest "$work/current.json" >"$work/manifest.out" 2>&1 || code=$?
+	check "unchanged current authority reconciles" "$code" 0
+	# The older snapshot still asserts this alias; current verified authority does not.
+	printf 'old-alias@kyriakon.net alice\n' >>"$virtuals"
+	run_verify
+	check "the older address table is internally consistent" "$code" 0
+	code=0
+	compare_inventory "$work/last-good.json" >"$work/unchanged-inventory.out" 2>&1 || code=$?
+	check "the address change is invisible to fingerprint comparison" "$code" 0
+	code=0
+	compare_manifest "$work/current.json" >"$work/stale-manifest.out" 2>&1 || code=$?
+	check "the operator manifest refuses an older address table" "$code" 1
+	check "the stale source is named" "$(grep -c '^mail/virtuals:' "$work/stale-manifest.out")" 1
+	wkd="$public_root/wkd/kyriakon.net"
+	mkdir -p "$wkd/$generation"
+	chmod 0755 "$public_root/wkd" "$wkd" "$wkd/$generation"
+	printf '{"generation":"%s"}\n' "$generation" >"$wkd/active"
+	: >"$wkd/enabled"
+	chmod 0644 "$wkd/active" "$wkd/enabled"
+	RESTORE_RECOVERY_RECORD="$work/last-good.json"
+	RESTORE_RECOVERY_MANIFEST="$work/current.json"
+	code=0
+	reconcile >"$work/reconcile.out" 2>&1 || code=$?
+	check "stale address authority refuses startup even when the fingerprints match" "$code" 1
+	check "the refused restore cannot serve the snapshot generation" \
+		"$([ -e "$wkd/active" ] && printf present || printf absent)" absent
+	printf 'alice@kyriakon.net: alice\n' >"$virtuals"
+	code=0
+	reconcile >"$work/reconcile.out" 2>&1 || code=$?
+	check "reconciled current authority permits the next boot step" "$code" 0
+
+	fixture held
+	prepare_test_keyring
+	write_account alice "$alice" '' held
+	cp "$work/alice.asc" "$keyring_dir/alice.asc"
+	chmod 0644 "$keyring_dir/alice.asc"
+	run_verify
+	check "a held approval cannot account for a keyring entry" "$code" 1
+	check "the unapplied key is identified" "$(printf '%s' "$out" | grep -c 'no applied, provisioned mailbox')" 1
+
+	fixture legacy-operator
+	prepare_test_keyring
+	provision_fixture_account oliver
+	cp "$work/alice.asc" "$keyring_dir/oliver.asc"
+	chmod 0644 "$keyring_dir/oliver.asc"
+	run_verify
+	check "a pre-pin legacy operator key is not assumed approved" "$code" 1
+	printf '%s\n' "$alice" >"$work/legacy-operator/operator-key.fingerprint"
+	chmod 0644 "$work/legacy-operator/operator-key.fingerprint"
+	run_verify
+	check "the pinned legacy operator has independently named authority" "$code" 0
+	chmod 0664 "$work/legacy-operator/operator-key.fingerprint"
+	run_verify
+	check "a group-writable operator pin is refused" "$code" 1
 	rm -rf "$gnupg"
 	self_test_end
 }
 
-mode=verify
-destination=''
-case "${1:-}" in
-'') ;;
---verify) ;;
---empty) mode=empty ;;
---record)
-	[ "$#" -eq 2 ] || { usage >&2; exit 2; }
-	mode=record
-	destination=$2
+mode=${1:---verify}
+case "$mode" in
+--verify|--empty|--reconcile|--self-test|-h|--help)
+	[ "$#" -le 1 ] || { usage >&2; exit 2; }
 	;;
---compare)
-	[ "$#" -eq 2 ] || { usage >&2; exit 2; }
-	mode=compare
-	destination=$2
-	;;
---invalidate-wkd) mode=invalidate ;;
+--attest|--compare) [ "$#" -eq 2 ] || { usage >&2; exit 2; } ;;
+*) usage >&2; exit 2 ;;
+esac
+case "$mode" in
 --self-test) self_test ;;
--h | --help)
-	usage
-	exit 0
-	;;
-*)
-	usage >&2
-	exit 2
-	;;
+-h|--help) usage; exit 0 ;;
 esac
 
-# Before the live path touches the box. A fixture calls the functions directly.
-command -v gpg >/dev/null 2>&1 || die "gpg is not on PATH (pkg_add gnupg)"
 command -v jq >/dev/null 2>&1 || die "jq is not on PATH (pkg_add jq)"
-
+command -v gpg >/dev/null 2>&1 || die "gpg is not on PATH (pkg_add gnupg)"
 log_context
+
 case "$mode" in
-empty)
+--empty)
 	need_root "creating the keyring"
 	seed_keyring_empty
-	exit 0
 	;;
-record)
-	need_root "writing the recovery record"
+--verify)
+	verify_authority
+	printf 'snapshot consistency verified; no current-state authorization for startup\n'
 	;;
-compare)
-	# Reading is the job; the record itself is the operator's.
-	[ -f "$destination" ] || die "no recovery record at $destination"
+--attest)
+	need_root "attesting the current authority"
+	snapshot_id || die "set RESTORE_SNAPSHOT_ID to the full selected snapshot ID"
+	verify_authority
+	write_atomic "$2" "" 0600 current_manifest
 	;;
-invalidate)
-	need_root "invalidating the WKD view"
+--compare)
+	verify_authority
+	compare_inventory "$2"
+	printf 'snapshot consistency and fingerprint observation agree; no current-state authorization for startup\n'
 	;;
-esac
-
-rc=0
-verify_authority || rc=1
-if [ -n "${RESTORE_RECOVERY_RECORD:-}" ] && [ "$mode" = verify ]; then
-	[ -f "$RESTORE_RECOVERY_RECORD" ] ||
-		die "no recovery record at $RESTORE_RECOVERY_RECORD"
-	current=$(mktemp "${TMPDIR:-/tmp}/seed-keyring-record.XXXXXX") || exit 2
-	trap 'rm -f "$current"' EXIT HUP INT TERM
-	recovery_record "$keyring_dir" >"$current" || exit 2
-	recovery_compare "$RESTORE_RECOVERY_RECORD" "$current" || rc=1
-	rm -f "$current"
-	trap - EXIT HUP INT TERM
-fi
-
-case "$mode" in
-verify) ;;
-record)
-	[ "$rc" -eq 0 ] || {
-		printf '%s: not writing a recovery record for an unreconciled restore\n' "$0" >&2
-		exit 1
-	}
-	write_record "$destination"
-	;;
-compare)
-	current=$(mktemp "${TMPDIR:-/tmp}/seed-keyring-record.XXXXXX") || exit 2
-	trap 'rm -f "$current"' EXIT HUP INT TERM
-	recovery_record "$keyring_dir" >"$current" || exit 2
-	recovery_compare "$destination" "$current" || rc=1
-	rm -f "$current"
-	trap - EXIT HUP INT TERM
-	;;
-invalidate)
-	invalidate_wkd || rc=1
+--reconcile)
+	need_root "reconciling a restore"
+	# Startup may not be authorized using fixture paths or a fixture owner.
+	store_root=$KYRIAKON_STORE_ROOT
+	keyring_dir=$KYRIAKON_KEYRING_DIR
+	virtuals=$KYRIAKON_VIRTUALS
+	passwd=/etc/passwd
+	public_root=/home/www
+	owner=root
+	reconcile
 	;;
 esac
-
-if [ "$rc" -ne 0 ]; then
-	printf '%s: not reconciled; do not start the affected mailboxes or routes, and do not declare them restored\n' \
-		"$0" >&2
-	exit 1
-fi
-printf 'seed-keyring: pass\n'
 exit 0

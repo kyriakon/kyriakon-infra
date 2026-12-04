@@ -35,9 +35,7 @@
 # /root/.ssh/authorized_keys, and two files this box already has: the restic password at
 # /root/.restic-pass, and the READ-ONLY storage sub-account's private key.
 #
-# The test verifies the restored delivery keyring with gpg, which the plain template
-# does not carry for the restore itself, so gnupg is installed on the throwaway after
-# boot and before the test. It is not part of the payload.
+# The throwaway needs jq for snapshot data and gnupg for the keyring.
 #
 # The test script is not taken from the image as the source of truth: this copies the
 # checkout's scripts/restore-test.sh, scripts/lib.sh and the six modules under
@@ -394,6 +392,7 @@ if [ "$dry_run" = yes ]; then
 	if [ -n "$recovery_record" ]; then
 		printf 'dry-run: scp-equivalent: %s -> root@<address>:/root/scratch/recovery-record.json, compared with the snapshot\n' "$recovery_record"
 	fi
+	printf 'dry-run: install any missing jq or gnupg packages on the throwaway\n'
 	printf 'dry-run: copy %s/restore-test.sh, %s/lib.sh and %s/lib/{atomic-fs,tls-acme,identity,manifest,paths,recovery}.sh to root@<address>:/root/bin, the modules under /root/bin/lib\n' \
 		"$test_script_dir" "$test_script_dir" "$test_script_dir"
 	printf 'dry-run: ssh -i %s root@<address> RESTIC_REPOSITORY=... /root/bin/restore-test.sh\n' "$ssh_key"
@@ -645,12 +644,10 @@ if [ -n "$recovery_record" ]; then
 fi
 printf 'credentials in place\n'
 
-# The restored keyring is compared with the account records by gpg, which the
-# plain template does not carry. It runs on the throwaway, not the backup, and
-# installs nothing into the restore target.
-remote 'pkg_info -q -e gnupg >/dev/null 2>&1 || pkg_add -I gnupg' \
-	|| die "could not install gnupg on $server_ip, which the restored-key verification needs"
-printf 'gnupg present for the key verification\n'
+# shellcheck disable=SC2016 # pkg is expanded on the throwaway
+remote 'for pkg in jq gnupg; do
+	pkg_info -q -e "$pkg" >/dev/null 2>&1 || pkg_add -I "$pkg" || exit 1
+done' || die "could not install jq or gnupg on $server_ip"
 
 # The test script and the library come from this box's checkout, not from the
 # image. A copy in an image drifts: the weekly run would test whatever the template
@@ -659,8 +656,8 @@ printf 'gnupg present for the key verification\n'
 # the deploy names. lib.sh resolves its modules from restore-test.sh's directory, so
 # lib/ travels beside it; a clean throwaway has no /root/bin at all.
 stage_test_scripts /root/bin "$test_script_dir"
-printf 'test scripts in place, from %s at revision %s\n' \
-	"$test_script_dir" "$(git -C "$test_script_dir/.." rev-parse --short HEAD 2>/dev/null || printf unknown)"
+revision=$(git -C "$test_script_dir/.." rev-parse HEAD 2>/dev/null || printf unknown)
+printf 'test scripts in place, from %s at revision %s\n' "$test_script_dir" "$revision"
 
 # The healthcheck URL is deliberately not passed to the test: it would ping success
 # before this run deletes the box. A failed test is reported to the healthcheck here,
@@ -669,6 +666,7 @@ set +e
 remote "RESTIC_REPOSITORY='$RESTORE_TEST_REPOSITORY' \
 RESTIC_PASSWORD_FILE=$scratch/restic-pass \
 RESTORE_SNAPSHOT_ID='$snapshot_id' \
+RESTORE_TEST_REVISION='$revision' \
 RESTORE_TARGET_ROOT=$target_root \
 RESTIC_CACHE_DIR=$cache_dir \
 TMPDIR=$tmp_dir \

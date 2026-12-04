@@ -23,8 +23,8 @@
 # Verification order (spec §26): snapshot-recency → check → full restore → canary
 # byte-identical + Maildir-is-PGP-ciphertext + git fsck + stats count + the
 # control store, account database and generated configs present → restored
-# delivery keys, account/group state, accepted refreshes and WKD invalidation →
-# HC ping.
+# delivery authority → node count before invalidating the scratch WKD view →
+# HC ping. This test never authorizes service startup.
 
 set -euo pipefail
 
@@ -113,6 +113,19 @@ snapshot_epoch() {
 # counted in place of the one that was restored.
 count_snapshot_nodes() {
 	restic stats "$1" --json --no-lock | jq -r '.total_file_count'
+}
+
+# Snapshot stats include directories and the WKD view that we are about to discard.
+check_nodes_and_invalidate_wkd() {
+	typeset target="$1" expected="$2" public="$3" store="$4" owner="$5" actual
+	actual=$(count_nodes "$target") || return 1
+	[ "$actual" = "$expected" ] ||
+		die "node count mismatch: snapshot=$expected restored=$actual"
+	printf 'restored %s nodes (matches snapshot stats)\n' "$actual"
+	recovery_wkd_verify "$public" "$owner" ||
+		die "the restored WKD view is not structurally valid"
+	recovery_wkd_invalidate "$public" "$store" "$owner" ||
+		die "could not invalidate the pre-restore WKD view"
 }
 
 # check_maildir_ciphertext <target-root>: every message in every mailbox, the
@@ -425,6 +438,8 @@ self_test() {
 	recovery_fixture="$tree/recovery"
 	mkdir -p "$recovery_fixture/store/accounts/alice" \
 		"$recovery_fixture/keys" "$recovery_fixture/www/wkd/kyriakon.net/01ARZ3NDEKTSV4RRFFQ69G5FAV"
+	printf 'kyriakon.net\n' >"$recovery_fixture/mail_domains"
+	: >"$recovery_fixture/mail_from"
 	printf 'alice:*:1000:1000:Restored:/home/restored:/sbin/nologin\n' \
 		>"$recovery_fixture/passwd"
 	printf 'restored@kyriakon.net: alice\nrestored-alias@kyriakon.net: alice\n' \
@@ -448,21 +463,26 @@ self_test() {
 		{version: 1, username: "alice", state: "active",
 		 decision: "approve", decided_at: "2026-01-01T00:00:00Z",
 		 rail: "no_charge", no_charge: true,
-		 created_at: "2026-01-01T00:00:00Z", mail_key: $fpr}' \
+		 created_at: "2026-01-01T00:00:00Z", mail_key: $fpr,
+		 wkd_refresh: {request: "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+		   addresses: ["restored-alias@kyriakon.net"], accepted_at: "2026-01-02T00:00:00Z"}}' \
 		>"$recovery_fixture/store/accounts/alice/account.json"
 	chmod 0640 "$recovery_fixture/store/accounts/alice/account.json"
 	code=0
 	( recovery_verify "$recovery_fixture/store" "$recovery_fixture/keys" \
 		"$recovery_fixture/virtuals" "$recovery_fixture/passwd" ) \
-		>/dev/null 2>&1 || code=$?
+		>"$tree/recovery-verify.out" 2>&1 || code=$?
 	check "restored keys and an accepted refresh verify" "$code" 0
+	[ "$code" -eq 0 ] || cat "$tree/recovery-verify.out" >&2
 	printf 'restored@kyriakon.net: alice\n' >"$recovery_fixture/virtuals"
 	code=0
 	( recovery_verify "$recovery_fixture/store" "$recovery_fixture/keys" \
 		"$recovery_fixture/virtuals" "$recovery_fixture/passwd" ) \
 		>"$tree/removed-address.out" 2>&1 || code=$?
 	check "a refresh naming a removed address fails" "$code" 1
-	[ "$code" -eq 1 ] || cat "$tree/removed-address.out" >&2
+	if [ "$code" -ne 1 ] || ! grep -q 'not routed to this mailbox' "$tree/removed-address.out"; then
+		cat "$tree/removed-address.out" >&2
+	fi
 	check "and the removed address is withheld, not added back" \
 		"$(grep -c 'not routed to this mailbox' "$tree/removed-address.out")" 1
 	# A prepared generation that carried the removed address is invalidated.
@@ -472,9 +492,18 @@ self_test() {
 	printf '{"generation":"01ARZ3NDEKTSV4RRFFQ69G5FAV","virtuals":{"device":1,"inode":1,"bytes":1,"modified":[0,0],"changed":[0,0]},"checked_until":1}\n' \
 		>"$wkd/active"
 	: >"$wkd/enabled"
-	chmod 0755 "$wkd" "$wkd/01ARZ3NDEKTSV4RRFFQ69G5FAV"
+	chmod 0755 "$recovery_fixture/www/wkd" "$wkd" "$wkd/01ARZ3NDEKTSV4RRFFQ69G5FAV"
 	chmod 0644 "$wkd/active" "$wkd/enabled" "$wkd/01ARZ3NDEKTSV4RRFFQ69G5FAV/stale.pgp" "$wkd/01ARZ3NDEKTSV4RRFFQ69G5FAV/stale.json"
-	recovery_wkd_invalidate "$recovery_fixture/www" "$recovery_fixture/store" >/dev/null 2>&1
+	code=0
+	( check_nodes_and_invalidate_wkd "$recovery_fixture/www" 6 \
+		"$recovery_fixture/www" "$recovery_fixture/store" '' ) >"$tree/wkd-count.out" 2>&1 || code=$?
+	check "a node count mismatch fails before invalidation" "$code" 1
+	check "failed count leaves the scratch active pointer intact" \
+		"$([ -e "$wkd/active" ] && printf present || printf absent)" present
+	code=0
+	( check_nodes_and_invalidate_wkd "$recovery_fixture/www" 7 \
+		"$recovery_fixture/www" "$recovery_fixture/store" '' ) >"$tree/wkd-count.out" 2>&1 || code=$?
+	check "the exact restored count includes an active WKD view" "$code" 0
 	check "invalidation removes the pre-restore active pointer" \
 		"$([ -e "$wkd/active" ] && printf present || printf absent)" absent
 	check "and removes the prepared generation" \
@@ -504,6 +533,7 @@ esac
 # unreadable at the end.
 command -v gpg >/dev/null 2>&1 \
 	|| die "gpg is not on PATH; the restored keyring cannot be verified (pkg_add gnupg)"
+command -v jq >/dev/null 2>&1 || die "jq is not on PATH (pkg_add jq)"
 
 # Before anything is restored or removed. `${target_root:?}` refuses unset and
 # empty, not `/`, so the root is refused here by name. The removal below is
@@ -544,7 +574,8 @@ max_age=$(( snapshot_max_age_hours * 3600 ))
 if [ "$age" -gt "$max_age" ]; then
 	die "snapshot $snapshot_id is ${age}s old (max ${max_age}s) — nightly backup has stopped"
 fi
-printf 'verifying snapshot %s\n' "$snapshot_id"
+printf 'verifying snapshot %s at revision %s\n' "$snapshot_id" \
+	"${RESTORE_TEST_REVISION:-$(git -C "$script_dir/.." rev-parse HEAD 2>/dev/null || printf unknown)}"
 
 # --- 2. check (repo structure + pack integrity; cheap) ------------------
 # Full data re-read is covered by the restore below, so no nightly --read-data.
@@ -663,23 +694,12 @@ if [ -n "${RESTORE_RECOVERY_RECORD:-}" ]; then
 		die "the snapshot differs from the recovery record; reconcile the accounts above before starting services"
 	fi
 	rm -f "$recovery_actual"
-	printf 'the snapshot matches the recovery record\n'
+	printf 'the snapshot matches the off-box fingerprint observation\n'
+else
+	printf 'no off-box fingerprint observation supplied\n'
 fi
+printf 'scratch restore verifies snapshot consistency only; it does not authorize service startup\n'
 
-# A prepared or served generation proves nothing about the restored authority.
-# Check its shape, then remove it: the drain builds a new one from the verified
-# state, and an answer for an address removed before the snapshot cannot survive.
-if [ -d "$recovery_public/wkd" ]; then
-	recovery_wkd_verify "$recovery_public" root \
-		|| die "the restored WKD view is not structurally valid"
-	recovery_wkd_invalidate "$recovery_public" "$recovery_store" \
-		|| die "could not invalidate the pre-restore WKD view"
-	if find "$recovery_public/wkd" -mindepth 2 -maxdepth 2 -name active \
-		-print -quit | grep -q .; then
-		die "a pre-restore WKD active pointer survived invalidation"
-	fi
-	printf 'invalidated the pre-restore WKD view; the drain rebuilds it from the verified state\n'
-fi
 
 # --- 6. Maildir-is-PGP-ciphertext --------------------------------------
 # Zero-access regression guard: every restored message must be the envelope this
@@ -706,18 +726,10 @@ else
 	printf 'git fsck clean on %s restored repos\n' "$repo_count"
 fi
 
-# --- 8. node count --------------------------------------------------------
-# restic's total_file_count counts every node in the snapshot, directories
-# included, which is why its restore summary reads "files/dirs". The comparison
-# has to count nodes too, and -mindepth 1 drops the restore target itself, which
-# is not a snapshot node. The first real run caught this: a files-only count
-# reported 61 against a snapshot of 87, which is 61 files plus 26 directories.
+# --- 8. exact node count before modifying the scratch WKD view ------------
 snapshot_nodes=$(count_snapshot_nodes "$snapshot_id")
-restored_nodes=$(count_nodes "$target")
-if [ "$(( restored_nodes - snapshot_nodes ))" -ne 0 ]; then
-	die "node count mismatch: snapshot=$snapshot_nodes restored=$restored_nodes"
-fi
-printf 'restored %s nodes (matches snapshot stats)\n' "$restored_nodes"
+check_nodes_and_invalidate_wkd "$target" "$snapshot_nodes" \
+	"$recovery_public" "$recovery_store" root
 
 # --- 9. Healthchecks ping (success) ------------------------------------
 if [ -n "${HEALTHCHECKS_URL:-}" ]; then
