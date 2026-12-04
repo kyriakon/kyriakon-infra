@@ -812,48 +812,44 @@ The weekly test runs on a box that exists for the length of the run. From the ma
 
 The first form creates a throwaway box from the snapshot labelled `kind=restore`, runs `scripts/restore-test.sh` on it over ssh, and destroys it on every exit path. The second prints what it would run and touches nothing. The test restores with a read-only storage sub-account, so a fault on the throwaway box cannot damage the repository it is testing.
 
-The test already runs these checks, in this order: the newest snapshot is less than 30 hours old, which catches a backup that silently stopped; `restic check` for repository structure and pack integrity; a full restore; the canary byte-identical, which catches a backup that stopped including `/home`; that `/etc/mail/dkim/private.rsa.key` and `/etc/mail/smtpd.conf` are in the snapshot while `/root/.kyriakon-env` and `/root/.restic-pass` are not; that the control store, the keyring, the account database, the generated daemon directories and the certificate queue restored, and that each responder host map restored root-owned and names a member tree that also restored; that every restored Maildir message is PGP ciphertext; `git fsck` on every restored repository; and that the restored node count matches the snapshot's. It pings its Healthchecks check on success and its failure URL on error, so a run that never happens alerts on its own.
+The weekly drill verifies that a fresh snapshot can be restored into scratch. It checks the restored mail and control state, including delivery fingerprints and accepted WKD refreshes. It counts the restored nodes before deleting the scratch WKD generation. If `RESTORE_RECOVERY_RECORD` names the collector's latest `last-good.json`, the drill compares fingerprints against that observation. The drill does not authorize starting services.
 
-To prove a restored copy becomes a working mail server, rather than merely restoring, run the rehearsal on a throwaway box provisioned from the template.
+### Rebuild without tracked key exports
 
-The restore template's installer fetches its response file over HTTPS from the landing site's document root, because the VNC console takes a URL and the file has to be reachable before the new box exists. `scripts/deploy-mail.sh` installs it from `openbsd/restore-template/install.conf` through its row in `scripts/install-set.tsv`, and `doas ksh scripts/check-hygiene.sh` compares the served copy with the tracked one. Run that check before building or refreshing the `kind=restore` snapshot. The bytes at that URL set root access and disk encryption for every restore.
+Before #1213, use the no-Git seed options only on an isolated OpenBSD box. Stage the candidate code without `keys/`, and block the box's access to GitHub. Leave production DNS, mail routing and credentials untouched. Use fixture TLS certificates and the fixture network for this drill.
 
-1. Restore the latest snapshot into the box's real paths. `doas` resets the environment, so the credentials go through `doas env`.
+For a clean install, first run `scripts/deploy-control.sh` to initialize the store, then run `doas ksh scripts/deploy-mail.sh --no-git-seed=empty`. This creates `/etc/kyriakon/keys` as an empty, root-owned `0755` directory. A missing store or existing member mailbox is an error. The isolated options use the staged mail certificate instead of requesting certificates from the production ACME service.
 
-		doas env RESTIC_REPOSITORY=... RESTIC_PASSWORD_FILE=... ksh scripts/rehearsal.sh
+For a rebuild, pin the full restic snapshot ID. Keep mail and web daemons stopped and the drain unscheduled until reconciliation succeeds. Stage two mode `0600` files owned by root outside the restored paths:
 
-2. Rebuild the password databases. OpenBSD's libc reads `/etc/pwd.db` and
-   `/etc/spwd.db`, not `/etc/master.passwd`, so a restored account database
-   changes nothing for sshd, dovecot or smtpd until `pwd_mkdb` writes them.
-   `scripts/rehearsal.sh` runs this itself after its restore, and a hand restore
-   needs it before any service starts.
+1. Copy the collector's current `last-good.json` as `/root/last-good.json`. Check that the collection is current. This is a fingerprint observation, not approval and not evidence of address ownership.
+2. Obtain a separate `/root/recovery-manifest.json` from an operator who checked current routes, account and group instances, key approvals, accepted refreshes and pending intents against independent records. Run `doas env RESTORE_SNAPSHOT_ID=<id> ksh scripts/seed-keyring.sh --attest /root/recovery-manifest.json` on that checked authority, then transfer the manifest securely. An attestation expires after 24 hours. Do not attest from the snapshot under test or from the collector report. The manifest holds digests, not certificates or account payloads. If current authority cannot be established, stop.
 
-		doas pwd_mkdb -p /etc/master.passwd
+Stop and disable the affected services on the isolated box before restoring. With read-only restic credentials, run:
 
-3. Work through the checklist the script prints. Start the daemons, clone a test `pass` repository over ssh, send a message from an address outside the platform and read it back over IMAP with a PGP client, confirm MX and PTR point at this box for the window, record the date and the snapshot id, then ping the rehearsal check. The check carries a period of about 90 days, so a skipped quarter alerts on its own.
+	doas env RESTIC_REPOSITORY=... RESTIC_PASSWORD_FILE=... \
+	  RESTORE_SNAPSHOT_ID=<id> RESTORE_RECOVERY_RECORD=/root/last-good.json \
+	  RESTORE_RECOVERY_MANIFEST=/root/recovery-manifest.json ksh scripts/rehearsal.sh
 
-4. Put the configuration on a replacement box from the repository, in this order.
-   `deploy-control.sh` runs first because the mail and relay deploys both check
-   that the handler is up.
+The rehearsal restores the pinned snapshot, regenerates the password databases and checks both independent files before services start. On a hand restore, run `doas pwd_mkdb -p /etc/master.passwd` first and then run `scripts/seed-keyring.sh --reconcile` with the same three recovery variables. `--verify` and `--compare` alone do not authorize startup.
 
-		doas ksh scripts/setup-env.sh
-		doas ksh scripts/deploy-control.sh
-		doas ksh scripts/deploy-nsd.sh
-		doas ksh scripts/deploy-mail.sh
-		doas ksh scripts/deploy-relayd.sh
-		doas ksh scripts/pf-apply.sh --check
-		doas ksh scripts/pf-apply.sh
-		doas ksh scripts/cron-apply.sh --check
-		doas ksh scripts/cron-apply.sh
+If the checks pass, deploy the control service and then run the isolated mail deploy with the same evidence. This deploy repeats the checks and leaves the restored mail routes unchanged. Keep the drain unscheduled until the checks pass.
 
-   `pf-apply.sh` appends the firewall fragments and is the human step. It also comments out the stock `set skip on lo`, which the signup hop rule needs, and `--check` shows both changes. It prints the diff first, checks the candidate with `pfctl -n` before touching the live file, keeps a timestamped copy of the file it replaces, and loads nothing that `pfctl` rejects.
+Stage `/etc/ssl/mail.kyriakon.net.fullchain.pem` and `/etc/ssl/private/mail.kyriakon.net.key` with the fixture certificate and key. To exercise HTTPS WKD, stage the fixture TLS pairs named in `openbsd/etc/relayd.conf` and run `scripts/deploy-relayd.sh` after the mail deploy passes.
 
-5. Requeue the certificates the snapshot deliberately leaves out. The ACME
-   certificate pairs are not in the backup, because acme-client regenerates a
-   missing key; the generated blocks and the request queue are. A name whose
-   request closed before the backup therefore comes back with a block and
-   neither a pair nor a request, and the renewal lane skips it because it has no
-   certificate. After the deploys above, run:
+	doas ksh scripts/deploy-control.sh
+	doas env RESTORE_SNAPSHOT_ID=<id> RESTORE_RECOVERY_RECORD=/root/last-good.json \
+	  RESTORE_RECOVERY_MANIFEST=/root/recovery-manifest.json ksh scripts/deploy-mail.sh --no-git-seed=restore
+
+On a refusal, do not enable the services. Fix the named source from trusted current evidence, then rerun reconciliation. Do not create a new attestation from what the restore happens to contain.
+
+- A missing or mismatched key cannot deliver. Match the public key to the restored approval and the independently verified current fingerprint. Do not substitute a key from Git, another snapshot, another account or a WKD answer.
+- A removed or reassigned address must match its current binding. Remove the stale route and withdraw any affected refresh using the verified removal or reassignment record. Do not add a route merely because an old refresh or a served file names it.
+- A key without an applied mailbox record is unexpected. Quarantine it. The reserved `oliver` account predates account records; it may use only the fingerprint pinned in `/etc/kyriakon/operator-key.fingerprint`. For a snapshot taken before the pin existed, verify the operator's current fingerprint independently and install the pin as root with mode `0644`; never derive the pin from the proposed key alone.
+
+On the isolated deployment, trigger the drain and check that the approved refresh is regenerated and that the removed address stays absent. Send a fixture message over SMTP and check the restored mailbox over IMAP. Decrypt the message with the intended fixture private key. Repeat with an older snapshot and current evidence for a later address or key change. It must refuse the restore without enabling mail or publishing a stale answer. Record the candidate revision, snapshot ID and results before marking the rehearsal complete.
+
+After a real replacement has passed reconciliation, requeue the ACME certificates that are not in the backup. A restored site can have a configuration block without a certificate or a queued request. Do not run the production certificate queue during the isolated drill.
 
 		doas /root/bin/acme-queue.sh --reconcile
 

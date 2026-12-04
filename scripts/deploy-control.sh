@@ -692,7 +692,7 @@ fi
 # run: the rule still names only /usr/local/libexec/kyriakon-authcheck.
 install_staged "$repo_dir/scripts/lib.sh" /usr/local/libexec/lib.sh -m 0644
 install -d -m 0755 /usr/local/libexec/lib
-for lib_module in atomic-fs tls-acme identity manifest paths; do
+for lib_module in atomic-fs tls-acme identity manifest paths recovery; do
 	install_staged "$repo_dir/scripts/lib/$lib_module.sh" \
 		"/usr/local/libexec/lib/$lib_module.sh" -m 0644
 done

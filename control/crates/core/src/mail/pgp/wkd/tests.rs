@@ -132,6 +132,32 @@ fn armor(binary: &[u8]) -> String {
     armor
 }
 
+#[test]
+fn retained_v4_refresh_evidence_uses_gnupgs_armor_checksum() {
+    let uid = "current-uid@example.invalid";
+    let evidence =
+        refresh_evidence(include_str!("signature-expiry.asc"), &[uid.to_string()]).unwrap();
+    let (_, bytes, _) = public_packets(&evidence).unwrap();
+    let home = ScratchHome::new().unwrap();
+    let armored = gpg(&home, &["--enarmor"], &bytes);
+    let checksum = |armor: &str| {
+        armor
+            .lines()
+            .find(|line| line.starts_with('='))
+            .map(str::to_string)
+    };
+    assert_eq!(
+        checksum(&evidence).expect("v4 refresh evidence carries a checksum"),
+        checksum(std::str::from_utf8(&armored).unwrap()).unwrap()
+    );
+    let listing = gpg(
+        &home,
+        &["--with-colons", "--show-keys"],
+        evidence.as_bytes(),
+    );
+    assert!(std::str::from_utf8(&listing).unwrap().contains(uid));
+}
+
 #[tokio::test]
 async fn a_case_folded_exact_identity_exports_only_public_material_clients_can_encrypt_to() {
     let created = now_secs() - 5;
