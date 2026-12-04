@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}Refresh WKD identities{% endblock %}
+{% block content %}
+<h2>Discoverable addresses (WKD)</h2>
+{% match step %}
+{% when WkdRefreshStep::Choose with (addresses) %}
+<p>In Thunderbird's OpenPGP Key Manager or with <code>gpg --quick-add-uid</code>, add a User ID for each address you want to publish. Keep the key your mailbox already uses.</p>
+<p>Export only the public key. With GnuPG, use <code>gpg --armor --export FINGERPRINT</code>, substituting your current fingerprint. Never paste your private key or passphrase.</p>
+<form method="post" action="/account/wkd-refresh">
+  <input type="hidden" name="action" value="challenge">
+  <fieldset>
+    <legend>Approved addresses</legend>
+    {% for address in addresses %}
+    <label><input type="checkbox" name="address" value="{{ address }}"> {{ address }}</label>
+    {% endfor %}
+  </fieldset>
+  <label for="export">Public key export</label>
+  <textarea id="export" name="export" rows="10" required placeholder="-----BEGIN PGP PUBLIC KEY BLOCK-----"></textarea>
+  <button class="btn" type="submit">Prepare the challenge</button>
+</form>
+{% when WkdRefreshStep::Sign with { request, payload } %}
+<p>Save the exact text below as <code>challenge.txt</code> with LF line endings and a final newline. Sign it locally with the key your mailbox uses:</p>
+<p><code>gpg --local-user FINGERPRINT --armor --detach-sign challenge.txt</code></p>
+<pre class="mono">{{ payload }}</pre>
+<form method="post" action="/account/wkd-refresh">
+  <input type="hidden" name="action" value="submit">
+  <input type="hidden" name="challenge" value="{{ request }}">
+  <label for="signature">Detached signature (contents of challenge.txt.asc)</label>
+  <textarea id="signature" name="signature" rows="8" required placeholder="-----BEGIN PGP SIGNATURE-----"></textarea>
+  <button class="btn" type="submit">Submit the signed refresh</button>
+</form>
+{% when WkdRefreshStep::Status with { intent, message } %}
+<p>{{ message }}</p>
+<form method="post" action="/account/wkd-refresh">
+  <input type="hidden" name="action" value="status">
+  <input type="hidden" name="intent" value="{{ intent }}">
+  <button class="btn" type="submit">Check this refresh</button>
+</form>
+{% endmatch %}
+<p><a href="/account">Back to your account</a></p>
+{% endblock %}

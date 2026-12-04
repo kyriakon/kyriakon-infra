@@ -30,6 +30,10 @@ const PROMISES: &str = "stdio rpath wpath cpath fattr flock unix inet proc exec"
 
 pub fn restrict(cfg: &Config) -> Result<(), sandbox::Error> {
     sandbox::unveil(&cfg.store_root, "rwc")?;
+    sandbox::unveil(&cfg.virtuals, "r")?;
+    let wkd = std::path::Path::new(&cfg.public_root).join("wkd");
+    sandbox::unveil(sandbox::path(&wkd, "the public WKD tree")?, "r")?;
+    sandbox::unveil(&cfg.keyring_dir, "r")?;
     sandbox::unveil("/dev/urandom", "r")?;
     sandbox::unveil("/dev/null", "rw")?;
     sandbox::unveil(session::DOAS, "x")?;

@@ -255,6 +255,65 @@ impl Store {
             .await
     }
 
+    /// One signing challenge, `wkd-refresh/<id>.json`. The handler files it and
+    /// the drain consumes it; the directory is the handler's, so a challenge is
+    /// not a root-only record.
+    pub async fn wkd_challenge(&self, id: &str) -> Result<Option<String>, Error> {
+        check_name(id)?;
+        self.record_text(&format!("wkd-refresh/{id}.json")).await
+    }
+
+    pub async fn file_wkd_challenge(&self, id: &str, bytes: &[u8]) -> Result<(), Error> {
+        check_name(id)?;
+        self.write_record("wkd-refresh", &format!("{id}.json"), bytes)
+            .await
+    }
+
+    pub async fn remove_wkd_challenge(&self, id: &str) -> Result<(), Error> {
+        check_name(id)?;
+        self.remove("wkd-refresh", &format!("{id}.json")).await
+    }
+
+    pub async fn wkd_result(&self, id: &str) -> Result<Option<crate::wkd::RefreshResult>, Error> {
+        check_name(id)?;
+        self.typed_record(&format!("wkd-refresh/{id}.result")).await
+    }
+
+    pub async fn write_wkd_result(
+        &self,
+        id: &str,
+        result: &crate::wkd::RefreshResult,
+    ) -> Result<(), Error> {
+        check_name(id)?;
+        let bytes = serde_json::to_vec(result).map_err(|source| Error::Encode {
+            what: "the WKD refresh result",
+            source,
+        })?;
+        self.write_record_owned(
+            "wkd-refresh",
+            &format!("{id}.result"),
+            &bytes,
+            self.dir_owner("wkd-refresh"),
+        )
+        .await
+    }
+
+    /// The verified refresh state beside the account record. Root-only: it
+    /// carries the accepted public export, which the handler never needs.
+    pub async fn wkd_refresh_text(&self, username: &str) -> Result<Option<String>, Error> {
+        self.record_text(&format!("accounts/{username}/wkd-refresh.json"))
+            .await
+    }
+
+    pub async fn write_wkd_refresh(&self, username: &str, text: &str) -> Result<(), Error> {
+        self.write_record(
+            &format!("accounts/{username}"),
+            "wkd-refresh.json",
+            text.as_bytes(),
+        )
+        .await
+    }
+
     /// One group record, `groups/<domain>/group.json`.
     pub async fn group(&self, domain: &str) -> Result<Option<GroupRecord>, Error> {
         self.typed_record(&format!("groups/{domain}/group.json"))
@@ -2224,6 +2283,9 @@ pub struct Account {
     /// Absent when no replacement is pending, which is every account normally.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rotation: Option<Rotation>,
+    /// The accepted WKD identity refresh batch, if one has been applied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wkd_refresh: Option<WkdRefreshStatus>,
     /// The notices a finished replacement or cancellation still owes. They are
     /// written with the change and removed once every address has taken one, so
     /// an enqueue that failed after the key changed is retried under the same
@@ -2330,6 +2392,20 @@ impl PasswordLink {
 /// and the intent that filed it carried the same bytes, so nothing here is a
 /// secret; it is kept in the record because the intent file is deleted once the
 /// request is accepted, and the window outlives it.
+/// The accepted refresh batch as the account page shows it. The export and the
+/// verified state live beside the account record in root-only `wkd-refresh.json`;
+/// this is the part the handler may read, and it names no key material.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WkdRefreshStatus {
+    pub request: String,
+    pub addresses: Vec<String>,
+    pub accepted_at: String,
+    /// The generation that first served this batch, written only after the
+    /// active pointer names it, so an accepted batch is not reported as served.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published_generation: Option<String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Rotation {
     pub fingerprint: String,

@@ -205,6 +205,27 @@ pub async fn run_intent(
     value: &Value,
 ) -> Result<(), Error> {
     if let Some(settlement) = verify(&intent, cfg, store, key, file, value).await? {
+        if let Intent::MailKey(wkd) = &intent {
+            if wkd.action == "wkd-refresh"
+                && account_name(&wkd.username).is_ok()
+                && file == format!("{}.json", wkd.id)
+                && !journal.has(&wkd.id, "applied")
+                && !journal.has(&wkd.id, "refused")
+            {
+                if let Some(account) = store.account(&wkd.username).await? {
+                    transitions::lifecycle::write_refresh_result(
+                        store,
+                        wkd,
+                        &account,
+                        kyriakon_control_core::wkd::RefreshOutcome::Refused(
+                            "the sign-in session is no longer valid; sign in and start again"
+                                .into(),
+                        ),
+                    )
+                    .await?;
+                }
+            }
+        }
         let envelope = transitions::Envelope::of(value, file, intent.kind());
         return transitions::settle(
             cfg,
@@ -591,6 +612,24 @@ pub async fn verify(
             .await
         }
         Intent::MailKey(intent) => {
+            if intent.action == "wkd-refresh" {
+                if !kyriakon_control_core::wkd::valid_generation(&intent.id)
+                    || file != format!("{}.json", intent.id)
+                    || !kyriakon_control_core::wkd::valid_generation(&intent.challenge)
+                {
+                    return Ok(Some(transitions::Settlement::refused("invalid WKD filing")));
+                }
+                if account_name(&intent.username).is_ok() {
+                    if let Some(account) = store.account(&intent.username).await? {
+                        if transitions::lifecycle::recovered_refresh(store, &account, intent)
+                            .await?
+                            .is_some()
+                        {
+                            return Ok(None);
+                        }
+                    }
+                }
+            }
             page_proved(
                 store,
                 proofs,

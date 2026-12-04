@@ -219,6 +219,18 @@ impl GroupView {
     }
 }
 
+#[derive(Template)]
+#[template(path = "wkd-refresh.html")]
+pub struct WkdRefreshPage<'a> {
+    pub step: WkdRefreshStep<'a>,
+}
+
+pub enum WkdRefreshStep<'a> {
+    Choose(&'a [String]),
+    Sign { request: &'a str, payload: &'a str },
+    Status { intent: &'a str, message: &'a str },
+}
+
 /// The login page: the only thing a request with no session is shown.
 #[derive(Template)]
 #[template(path = "login.html")]

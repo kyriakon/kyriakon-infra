@@ -670,6 +670,7 @@ async fn write_group_account(
                     .clone()
                     .or_else(|| existing.and_then(|a| a.mail_key.clone())),
                 rotation: existing.and_then(|a| a.rotation.clone()),
+                wkd_refresh: existing.and_then(|a| a.wkd_refresh.clone()),
                 rotation_notices: existing
                     .map(|a| a.rotation_notices.clone())
                     .unwrap_or_default(),
@@ -1270,6 +1271,15 @@ pub async fn group_address(
                 Some(&key),
             )
             .await?;
+            if let Some(previous) = current
+                .as_deref()
+                .filter(|previous| *previous != intent.mailbox)
+            {
+                let mailbox = previous.trim().split('+').next().unwrap_or_default();
+                if validate::username_shape(mailbox).is_none() {
+                    crate::wkd::retire_refreshes(store, mailbox, Some(&entry)).await;
+                }
+            }
             repoint_table_line(&cfg.virtuals, &entry, &intent.mailbox)?;
             // The sender identity moves with the route: off the shared
             // mailbox's line and onto the new mailbox's, which may have no line

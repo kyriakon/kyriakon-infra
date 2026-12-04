@@ -18,7 +18,9 @@ use kyriakon_control_core::flow::validate::username_shape;
 use kyriakon_control_core::mail::pgp;
 use kyriakon_control_core::mail::table::Table;
 use kyriakon_control_core::store::{journal::Journal, Account, GroupRecord, Store};
-use kyriakon_control_core::wkd::{self, Active, Entry, Sources, Stamp, DOMAIN, MAX_KEY};
+use kyriakon_control_core::wkd::{
+    self, Active, Entry, RefreshState, Sources, Stamp, DOMAIN, MAX_KEY,
+};
 use time::OffsetDateTime;
 use tokio::process::Command;
 
@@ -35,6 +37,7 @@ const REBUILD_BUDGET: Duration = Duration::from_secs(30);
 const KEY_BUDGET: Duration = Duration::from_secs(4);
 
 pub(super) async fn publish(cfg: &DrainConfig, store: &Store, journal: &Journal) {
+    expire_challenges(store).await;
     publish_platform(cfg, store, journal).await;
     // One release switch: the apex marker turns on every hosted domain, and
     // clearing it turns them all off again. Groups keep no independent switch
@@ -53,6 +56,42 @@ pub(super) async fn publish(cfg: &DrainConfig, store: &Store, journal: &Journal)
                 &at("read the WKD enable file", &platform.join("enabled"), e),
             )
             .await;
+        }
+    }
+}
+
+/// Delete challenges whose hour has passed. An unaccepted challenge is public
+/// key material the member uploaded, so it must not sit in the store forever.
+async fn expire_challenges(store: &Store) {
+    let Ok(names) = store.list("wkd-refresh").await else {
+        return;
+    };
+    let now = OffsetDateTime::now_utc().unix_timestamp().max(0) as u64;
+    for name in names {
+        if let Some(id) = name.strip_suffix(".result") {
+            if store
+                .wkd_result(id)
+                .await
+                .ok()
+                .flatten()
+                .is_some_and(|result| result.delete_after <= now)
+            {
+                let _ = store.remove("wkd-refresh", &name).await;
+            }
+            continue;
+        }
+        let Some(id) = name.strip_suffix(".json") else {
+            continue;
+        };
+        let expires = store
+            .wkd_challenge(id)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|text| serde_json::from_str::<wkd::RefreshChallenge>(&text).ok())
+            .map(|challenge| challenge.expires);
+        if expires.is_some_and(|expires| expires <= now) {
+            let _ = store.remove_wkd_challenge(id).await;
         }
     }
 }
@@ -390,6 +429,30 @@ async fn reconcile_group(
             }
         }
     }
+    for member in &record.accounts {
+        let Some(account) = store.account(member).await? else {
+            continue;
+        };
+        if account.group.as_deref() != Some(domain)
+            || !provisioned.contains(account.username.as_str())
+            || account.decision != "approve"
+            || account.hold_until.is_some()
+            || matches!(account.lifecycle(), AccountState::Held)
+        {
+            continue;
+        }
+        faults.extend(
+            publish_refreshes(
+                cfg,
+                store,
+                &account,
+                &routes,
+                Some(&record.created_at),
+                &stage,
+            )
+            .await?,
+        );
+    }
 
     if stamp(&sources.virtuals)? != virtuals_before {
         return Err(WkdError::RouteTableChanged {
@@ -404,7 +467,7 @@ async fn reconcile_group(
     write_json(
         &pending,
         &Active {
-            generation,
+            generation: generation.clone(),
             virtuals: virtuals_before,
             checked_until: OffsetDateTime::now_utc().unix_timestamp().max(0) as u64 + VIEW_LIFETIME,
         },
@@ -530,9 +593,15 @@ async fn reconcile(
             Ok(None) => {}
             Err(error) => {
                 write_file(&stage.join(format!("{hash}.fault")), b"")?;
-                faults.push((name, error));
+                faults.push((name.clone(), error));
             }
         }
+        faults.extend(
+            publish_refreshes(cfg, store, &account, &virtuals, None, &stage)
+                .await?
+                .into_iter()
+                .map(|error| (name.clone(), error)),
+        );
     }
 
     // The drain lock serializes account changes; deploy and the mail table
@@ -550,7 +619,7 @@ async fn reconcile(
     write_json(
         &pending,
         &Active {
-            generation,
+            generation: generation.clone(),
             virtuals: virtuals_before,
             checked_until: OffsetDateTime::now_utc().unix_timestamp().max(0) as u64 + VIEW_LIFETIME,
         },
@@ -559,6 +628,255 @@ async fn reconcile(
         .map_err(|e| at("activate the WKD generation", &active_path, e))?;
     sync_dir(dir)?;
     Ok(faults)
+}
+
+async fn read_refresh(store: &Store, username: &str) -> Result<Option<RefreshState>, Error> {
+    let Some(text) = store.wkd_refresh_text(username).await? else {
+        return Ok(None);
+    };
+    serde_json::from_str(&text).map(Some).map_err(|source| {
+        WkdError::RefreshStateUnreadable {
+            username: username.to_string(),
+            source,
+        }
+        .into()
+    })
+}
+
+async fn save_refresh(store: &Store, username: &str, state: &RefreshState) -> Result<(), Error> {
+    let text =
+        serde_json::to_string(state).map_err(|e| Error::context("encode WKD refresh state", e))?;
+    store.write_wkd_refresh(username, &text).await?;
+    Ok(())
+}
+
+/// Remember managed key and route changes even when a later intent in the
+/// same drain pass restores the old delivery state.
+pub(super) async fn retire_refreshes(store: &Store, username: &str, address: Option<&str>) {
+    let result = async {
+        let Some(mut state) = read_refresh(store, username).await? else {
+            return Ok(());
+        };
+        let mut changed = false;
+        let mut previous = std::mem::take(&mut state.previous);
+        for batch in previous.iter_mut().chain(std::iter::once(&mut state)) {
+            if !batch.retired
+                && address.is_none_or(|address| batch.addresses.iter().any(|a| a == address))
+            {
+                batch.retired = true;
+                changed = true;
+            }
+        }
+        if changed {
+            state.previous = previous;
+            save_refresh(store, username, &state).await?;
+        }
+        Ok::<(), Error>(())
+    }
+    .await;
+    if let Err(error) = result {
+        error.report("retiring WKD refresh approval");
+    }
+}
+
+async fn publish_refreshes(
+    cfg: &DrainConfig,
+    store: &Store,
+    account: &Account,
+    routes: &std::collections::HashMap<String, Option<String>>,
+    group_instance: Option<&str>,
+    stage: &Path,
+) -> Result<Vec<Error>, Error> {
+    let mut faults = Vec::new();
+    let mut state = match read_refresh(store, &account.username).await {
+        Ok(Some(state)) => state,
+        Ok(None) => return Ok(faults),
+        Err(error) => return Ok(vec![error]),
+    };
+    let key = Path::new(&cfg.keyring_dir).join(format!("{}.asc", account.username));
+    let instance = group_instance
+        .map(|group| format!("{group}/{}", account.created_at))
+        .unwrap_or_else(|| account.created_at.clone());
+    let mut changed = false;
+    let mut previous = std::mem::take(&mut state.previous);
+    let mut faulted = HashSet::new();
+    'batch: for batch in previous.iter_mut().chain(std::iter::once(&mut state)) {
+        if batch.retired {
+            continue;
+        }
+        if batch.version != wkd::REFRESH_VERSION
+            || !wkd::valid_generation(&batch.request)
+            || batch.addresses.is_empty()
+            || account.mail_key.as_deref() != Some(batch.primary.as_str())
+            || account.created_at != batch.instance
+            || group_instance != batch.group_instance.as_deref()
+            || wkd::refresh_digest(batch.export.as_bytes()) != batch.digest
+        {
+            batch.retired = true;
+            changed = true;
+            faults.push(
+                WkdError::RefreshStateStale {
+                    username: account.username.clone(),
+                }
+                .into(),
+            );
+            continue;
+        }
+        let entries = match refresh_batch(cfg, account, &key, routes, &instance, batch).await {
+            Ok(entries) => entries,
+            Err(error) => {
+                match &error {
+                    Error::Wkd(WkdError::RefreshAddressUnbound { .. }) => {
+                        batch.retired = true;
+                        changed = true;
+                    }
+                    Error::Wkd(WkdError::RefreshIdentityIneligible { .. }) => (),
+                    _ => {
+                        // Defer faults until every independent batch has had a
+                        // chance to verify that address.
+                        faulted.extend(batch.addresses.iter().map(|address| {
+                            let local = address
+                                .split_once('@')
+                                .map_or(address.as_str(), |(local, _)| local);
+                            wkd::hash(local)
+                        }));
+                    }
+                }
+                faults.push(error);
+                continue;
+            }
+        };
+        if entries
+            .iter()
+            .any(|(hash, _, _)| stage.join(format!("{hash}.fault")).is_file())
+        {
+            continue;
+        }
+        let mut deadline = u64::MAX;
+        for (hash, entry, _) in &entries {
+            deadline = deadline.min(entry.expires_at.unwrap_or(u64::MAX));
+            let record = stage.join(format!("{hash}.json"));
+            if record.is_file() {
+                let prior: Entry = wkd::read_json(&record)
+                    .map_err(|e| at("read a prepared WKD answer", &record, e))?;
+                if prior.source != entry.source {
+                    faults.push(WkdError::SourceKeyChanged { path: key.clone() }.into());
+                    continue 'batch;
+                }
+                deadline = deadline.min(prior.expires_at.unwrap_or(u64::MAX));
+            }
+        }
+        for (hash, mut entry, bytes) in entries {
+            let record = stage.join(format!("{hash}.json"));
+            if !record.is_file() {
+                entry.expires_at = (deadline != u64::MAX).then_some(deadline);
+                write_file(&stage.join(format!("{hash}.pgp")), &bytes)?;
+                write_json(&record, &entry)?;
+            }
+        }
+        write_json(&stage.join(format!("{}.refresh", batch.request)), &deadline)?;
+    }
+    for hash in faulted {
+        if !stage.join(format!("{hash}.json")).is_file()
+            && !stage.join(format!("{hash}.fault")).is_file()
+        {
+            write_file(&stage.join(format!("{hash}.fault")), b"")?;
+        }
+    }
+    if changed {
+        state.previous = previous;
+        save_refresh(store, &account.username, &state).await?;
+    }
+    Ok(faults)
+}
+
+/// Every address in the accepted batch, verified against the delivery key the
+/// box holds now. Nothing is written unless all of them qualify: a batch that
+/// loses one address activates none.
+async fn refresh_batch(
+    cfg: &DrainConfig,
+    account: &Account,
+    key_path: &Path,
+    routes: &std::collections::HashMap<String, Option<String>>,
+    instance: &str,
+    state: &RefreshState,
+) -> Result<Vec<(String, Entry, Vec<u8>)>, Error> {
+    // Check all bindings before crypto, including when a different address's
+    // key material would make the request unverifiable.
+    for address in &state.addresses {
+        let bound = routes
+            .get(address)
+            .and_then(|target| target.as_deref())
+            .is_some_and(|target| {
+                wkd::refresh_route(&account.username, account.group.as_deref(), address, target)
+            });
+        if !bound {
+            return Err(WkdError::RefreshAddressUnbound {
+                account: account.username.clone(),
+                address: address.clone(),
+            }
+            .into());
+        }
+    }
+    let file =
+        wkd::open_regular(key_path).map_err(|e| at("open the WKD source key", key_path, e))?;
+    let source = Stamp::from_metadata(
+        &file
+            .metadata()
+            .map_err(|e| at("stat the WKD source key", key_path, e))?,
+    )
+    .map_err(|e| at("witness the WKD source key", key_path, e))?;
+    let mut authority = String::new();
+    file.take(MAX_KEY as u64 + 1)
+        .read_to_string(&mut authority)
+        .map_err(|e| at("read the WKD source key", key_path, e))?;
+    if authority.len() > MAX_KEY {
+        return Err(WkdError::SourceKeyTooLarge {
+            path: key_path.into(),
+            limit: MAX_KEY as u64,
+        }
+        .into());
+    }
+    let mut prepared = Vec::new();
+    for address in &state.addresses {
+        match pgp::refresh_certificate(&cfg.gpg, &authority, &state.export, &state.primary, address)
+            .await
+            .map_err(|e| Error::Core(kyriakon_control_core::Error::Mail(e)))?
+        {
+            Some((bytes, expires_at)) => {
+                let hash = wkd::hash(
+                    address
+                        .split_once('@')
+                        .map_or(address.as_str(), |(localpart, _)| localpart),
+                );
+                prepared.push((
+                    hash,
+                    Entry {
+                        account: account.username.clone(),
+                        instance: instance.to_string(),
+                        source: source.clone(),
+                        expires_at,
+                        refresh: Some(state.request.clone()),
+                    },
+                    bytes,
+                ));
+            }
+            None => {
+                return Err(WkdError::RefreshIdentityIneligible {
+                    account: account.username.clone(),
+                    address: address.clone(),
+                }
+                .into())
+            }
+        }
+    }
+    if stamp(key_path)? != source {
+        return Err(WkdError::SourceKeyChanged {
+            path: key_path.into(),
+        }
+        .into());
+    }
+    Ok(prepared)
 }
 
 async fn prepare(
@@ -628,6 +946,7 @@ async fn prepare(
             instance: instance.to_string(),
             source,
             expires_at,
+            refresh: None,
         },
         bytes,
     )))
@@ -752,6 +1071,380 @@ mod tests {
             .unwrap();
         assert!(result.status.success());
         armor
+    }
+
+    #[tokio::test]
+    async fn wkd_refresh_restarts_the_same_intent_and_only_reports_the_active_batch() {
+        use kyriakon_control_core::account::session;
+        use kyriakon_control_core::intent::{Intent, MailKeyIntent};
+
+        let fixture = Fixture(Path::new("/tmp").join(wkd::generation_id()));
+        let root = &fixture.0;
+        let domain = "parish.example";
+        let username = "alice";
+        let instance = "2026-10-01T09:00:00Z";
+        let baseline = "alice@parish.example";
+        let aliases = ["office@parish.example", "warden@parish.example"];
+        let unrequested = "private@parish.example";
+        let missing = "missing@parish.example";
+        let mut cfg: DrainConfig =
+            toml::from_str(include_str!("../../../../openbsd/etc/onboard/drain.toml")).unwrap();
+        cfg.store_root = root.join("store").to_string_lossy().into_owned();
+        cfg.public_root = root.join("www").to_string_lossy().into_owned();
+        cfg.virtuals = root.join("virtuals").to_string_lossy().into_owned();
+        cfg.passwd = root.join("passwd").to_string_lossy().into_owned();
+        cfg.keyring_dir = root.join("keys").to_string_lossy().into_owned();
+        cfg.group_conf_dir = root.join("httpd").to_string_lossy().into_owned();
+        cfg.proof_dir = root.join("proofs").to_string_lossy().into_owned();
+        cfg.gpg = "gpg".to_string();
+        cfg.resolver = "/usr/bin/true".to_string();
+        for path in [
+            "store/wkd-refresh",
+            "store/intents",
+            "keys",
+            "httpd",
+            "proofs",
+            "gpg",
+        ] {
+            fs::create_dir_all(root.join(path)).unwrap();
+        }
+        let home = root.join("gpg");
+        fs::set_permissions(&home, Permissions::from_mode(0o700)).unwrap();
+        let gpg = |args: &[&str]| {
+            let output = std::process::Command::new("gpg")
+                .args([
+                    "--no-options",
+                    "--batch",
+                    "--pinentry-mode",
+                    "loopback",
+                    "--passphrase",
+                    "",
+                    "--homedir",
+                ])
+                .arg(&home)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8(output.stdout).unwrap()
+        };
+        gpg(&[
+            "--quick-generate-key",
+            baseline,
+            "ed25519",
+            "sign,cert",
+            "0",
+        ]);
+        let fingerprint = pgp::fingerprint(&gpg(&["--armor", "--export"])).unwrap();
+        gpg(&["--quick-add-key", &fingerprint, "cv25519", "encr", "0"]);
+        let authority = gpg(&["--armor", "--export"]);
+        let key_path = root.join("keys/alice.asc");
+        fs::write(&key_path, &authority).unwrap();
+        for uid in aliases.into_iter().chain([unrequested]) {
+            gpg(&["--quick-add-uid", &fingerprint, uid]);
+        }
+        let export = gpg(&["--armor", "--export"]);
+        write_group_account(root, username, domain, instance, &fingerprint);
+        write_group(root, domain, &[username], instance);
+        fs::write(
+            root.join("httpd/parish.example.conf"),
+            "listen on 127.0.0.1 port 8080\n",
+        )
+        .unwrap();
+        fs::write(
+            &cfg.passwd,
+            "alice:*:1000:1000::/home/alice:/sbin/nologin\n",
+        )
+        .unwrap();
+        let routes: String = [baseline, aliases[0], aliases[1], unrequested, missing]
+            .into_iter()
+            .map(|address| format!("{address}: alice\n"))
+            .collect();
+        fs::write(&cfg.virtuals, &routes).unwrap();
+        let store = Store::new_for_test(&cfg.store_root);
+        let journal = Journal::load(&store).await.unwrap();
+        let group = store.group(domain).await.unwrap().unwrap();
+        let root_web = Path::new(&cfg.public_root);
+        let dir = wkd::directory(root_web, domain);
+        let sources = Sources {
+            virtuals: cfg.virtuals.as_str().into(),
+            keyring_dir: cfg.keyring_dir.as_str().into(),
+        };
+        fs::create_dir_all(&dir).unwrap();
+        write_marker(&dir).unwrap();
+        let active_payload = |local: &str| {
+            let active: Active = wkd::read_json(&dir.join("active")).unwrap();
+            fs::read(
+                dir.join(active.generation)
+                    .join(format!("{}.pgp", wkd::hash(local))),
+            )
+            .ok()
+        };
+        assert!(reconcile_group(&cfg, &store, &group)
+            .await
+            .unwrap()
+            .is_empty());
+        let original = active_payload("alice").unwrap();
+        assert!(active_payload("office").is_none());
+        assert!(active_payload("warden").is_none());
+
+        let now = OffsetDateTime::now_utc();
+        let proof = wkd::refresh_digest(b"fixture login proof");
+        fs::write(
+            Path::new(&cfg.proof_dir).join(&proof),
+            json!({ "username": username, "expires": now.unix_timestamp() + 3600 }).to_string(),
+        )
+        .unwrap();
+        let cookie = session::open(&store, username, &proof, now).await.unwrap();
+        let session = session::id(&cookie).unwrap();
+        let binding = wkd::refresh_digest(cookie.as_bytes());
+        let make_challenge = |addresses: &[&str]| {
+            let mut state = wkd::RefreshChallenge {
+                version: wkd::REFRESH_VERSION,
+                request: wkd::generation_id(),
+                account: username.into(),
+                session_binding: binding.clone(),
+                group_instance: Some(instance.into()),
+                instance: instance.into(),
+                primary: fingerprint.clone(),
+                addresses: addresses
+                    .iter()
+                    .map(|address| (*address).to_string())
+                    .collect(),
+                digest: wkd::refresh_digest(export.as_bytes()),
+                routes_binding: Stamp::of(Path::new(&cfg.virtuals)).unwrap().binding(),
+                expires: now.unix_timestamp() as u64 + 3600,
+                export: export.clone(),
+                payload: String::new(),
+            };
+            state.payload = state.signing_payload();
+            state
+        };
+        let sign = |payload: &str| {
+            let input = root.join("challenge.txt");
+            fs::write(&input, payload).unwrap();
+            gpg(&[
+                "--armor",
+                "--detach-sign",
+                "--output",
+                "-",
+                input.to_str().unwrap(),
+            ])
+        };
+        let intent = |request: &str, signature: String| {
+            Intent::MailKey(MailKeyIntent {
+                username: username.into(),
+                session: session.into(),
+                session_binding: binding.clone(),
+                challenge: request.into(),
+                signature: signature.trim().to_string(),
+                action: "wkd-refresh".into(),
+                ..Default::default()
+            })
+        };
+
+        let invalid = make_challenge(&[missing, aliases[0]]);
+        store
+            .file_wkd_challenge(&invalid.request, &serde_json::to_vec(&invalid).unwrap())
+            .await
+            .unwrap();
+        let id = intent(&invalid.request, sign(&invalid.payload))
+            .file(&store)
+            .await
+            .unwrap();
+        crate::one(&cfg, &store, &journal, b"", &format!("{id}.json"))
+            .await
+            .unwrap();
+        let result = store.wkd_result(&id).await.unwrap().unwrap();
+        assert!(
+            matches!(result.outcome, wkd::RefreshOutcome::Refused(reason) if reason.contains(missing))
+        );
+        assert!(store.wkd_refresh_text(username).await.unwrap().is_none());
+
+        let batch = make_challenge(&[baseline, aliases[0], aliases[1]]);
+        store
+            .file_wkd_challenge(&batch.request, &serde_json::to_vec(&batch).unwrap())
+            .await
+            .unwrap();
+        let id = intent(&batch.request, sign(&fingerprint))
+            .file(&store)
+            .await
+            .unwrap();
+        crate::one(&cfg, &store, &journal, b"", &format!("{id}.json"))
+            .await
+            .unwrap();
+        let result = store.wkd_result(&id).await.unwrap().unwrap();
+        assert!(
+            matches!(result.outcome, wkd::RefreshOutcome::Refused(reason) if reason.contains("signature does not verify"))
+        );
+        let submission = intent(&batch.request, sign(&batch.payload));
+        let id = submission.file(&store).await.unwrap();
+        let file = format!("{id}.json");
+        let result_path = root.join(format!("store/wkd-refresh/{id}.result"));
+        fs::create_dir(&result_path).unwrap();
+        assert!(crate::one(&cfg, &store, &journal, b"", &file)
+            .await
+            .is_err());
+        let accepted = store.wkd_refresh_text(username).await.unwrap().unwrap();
+        let saved: RefreshState = serde_json::from_str(&accepted).unwrap();
+        let identities = gpg_list_in_fixture(&home, root, saved.export.as_bytes());
+        assert!(
+            identities.contains(aliases[0]) && identities.contains(aliases[1]),
+            "{identities}"
+        );
+        assert!(!identities.contains(unrequested), "{identities}");
+        assert!(!journal.has(&id, "applied"));
+        assert!(store.wkd_challenge(&batch.request).await.unwrap().is_some());
+
+        // A second filing of the same signature cannot claim interrupted work.
+        let replay = submission.file(&store).await.unwrap();
+        crate::one(&cfg, &store, &journal, b"", &format!("{replay}.json"))
+            .await
+            .unwrap();
+        assert!(journal.has(&replay, "refused"));
+        fs::remove_dir(&result_path).unwrap();
+        let rejoined = session::open(&store, username, &proof, now).await.unwrap();
+        crate::one(&cfg, &store, &journal, b"", &file)
+            .await
+            .unwrap();
+        assert!(journal.has(&id, "applied"));
+        assert!(store.intent_text(&file).await.unwrap().is_none());
+        assert_eq!(
+            store.wkd_refresh_text(username).await.unwrap().unwrap(),
+            accepted
+        );
+        assert!(matches!(
+            store.wkd_result(&id).await.unwrap().unwrap().outcome,
+            wkd::RefreshOutcome::Accepted { .. }
+        ));
+        assert!(store.wkd_challenge(&batch.request).await.unwrap().is_none());
+        let served = || {
+            wkd::refresh_served(
+                root_web,
+                &sources,
+                domain,
+                username,
+                &batch.request,
+                &batch.addresses,
+            )
+        };
+        assert!(!served());
+        fs::remove_file(dir.join("active")).unwrap();
+        fs::create_dir(dir.join("active")).unwrap();
+        assert!(reconcile_group(&cfg, &store, &group).await.is_err());
+        assert!(
+            !served(),
+            "files from the interrupted generation are not live"
+        );
+        fs::remove_dir(dir.join("active")).unwrap();
+        assert!(reconcile_group(&cfg, &store, &group)
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(served());
+        assert_eq!(
+            active_payload("alice").unwrap(),
+            original,
+            "the baseline stays byte-for-byte intact"
+        );
+        for (local, address) in [("office", aliases[0]), ("warden", aliases[1])] {
+            let answer = active_payload(local).unwrap();
+            let uid = gpg_list_in_fixture(&home, root, &answer);
+            assert!(uid.contains(address), "{uid}");
+            assert!(!uid.contains(unrequested), "{uid}");
+            let other = if local == "office" {
+                aliases[1]
+            } else {
+                aliases[0]
+            };
+            assert!(!uid.contains(other), "{uid}");
+        }
+        assert!(active_payload("private").is_none());
+        assert_eq!(fs::read_to_string(&key_path).unwrap(), authority);
+
+        fs::write(
+            &cfg.virtuals,
+            routes.replace("warden@parish.example: alice", "warden@parish.example: bob"),
+        )
+        .unwrap();
+        assert!(!served(), "the live source changed before reconciliation");
+        let faults = reconcile_group(&cfg, &store, &group).await.unwrap();
+        assert!(matches!(
+            faults.as_slice(),
+            [Error::Wkd(WkdError::RefreshAddressUnbound { .. })]
+        ));
+        assert_eq!(active_payload("alice").unwrap(), original);
+        assert!(active_payload("office").is_none());
+        assert!(active_payload("warden").is_none());
+        assert!(!served());
+        fs::write(&cfg.virtuals, routes).unwrap();
+        reconcile_group(&cfg, &store, &group).await.unwrap();
+        assert!(
+            !served(),
+            "restoring a removed route does not revive old authority"
+        );
+
+        let mut rotated = make_challenge(&aliases);
+        rotated.session_binding = wkd::refresh_digest(rejoined.as_bytes());
+        rotated.payload = rotated.signing_payload();
+        store
+            .file_wkd_challenge(&rotated.request, &serde_json::to_vec(&rotated).unwrap())
+            .await
+            .unwrap();
+        let Intent::MailKey(mut filed) = intent(&rotated.request, sign(&rotated.payload)) else {
+            unreachable!()
+        };
+        filed.session_binding = rotated.session_binding.clone();
+        let id = Intent::MailKey(filed).file(&store).await.unwrap();
+        crate::one(&cfg, &store, &journal, b"", &format!("{id}.json"))
+            .await
+            .unwrap();
+        assert!(journal.has(&id, "applied"));
+
+        let replacement = group_key(root, &[baseline]);
+        let next_primary = pgp::fingerprint(&replacement).unwrap();
+        fs::write(&key_path, replacement).unwrap();
+        write_group_account(root, username, domain, instance, &next_primary);
+        reconcile_group(&cfg, &store, &group).await.unwrap();
+        let new_baseline = active_payload("alice").unwrap();
+        assert!(gpg_list_in_fixture(&home, root, &new_baseline).contains(&next_primary));
+        assert!(active_payload("office").is_none());
+        assert!(active_payload("warden").is_none());
+        assert!(!wkd::refresh_served(
+            root_web,
+            &sources,
+            domain,
+            username,
+            &rotated.request,
+            &rotated.addresses
+        ));
+        let _ = std::process::Command::new("gpgconf")
+            .arg("--homedir")
+            .arg(&home)
+            .args(["--kill", "gpg-agent"])
+            .output();
+    }
+
+    fn gpg_list_in_fixture(home: &Path, root: &Path, key: &[u8]) -> String {
+        let path = root.join("answer.pgp");
+        fs::write(&path, key).unwrap();
+        let output = std::process::Command::new("gpg")
+            .arg("--homedir")
+            .arg(home)
+            .args(["--no-options", "--batch", "--with-colons", "--show-keys"])
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
     }
 
     #[tokio::test]
