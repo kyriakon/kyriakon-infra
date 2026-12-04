@@ -113,6 +113,7 @@ impl Fix {
             "store/applications",
             "store/mail/new",
             "store/bounce/new",
+            "store/rates",
             "bin",
             "host/httpd.d",
             "host/gmid.d",
@@ -248,6 +249,7 @@ impl Fix {
              spamd_alloweddomains = \"{}\"\n\
              approval_key = \"{}\"\n\
              keyring_dir = \"{}\"\n\
+             group_conf_dir = \"{}\"\n\
              stripe_webhook_secret = \"{}/stripe\"\n\
              stripe_api_key = \"{}/stripe-key\"\n\
              stripe_payment_link = \"https://buy.stripe.com/test_example\"\n\
@@ -290,6 +292,7 @@ impl Fix {
             fix.path("spamd.alloweddomains"),
             fix.path("key"),
             fix.path("keyring"),
+            fix.path("host/httpd.d"),
             fix.dir.display(),
             fix.dir.display(),
             fix.dir.display(),
