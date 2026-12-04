@@ -430,14 +430,16 @@ for arg do conf=$arg; done
 cat "$conf" >"$INVENTORY_TEST_PING"
 EOF
 	chmod +x "$case_dir/bin/curl"
-	export INVENTORY_TEST_PING="$case_dir/ping"
-	PATH="$case_dir/bin:$PATH" KEYRING_INVENTORY_HEALTHCHECKS_URL=https://example.invalid/health \
+	(
+		export INVENTORY_TEST_PING="$case_dir/ping"
+		export PATH="$case_dir/bin:$PATH"
+		export KEYRING_INVENTORY_HEALTHCHECKS_URL=https://example.invalid/health
 		run_case 'healthy liveness' 0 ''
-	grep -qxF 'url = "https://example.invalid/health"' "$case_dir/ping"
-	account alice "$alice"
-	PATH="$case_dir/bin:$PATH" KEYRING_INVENTORY_HEALTHCHECKS_URL=https://example.invalid/health \
+		grep -qxF 'url = "https://example.invalid/health"' "$case_dir/ping"
+		account alice "$alice"
 		run_case 'failed liveness' 1 'missing from the delivery keyring'
-	grep -qxF 'url = "https://example.invalid/health/fail"' "$case_dir/ping"
+		grep -qxF 'url = "https://example.invalid/health/fail"' "$case_dir/ping"
+	)
 	new_case missing
 	account alice "$alice"
 	run_case 'missing key' 1 'missing from the delivery keyring'
