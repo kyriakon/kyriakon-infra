@@ -303,6 +303,50 @@ async fn revoking_the_recipient_uid_or_the_primary_prevents_publication() {
 }
 
 #[tokio::test]
+async fn refresh_does_not_import_changed_bindings_or_revive_a_revoked_identity() {
+    let fixture = Fixture::new(now_secs() - 60, "0", "1d");
+    let authority = fixture.public();
+    let expected_deadline = wkd_certificate("gpg", &authority, &fixture.fingerprint, ADDRESS)
+        .await
+        .unwrap()
+        .unwrap()
+        .1;
+    assert!(expected_deadline.is_some());
+    fixture.action(&["--quick-add-uid", &fixture.fingerprint, OTHER_UID]);
+    fixture.action(&["--quick-set-expire", &fixture.fingerprint, "0", "*"]);
+    let upload = fixture.public();
+    let alias = "longer-user.name_1@example.net";
+    let (answer, deadline) =
+        refresh_certificate("gpg", &authority, &upload, &fixture.fingerprint, alias)
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(
+        deadline, expected_deadline,
+        "the uploaded binding cannot extend delivery's subkey"
+    );
+    let uids: Vec<_> = packets(&answer)
+        .unwrap()
+        .into_iter()
+        .filter(|packet| packet.tag == 13)
+        .map(|packet| packet.body)
+        .collect();
+    assert_eq!(uids, [OTHER_UID.as_bytes()]);
+
+    fixture.action(&["--quick-revoke-uid", &fixture.fingerprint, UID]);
+    assert!(refresh_certificate(
+        "gpg",
+        &fixture.public(),
+        &upload,
+        &fixture.fingerprint,
+        ADDRESS
+    )
+    .await
+    .unwrap()
+    .is_none());
+}
+
+#[tokio::test]
 async fn expired_and_signing_only_encryption_material_are_ineligible() {
     let expired = Fixture::new(1_600_000_000, "1d", "0");
     assert!(

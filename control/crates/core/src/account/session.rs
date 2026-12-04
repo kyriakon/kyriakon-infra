@@ -389,6 +389,27 @@ pub fn id(cookie: &str) -> Option<&str> {
     crate::store::is_status_token(id).then_some(id)
 }
 
+/// The cookie id stays the same across logins; only its HMAC names this login.
+/// A WKD challenge carries a digest rather than the reusable cookie itself.
+pub async fn matches_binding(store: &Store, id: &str, binding: &str) -> bool {
+    if !crate::store::is_status_token(id) {
+        return false;
+    }
+    let Some(record) = store
+        .session_text(id)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|text| serde_json::from_str::<Record>(&text).ok())
+    else {
+        return false;
+    };
+    let Ok(tag) = sign::sign(record.secret.as_bytes(), id) else {
+        return false;
+    };
+    crate::wkd::refresh_digest(format!("{id}.{tag}").as_bytes()) == binding
+}
+
 /// Remove the session a cookie names, when its signature is the one the
 /// record's own secret makes. A cookie that names nothing, or names a record
 /// without carrying that record's signature, is a no-op: logging out twice is

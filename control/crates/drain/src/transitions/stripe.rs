@@ -1794,6 +1794,7 @@ mod tests {
             upload_keys: Vec::new(),
             mail_key: None,
             rotation: None,
+            wkd_refresh: None,
             rotation_notices: Vec::new(),
             suspension_reason: None,
             password_link: None,

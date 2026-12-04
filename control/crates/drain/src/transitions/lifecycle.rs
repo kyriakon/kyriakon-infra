@@ -17,7 +17,7 @@ use super::groups::{
 use super::payments::{resolve_payment, token_join};
 use super::Error as Transitions;
 use super::{due, report_failure, write_journal, Settlement};
-use kyriakon_control_core::account::state::{Standing, WindowState};
+use kyriakon_control_core::account::state::{AccountState, Standing, WindowState};
 use kyriakon_control_core::account::{dns, export, session};
 use kyriakon_control_core::config::DrainConfig;
 use kyriakon_control_core::flow::validate;
@@ -37,9 +37,11 @@ use kyriakon_control_core::store::{
     RotationEvent, RotationNotice, Store, UploadKey, Window,
 };
 use kyriakon_control_core::util;
+use kyriakon_control_core::wkd;
 use serde_json::json;
 use serde_json::Value;
 use std::collections::HashSet;
+use std::io::Read;
 use time::format_description::well_known::Rfc3339;
 use time::Duration;
 use time::OffsetDateTime;
@@ -3398,6 +3400,7 @@ async fn apply_rotation(
     } else {
         publish_mail_keys(cfg, &account.username, std::slice::from_ref(&key)).await?;
     }
+    crate::wkd::retire_refreshes(store, &account.username, None).await;
     let username = account.username.clone();
     let fingerprint = rotation.fingerprint.clone();
     // The key change and the notice it owes are one write, so an enqueue that
@@ -3448,6 +3451,334 @@ async fn apply_rotation(
     Ok(RotationOutcome::Applied)
 }
 
+pub(crate) async fn recovered_refresh(
+    store: &Store,
+    account: &Account,
+    intent: &MailKeyIntent,
+) -> Result<Option<(wkd::RefreshState, bool)>, Transitions> {
+    let Some(text) = store.wkd_refresh_text(&account.username).await? else {
+        return Ok(None);
+    };
+    let latest: wkd::RefreshState = serde_json::from_str(&text)
+        .map_err(|e| Transitions::context("read accepted WKD refresh", e))?;
+    let authorized = |state: &wkd::RefreshState| {
+        state.request == intent.challenge
+            && state.instance == account.created_at
+            && state.authorization.as_ref().is_some_and(|proof| {
+                proof.intent == intent.id
+                    && proof.session_binding == intent.session_binding
+                    && proof.signature_digest == wkd::refresh_digest(intent.signature.as_bytes())
+            })
+    };
+    if authorized(&latest) {
+        return Ok(Some((latest, true)));
+    }
+    Ok(latest
+        .previous
+        .into_iter()
+        .find(authorized)
+        .map(|state| (state, false)))
+}
+
+pub(crate) async fn write_refresh_result(
+    store: &Store,
+    intent: &MailKeyIntent,
+    account: &Account,
+    outcome: wkd::RefreshOutcome,
+) -> Result<(), Transitions> {
+    if wkd::valid_generation(&intent.id) {
+        store
+            .write_wkd_result(
+                &intent.id,
+                &wkd::RefreshResult {
+                    account: account.username.clone(),
+                    instance: account.created_at.clone(),
+                    session_binding: intent.session_binding.clone(),
+                    delete_after: OffsetDateTime::now_utc().unix_timestamp().max(0) as u64
+                        + 2 * session::TTL_HOURS as u64 * 3600,
+                    outcome,
+                },
+            )
+            .await?;
+    }
+    Ok(())
+}
+
+async fn complete_refresh(
+    store: &Store,
+    account: &Account,
+    intent: &MailKeyIntent,
+    state: wkd::RefreshState,
+    latest: bool,
+) -> Result<Settlement, Transitions> {
+    // The private acceptance is the commit point. Only its exact original
+    // filing can finish the status and journal after an interruption.
+    if latest
+        && account
+            .wkd_refresh
+            .as_ref()
+            .is_none_or(|status| status.request != state.request)
+    {
+        let status = store::WkdRefreshStatus {
+            request: state.request.clone(),
+            addresses: state.addresses.clone(),
+            accepted_at: state.accepted_at,
+            published_generation: None,
+        };
+        store
+            .update_account(&account.username, |current| {
+                if let Some(current) = current.as_mut() {
+                    current.wkd_refresh = Some(status);
+                }
+                Ok::<(), Transitions>(())
+            })
+            .await?;
+    }
+    write_refresh_result(
+        store,
+        intent,
+        account,
+        wkd::RefreshOutcome::Accepted {
+            request: state.request.clone(),
+            addresses: state.addresses,
+        },
+    )
+    .await?;
+    store.remove_wkd_challenge(&state.request).await?;
+    Ok(Settlement::applied(
+        ApplicationRef::account(account.username.clone()),
+        Some("the refresh was accepted; publication follows".to_string()),
+    ))
+}
+
+async fn apply_wkd_refresh(
+    cfg: &DrainConfig,
+    store: &Store,
+    intent: &MailKeyIntent,
+    account: &Account,
+) -> Result<Settlement, Transitions> {
+    if !wkd::valid_generation(&intent.challenge) || !wkd::detached_signature_form(&intent.signature)
+    {
+        return Ok(Settlement::refused(
+            "submit a signing challenge and one armored detached signature",
+        ));
+    }
+    if let Some((state, latest)) = recovered_refresh(store, account, intent).await? {
+        return complete_refresh(store, account, intent, state, latest).await;
+    }
+    let previous = store
+        .wkd_refresh_text(&account.username)
+        .await?
+        .map(|text| serde_json::from_str::<wkd::RefreshState>(&text))
+        .transpose()
+        .map_err(|e| Transitions::context("read accepted WKD refresh", e))?;
+    if previous.as_ref().is_some_and(|state| {
+        state.request == intent.challenge
+            || state
+                .previous
+                .iter()
+                .any(|batch| batch.request == intent.challenge)
+    }) {
+        return Ok(Settlement::refused(
+            "the signing challenge was already used; start again",
+        ));
+    }
+    let Some(text) = store.wkd_challenge(&intent.challenge).await? else {
+        return Ok(Settlement::refused(
+            "the signing challenge has expired or was already used; start again",
+        ));
+    };
+    let Ok(challenge) = serde_json::from_str::<wkd::RefreshChallenge>(&text) else {
+        return Ok(Settlement::refused(
+            "the signing challenge is not readable; start again",
+        ));
+    };
+    let now = || OffsetDateTime::now_utc().unix_timestamp().max(0) as u64;
+    if challenge.version != wkd::REFRESH_VERSION
+        || challenge.request != intent.challenge
+        || challenge.account != account.username
+        || challenge.session_binding != intent.session_binding
+        || !session::matches_binding(store, &intent.session, &intent.session_binding).await
+        || challenge.expires <= now()
+    {
+        return Ok(Settlement::refused(
+            "the signing challenge is stale or for another session; start again",
+        ));
+    }
+    if account.decision != "approve"
+        || account.hold_until.is_some()
+        || matches!(account.lifecycle(), AccountState::Held)
+        || !account_on_box(cfg, &account.username)?
+        || account.created_at != challenge.instance
+        || account.mail_key.as_deref() != Some(challenge.primary.as_str())
+    {
+        return Ok(Settlement::refused(
+            "the mailbox or its delivery key changed; start again",
+        ));
+    }
+    if let Some(domain) = account.group.as_deref() {
+        let member = store.group(domain).await?.is_some_and(|group| {
+            group.domain == domain
+                && Some(&group.created_at) == challenge.group_instance.as_ref()
+                && group.accounts.contains(&account.username)
+        });
+        if !member {
+            return Ok(Settlement::refused(
+                "the group or mailbox binding changed; start again",
+            ));
+        }
+    } else if challenge.group_instance.is_some() {
+        return Ok(Settlement::refused(
+            "the mailbox binding changed; start again",
+        ));
+    }
+    let table_path = std::path::Path::new(&cfg.virtuals);
+    let routes_stamp = wkd::Stamp::of(table_path)
+        .map_err(|e| Transitions::context("witness the applied WKD addresses", e))?;
+    if routes_stamp.binding() != challenge.routes_binding {
+        return Ok(Settlement::refused(
+            "the approved routes changed since the challenge was issued; start again",
+        ));
+    }
+    let routes = kyriakon_control_core::mail::table::Table::at(&cfg.virtuals)
+        .and_then(|table| table.exact_routes(account.group.as_deref().unwrap_or(wkd::DOMAIN)))
+        .map_err(|e| Transitions::context("read the applied WKD addresses", e))?;
+    if challenge.addresses.is_empty()
+        || !challenge.addresses.windows(2).all(|pair| pair[0] < pair[1])
+        || challenge.addresses.iter().any(|address| {
+            !routes
+                .get(address)
+                .and_then(Option::as_deref)
+                .is_some_and(|target| {
+                    wkd::refresh_route(&account.username, account.group.as_deref(), address, target)
+                })
+        })
+    {
+        return Ok(Settlement::refused(
+            "choose only addresses still approved for this mailbox; start again",
+        ));
+    }
+    if challenge.export.len() > wkd::MAX_KEY
+        || challenge.signing_payload() != challenge.payload
+        || wkd::refresh_digest(challenge.export.as_bytes()) != challenge.digest
+    {
+        return Ok(Settlement::refused(
+            "the challenge does not match what was signed; start again",
+        ));
+    }
+    let export = match kyriakon_control_core::mail::pgp::refresh_evidence(
+        &challenge.export,
+        &challenge.addresses,
+    ) {
+        Ok(export) => export,
+        Err(_) => {
+            return Ok(Settlement::refused(
+                "submit one public key export; start again",
+            ))
+        }
+    };
+    let key_file =
+        kyriakon_control_core::mail::keycheck::keyring_file(&cfg.keyring_dir, &account.username);
+    let Ok(key_stamp) = wkd::Stamp::of(&key_file) else {
+        return Ok(Settlement::refused(
+            "the mailbox has no current delivery key",
+        ));
+    };
+    let mut material = String::new();
+    wkd::open_regular(&key_file)
+        .and_then(|file| {
+            file.take(wkd::MAX_KEY as u64 + 1)
+                .read_to_string(&mut material)
+        })
+        .map_err(|e| Transitions::context("read the current WKD delivery key", e))?;
+    if kyriakon_control_core::mail::pgp::refresh_export_fingerprint(&material)
+        .ok()
+        .is_none_or(|fingerprint| !fingerprint.eq_ignore_ascii_case(&challenge.primary))
+    {
+        return Ok(Settlement::refused(
+            "the delivery key is not the key named by the challenge",
+        ));
+    }
+    if !signed_by_current_key(
+        cfg,
+        &key_file,
+        &challenge.primary,
+        &challenge.payload,
+        &intent.signature,
+    )
+    .await?
+    {
+        return Ok(Settlement::refused(
+            "the signature does not verify; sign the exact challenge with the key in use",
+        ));
+    }
+    for address in &challenge.addresses {
+        match kyriakon_control_core::mail::pgp::refresh_certificate(
+            &cfg.gpg,
+            &material,
+            &export,
+            &challenge.primary,
+            address,
+        )
+        .await
+        {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                return Ok(Settlement::refused(format!(
+                    "{address} has no valid, unexpired self-certified identity in the export"
+                )))
+            }
+            Err(
+                kyriakon_control_core::mail::Error::WkdRefreshSubkeysChanged
+                | kyriakon_control_core::mail::Error::WkdRefreshKeyPolicyChanged,
+            ) => {
+                return Ok(Settlement::refused(
+                    "the export changes key validity or encryption material; add only User IDs",
+                ));
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+    if challenge.expires <= now() {
+        return Ok(Settlement::refused(
+            "the signing challenge expired; start again",
+        ));
+    }
+    if wkd::Stamp::of(&key_file).ok().as_ref() != Some(&key_stamp)
+        || wkd::Stamp::of(table_path).ok().as_ref() != Some(&routes_stamp)
+    {
+        return Ok(Settlement::refused(
+            "the key or mail routes changed during verification; start again",
+        ));
+    }
+    let mut state = wkd::RefreshState {
+        version: wkd::REFRESH_VERSION,
+        request: challenge.request,
+        primary: challenge.primary,
+        instance: challenge.instance,
+        addresses: challenge.addresses,
+        digest: wkd::refresh_digest(export.as_bytes()),
+        export,
+        accepted_at: util::filed_at(),
+        group_instance: challenge.group_instance,
+        authorization: Some(wkd::RefreshAuthorization {
+            intent: intent.id.clone(),
+            session_binding: intent.session_binding.clone(),
+            signature_digest: wkd::refresh_digest(intent.signature.as_bytes()),
+        }),
+        previous: Vec::new(),
+        retired: false,
+    };
+    if let Some(mut previous) = previous {
+        state.previous = std::mem::take(&mut previous.previous);
+        state.previous.push(previous);
+    }
+    let text = serde_json::to_string(&state)
+        .map_err(|e| Transitions::context("encode accepted WKD refresh", e))?;
+    store.write_wkd_refresh(&account.username, &text).await?;
+    complete_refresh(store, account, intent, state, true).await
+}
+
 /// Start a mail-key replacement, or cancel one already waiting. A replacement
 /// not signed by the current key waits out the window; the sweep below applies
 /// it when the window closes, and the page's cancel clears it before then.
@@ -3461,6 +3792,19 @@ pub async fn mail_key(
     };
     let application = ApplicationRef::account(account.username.clone());
     match intent.action.as_str() {
+        "wkd-refresh" => {
+            let settlement = apply_wkd_refresh(cfg, store, &intent, &account).await?;
+            if let Settlement::Refused { reason, .. } = &settlement {
+                write_refresh_result(
+                    store,
+                    &intent,
+                    &account,
+                    wkd::RefreshOutcome::Refused(reason.clone()),
+                )
+                .await?;
+            }
+            Ok(settlement)
+        }
         "cancel" => {
             let Some(cancelled) = account.rotation.as_ref().map(|r| r.fingerprint.clone()) else {
                 return Ok(Settlement::line(

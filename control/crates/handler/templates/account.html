@@ -257,6 +257,14 @@
 </form>
 {% endif %}
 
+{% if mail_key.is_some() %}
+<h3>Discoverable addresses (WKD)</h3>
+<form method="post" action="/account/wkd-refresh">
+  <button class="btn" type="submit">Add approved addresses to WKD</button>
+  <p class="hint">Your key stays the same. Add a self-certified User ID for each address your mailbox already receives, export the public key only, and sign the challenge this page prepares. The platform checks the signature against the key in use and publishes all the addresses together or none.</p>
+</form>
+{% endif %}
+
 {% if can_close %}
 {#
   The mail password. The current one is re-entered however fresh the session is,
