@@ -33,18 +33,24 @@ for file in "$drain" "$static" "$check" "$encrypt" "$plugin" "$lda"; do
 done
 for cmd in restic gpg jq python3; do command -v "$cmd" >/dev/null || fail "missing $cmd"; done
 
-work=$(mktemp -d /var/db/wkd-restore.XXXXXX)
+# /var is mounted nodev in the guest, and executing a staged binary needs a
+# filesystem that allows it. The scratch tree lives in /tmp instead.
+work=$(mktemp -d "${TMPDIR:-/tmp}/wkd-restore.XXXXXX")
 static_pid=''
-device_mounts=$work/device-mounts
-: > "$device_mounts"
+jail_roots=$work/jail-roots
+mfs_mounts=$work/mfs-mounts
+: > "$jail_roots"
+: > "$mfs_mounts"
 export GNUPGHOME="$work/gpg"
 cleanup() {
 	[ -z "$static_pid" ] || kill "$static_pid" 2>/dev/null || true
 	gpgconf --kill all 2>/dev/null || true
 	while IFS= read -r root; do
 		jail "$root" gpgconf --kill all 2>/dev/null || true
-		umount "$root/dev" || printf 'WKD restore: could not unmount %s/dev\n' "$root" >&2
-	done < "$device_mounts"
+	done < "$jail_roots"
+	while IFS= read -r path; do
+		umount "$path" || printf 'WKD restore: could not unmount %s\n' "$path" >&2
+	done < "$mfs_mounts"
 	rm -rf "$work"
 }
 trap 'cleanup' EXIT
@@ -59,6 +65,7 @@ alias=office@parish.example
 removed=rector@parish.example
 
 printf 'WKD restore candidate %s; OpenBSD %s; fixture parish.example, other.example\n' "$revision" "$(uname -r)"
+mount | grep -E ' on /(var|tmp) ' || true
 restic version
 gpg --version | sed -n '1p'
 dovecot --version
@@ -84,7 +91,8 @@ runtime() {
 	# /var is mounted nodev in the guest, so a device node created there cannot
 	# be opened. The fixture's /dev is an in-memory filesystem instead.
 	mount_mfs -s 4m -o nosuid,noexec swap "$root/dev" || return 1
-	printf '%s\n' "$root" >> "$device_mounts"
+	printf '%s\n' "$root" >> "$jail_roots"
+	printf '%s\n' "$root/dev" >> "$mfs_mounts"
 	(cd "$root/dev" && /bin/sh /dev/MAKEDEV std random)
 	install -d -m 0755 "$root/usr/libexec"
 	install -m 0755 /usr/libexec/ld.so "$root/usr/libexec/ld.so"
@@ -97,6 +105,15 @@ runtime() {
 	cp "$repo/scripts/backup.sh" "$repo/scripts/lib.sh" "$repo/scripts/seed-keyring.sh" \
 		"$repo/scripts/check-keyring-inventory.sh" "$root/rehearsal/"
 	cp -R "$repo/scripts/lib" "$root/rehearsal/lib"
+}
+
+# scratch_mount <dir>: an exec-capable filesystem for a restored tree. The
+# guest mounts /var and /tmp nodev, so a staged binary under them cannot run
+# once the tree is a chroot.
+scratch_mount() {
+	install -d -m 0755 "$1" || return 1
+	mount_mfs -s 64m -o nosuid swap "$1" || return 1
+	printf '%s\n' "$1" >> "$mfs_mounts"
 }
 
 jail() {
@@ -364,6 +381,7 @@ jq -r '.accounts[] | "Observed mailbox \(.account): \(.fingerprint)"' "$operator
 expect 0 source-attests-older-selection attest "$old_id" old-attestation
 expect 0 source-attests-current-selection attest "$new_id" current-attestation
 
+scratch_mount "$work/old-test" || fail 'could not mount the older-restore scratch'
 expect 1 older-production-restore-refusal restore "$work/older-repo" "$old_id" "$work/old-test"
 grep -q 'the snapshot differs from the recovery record' "$work/older-production-restore-refusal.log"
 old_root=$work/old-test/$(date +%F)
@@ -378,6 +396,7 @@ start_static "$old_root"
 query "$old_root" "$removed" 503
 stop_static
 
+scratch_mount "$work/new-test" || fail 'could not mount the restored scratch'
 expect 0 current-production-restore restore "$restic_repo" "$new_id" "$work/new-test"
 restored=$work/new-test/$(date +%F)
 [ ! -e "$restored/home/www/wkd/parish.example/active" ] && [ ! -e "$restored/home/www/wkd/parish.example/$gen" ] ||
