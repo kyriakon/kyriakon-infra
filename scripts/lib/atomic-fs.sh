@@ -207,7 +207,7 @@ install_smtpd_conf() {
 # the pid write is not mistaken for a dead owner.
 lock_dir() {
 	typeset lock_path="$1" tries=0 limit="${2:-5}" interval="${3:-1}" max_age="${4:-30}"
-	typeset reason observed tomb taken tomb_age
+	typeset reason observed tomb tomb_age taken
 	while [ "$tries" -lt "$limit" ]; do
 		if mkdir -m 0700 "$lock_path" 2>/dev/null; then
 			if ! printf '%s\n' "$$" >"$lock_path/pid"; then
@@ -218,17 +218,25 @@ lock_dir() {
 			return 0
 		fi
 		if [ ! -d "$lock_path" ]; then
-			printf 'could not lock %s: cannot create it\n' "$lock_path" >&2
-			return 2
+			# mkdir failed and the path is not a lock directory. A file or a
+			# symlink sitting there is a permanent create failure, which its
+			# callers alert on. Anything else is the holder releasing it
+			# between the two calls, so fall through and retry.
+			if [ -e "$lock_path" ] || [ -L "$lock_path" ]; then
+				printf 'could not lock %s: cannot create it\n' "$lock_path" >&2
+				return 2
+			fi
 		fi
 		lock_dir_stale "$lock_path" "$max_age"
 		reason=$lock_stale_reason
 		observed=$lock_stale_pid
 		if [ -n "$reason" ]; then
 			# A unique tomb: two reapers race to rename, and only one wins.
+			# Default to not holding the lock, because a rename that loses the
+			# race leaves nothing to reap and must fall through to a retry.
 			tomb="$lock_path.reap.$$"
+			taken=no
 			if mv "$lock_path" "$tomb" 2>/dev/null; then
-				taken=no
 				if [ "$(cat "$tomb/pid" 2>/dev/null || true)" = "$observed" ]; then
 					taken=yes
 					# An empty token also matches a fresh lock renamed before its
@@ -270,6 +278,10 @@ lock_dir() {
 		tries=$((tries + 1))
 		[ "$tries" -ge "$limit" ] || sleep "$interval"
 	done
+	if ! [ -e "$lock_path" ] && ! [ -L "$lock_path" ]; then
+		printf 'could not lock %s: cannot create it\n' "$lock_path" >&2
+		return 2
+	fi
 	printf 'could not lock %s: it exists and did not clear; remove it if no writer is running\n' \
 		"$lock_path" >&2
 	return 1
@@ -290,9 +302,10 @@ lock_dir_stale() {
 	case "$pid" in
 	'')
 		# A lock between mkdir and its pid write: only max-age may call this
-		# stale, so a fresh writer is never mistaken for a dead one.
+		# stale, so a fresh writer is never mistaken for a dead one. An age
+		# that cannot be read is no evidence of age, so it is left alone.
 		age=$(lock_dir_age "$lock_path")
-		if [ -n "$age" ] && [ "$age" -le "$max_age" ]; then
+		if [ -z "$age" ] || [ "$age" -le "$max_age" ]; then
 			return 0
 		fi
 		lock_stale_reason='the owner pid is not written'
@@ -300,7 +313,7 @@ lock_dir_stale() {
 		;;
 	*[!0-9]*)
 		age=$(lock_dir_age "$lock_path")
-		if [ -n "$age" ] && [ "$age" -le "$max_age" ]; then
+		if [ -z "$age" ] || [ "$age" -le "$max_age" ]; then
 			return 0
 		fi
 		lock_stale_reason="the owner pid \"$pid\" is not a number"
