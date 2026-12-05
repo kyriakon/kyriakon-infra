@@ -50,16 +50,26 @@ pub fn valid_domain(value: &str) -> bool {
         })
 }
 
-pub fn enabled(directory: &Path) -> io::Result<bool> {
-    match fs::symlink_metadata(directory.join("enabled")) {
+fn marker(directory: &Path, name: &str) -> io::Result<bool> {
+    match fs::symlink_metadata(directory.join(name)) {
         Ok(meta) if meta.is_file() => Ok(true),
         Ok(_) => Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "invalid WKD enable file",
+            format!("invalid WKD {name} file"),
         )),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(e),
     }
+}
+
+pub fn enabled(directory: &Path) -> io::Result<bool> {
+    marker(directory, "enabled")
+}
+
+/// The operator's per-domain off switch. It hides this domain's answers without
+/// changing the platform release switch or the site's vhost.
+pub fn disabled(directory: &Path) -> io::Result<bool> {
+    marker(directory, "disabled")
 }
 
 pub fn valid_hash(value: &str) -> bool {

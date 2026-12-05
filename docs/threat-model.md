@@ -299,9 +299,9 @@ that would. ADR 0007 holds the decision.
 ## Zero-access mail
 
 Mail is encrypted to each user's public key on ingress, at SMTP delivery and on IMAP APPEND, and
-stored as whole-message PGP/MIME ciphertext. The server holds public keys, published in this
-repository so that key substitution is auditable, and never holds a private key or anything that can
-derive one.
+stored as whole-message PGP/MIME ciphertext. The server holds public keys, served by direct WKD from
+the delivery keyring and checked against the applied account records, and never holds a private key
+or anything that can derive one.
 
 The private key is client-held, generated locally at signup with only the public key submitted, and
 backed up by a user-held recovery phrase, which is a passphrase-protected offline export. The

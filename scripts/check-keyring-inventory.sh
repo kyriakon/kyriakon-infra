@@ -2,9 +2,8 @@
 # check-keyring-inventory.sh: compare the box's delivery keyring with the
 # applied mailbox records, without GitHub and without changing anything.
 #
-# The old check-keyring-drift.sh --box compares the keyring with the merged
-# published set in Git. This check answers the other question: does the keyring
-# still hold exactly the keys the applied account records name? It runs when
+# The expected set is the applied account records, not a copy in Git: the
+# keyring should hold exactly the keys those records name. The check runs when
 # GitHub and WKD are both unavailable, so an outage cannot hide a missing,
 # unexpected or replaced delivery key.
 #

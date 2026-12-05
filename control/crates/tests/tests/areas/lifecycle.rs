@@ -1375,7 +1375,7 @@ fn a_declined_body_keeps_its_domain_and_leaves_the_applicants_name_alone() {
     // record, which is the shape a person purge would erase.
     fix.set_passwd("warden:x:1000:1000::/home/warden:/sbin/nologin\n");
     std::fs::create_dir_all(fix.dir.join("keyring")).unwrap();
-    std::fs::write(fix.dir.join("keyring/warden.asc"), "published key").unwrap();
+    std::fs::write(fix.dir.join("keyring/warden.asc"), "delivery key").unwrap();
 
     // Past ninety days while the link still answers: the answers go and the
     // domain stays.
@@ -1416,7 +1416,7 @@ fn a_declined_body_keeps_its_domain_and_leaves_the_applicants_name_alone() {
     );
     assert!(
         fix.dir.join("keyring/warden.asc").exists(),
-        "the purge removed a body applicant's published key"
+        "the purge removed a body applicant's delivery key"
     );
     assert!(
         !fix.dir.join("store/holds/warden.json").exists(),
@@ -1426,10 +1426,6 @@ fn a_declined_body_keeps_its_domain_and_leaves_the_applicants_name_alone() {
     assert!(
         !log.contains("delete-user.sh warden"),
         "the purge deleted a body applicant's box account: {log}"
-    );
-    assert!(
-        !log.contains("publish-mail-key.sh --remove warden"),
-        "the purge removed a body applicant's key: {log}"
     );
     assert!(fix.journal().contains("purged"), "{}", fix.journal());
 }
@@ -1492,12 +1488,6 @@ fn a_decline_after_a_failed_approval_erases_the_half_made_account() {
         "the keyring entry stayed"
     );
     assert!(
-        fix.scripts_log()
-            .contains("publish-mail-key.sh --remove secretary"),
-        "the published key stayed: {}",
-        fix.scripts_log()
-    );
-    assert!(
         !fix.dir.join("store/keys/secretary.pub").exists(),
         "the stored key stayed"
     );
@@ -1554,10 +1544,8 @@ fn a_decline_after_a_failed_approval_erases_the_half_made_account() {
     let _ = record;
 }
 
-/// The approval publishes no key when it stops at the keyring write, so the
-/// decline's erase asks the keys repository for a removal that is already done
-/// and does not fail, deletes no account and holds no name: nothing reached the
-/// box.
+/// An approval that stops at the keyring write leaves nothing on the box, so the
+/// decline deletes no account, removes no key and holds no name.
 #[test]
 fn a_decline_after_an_approval_that_made_nothing_removes_no_key_and_holds_nothing() {
     let fix = Fix::new("decline-half-made-absent");
@@ -1587,12 +1575,6 @@ fn a_decline_after_an_approval_that_made_nothing_removes_no_key_and_holds_nothin
     assert!(
         app["stage"].as_str().unwrap().starts_with("declined"),
         "{app}"
-    );
-    assert!(
-        fix.scripts_log()
-            .contains("publish-mail-key.sh --remove secretary"),
-        "the unused name was never offered a removal: {}",
-        fix.scripts_log()
     );
     assert!(
         !fix.scripts_log().contains("delete-user.sh"),
@@ -2888,7 +2870,7 @@ fn the_drain_records_space_used_from_the_quota_report() {
 
 /// An approval publishes the member's mail key into the box keyring the
 /// encrypting LMTP reads, named for the localpart and at the mode deploy-mail
-/// installs the tracked keys with, before anything can deliver.
+/// writes it with, before anything can deliver.
 #[test]
 fn an_approval_publishes_the_mail_key_to_the_keyring() {
     let fix = Fix::new("keyring");
@@ -2909,113 +2891,6 @@ fn an_approval_publishes_the_mail_key_to_the_keyring() {
         std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
         0o644,
         "the keyring file carries the mode deploy-mail installs"
-    );
-}
-
-/// An approval offers the member's mail key to the published set through the
-/// script the box owns, after the keyring entry and after the member is built:
-/// the keyring is what delivers, so nothing about the publish comes before
-/// either, and the forge is never on a path the member waits on.
-#[test]
-fn an_approval_offers_the_mail_key_for_publication() {
-    let fix = Fix::new("publish");
-    let record = fix.filed("secretary", "cash", &[("rail", "cash")]);
-    fix.file_application(&record);
-    assert!(fix.drain().status.success());
-    fix.decide("approve", "secretary");
-    let out = fix.drain();
-    assert!(out.status.success(), "{}", body(&out));
-
-    let log = fix.scripts_log();
-    let offered = log
-        .lines()
-        .find(|l| l.starts_with("publish-mail-key.sh "))
-        .unwrap_or_else(|| panic!("the mail key was not offered to the published set: {log}"));
-    assert_eq!(
-        offered,
-        format!(
-            "publish-mail-key.sh secretary {} {}",
-            fix.path("keyring/secretary.asc"),
-            fix.path("keyring-token"),
-        ),
-        "the member, the key file and the token are what the script is handed"
-    );
-    let member = log.find("provision-member.sh secretary").expect(&log);
-    let published = log.find("publish-mail-key.sh").expect(&log);
-    assert!(
-        member < published,
-        "the member is built before the publish: {log}"
-    );
-}
-
-/// A publish that fails is reported with the member and the key, holds the
-/// approval back from its record and its notice rather than from mail, and is
-/// retried without touching the keyring file: the seven days the drift check
-/// allows an unpublished key are the age of that file, so a retry that rewrote
-/// it would restart the window forever.
-#[test]
-fn a_failed_publish_is_reported_and_retried_without_touching_the_key() {
-    let fix = Fix::new("publish-fails");
-    fix.publish_fails();
-    let record = fix.filed("secretary", "cash", &[("rail", "cash")]);
-    fix.file_application(&record);
-    assert!(fix.drain().status.success());
-    fix.decide("approve", "secretary");
-    let out = fix.drain();
-    assert!(out.status.success(), "{}", body(&out));
-    // The failure is mailed, not printed, and the mail names the member and the
-    // key: the drain's alert is where a failure report goes now.
-    let sent = fix.sent();
-    assert!(sent.contains("publish-mail-key.sh"), "{sent}");
-    assert!(
-        sent.contains("secretary"),
-        "the failure names the member: {sent}"
-    );
-    assert!(
-        sent.contains("1111 2222 3333 4444"),
-        "the failure names the key: {sent}"
-    );
-    assert!(
-        body(&out).is_empty(),
-        "a mailed failure is not printed as well: {}",
-        body(&out)
-    );
-
-    // The member is live: the key is in the keyring and delivery works. What is
-    // held back is the account record and the notice.
-    let key = fix.dir.join("keyring/secretary.asc");
-    let written = std::fs::metadata(&key)
-        .expect("an approval that fails to publish still serves the key")
-        .modified()
-        .unwrap();
-    assert!(
-        !fix.dir
-            .join("store/accounts/secretary/account.json")
-            .exists(),
-        "an approval whose publish failed is not finished"
-    );
-    assert_eq!(fix.intents().len(), 1, "{:?}", fix.intents());
-
-    // The retry moves the backoff out of the way the way a real minute would. It
-    // tries the publish again, reports nothing new, and leaves the key alone.
-    fix.age_failures();
-    let out = fix.drain();
-    assert!(out.status.success(), "{}", body(&out));
-    assert_eq!(
-        fix.scripts_log().matches("publish-mail-key.sh").count(),
-        2,
-        "the publish is retried: {}",
-        fix.scripts_log()
-    );
-    assert_eq!(
-        std::fs::metadata(&key).unwrap().modified().unwrap(),
-        written,
-        "the keyring file was rewritten, which restarts the drift check's seven days"
-    );
-    assert_eq!(
-        fix.intents().len(),
-        1,
-        "the intent stays until the publish succeeds"
     );
 }
 
@@ -3046,7 +2921,7 @@ fn an_application_with_no_mail_key_is_refused() {
     assert_eq!(fix.intents().len(), 1, "the intent is left in place");
     assert!(
         !fix.dir.join("keyring/secretary.asc").exists(),
-        "nothing was published for a keyless application"
+        "nothing was installed for a keyless application"
     );
 }
 
@@ -4316,60 +4191,6 @@ fn a_txt_without_its_marker_is_an_outage() {
     }
 }
 
-/// A forge outage does not stop the rest of the body: every account and table
-/// line is made first, and the publish is retried from the intent next pass.
-#[test]
-fn a_forge_outage_still_makes_every_mailbox() {
-    let fix = Fix::new("group-publish-fails");
-    fix.publish_fails();
-    let mut record = fix.filed_body("warden");
-    record["answers"]["body_addresses"] = json!("secretary: own\noffice: own");
-    record["answers"]["body_account_names"] = json!("parish-secretary\nparish-office");
-    record["mail_keys"] = json!([
-        {
-            "mailbox": "parish-secretary",
-            "fingerprint": "1111 2222 3333 4444",
-            "material": "-----BEGIN PGP PUBLIC KEY BLOCK-----\nxx\n-----END PGP PUBLIC KEY BLOCK-----",
-            "verdict": "works"
-        },
-        {
-            "mailbox": "parish-office",
-            "fingerprint": "5555 6666 7777 8888",
-            "material": "-----BEGIN PGP PUBLIC KEY BLOCK-----\nyy\n-----END PGP PUBLIC KEY BLOCK-----",
-            "verdict": "works"
-        }
-    ]);
-    fix.rewrite_record(&record);
-    fix.file_application(&record);
-    assert!(fix.drain().status.success());
-    fix.decide("approve", "warden");
-    let out = fix.drain();
-    assert!(out.status.success(), "{}", body(&out));
-
-    let passwd = fix.passwd_file();
-    assert!(passwd.contains("parish-secretary:"), "{passwd}");
-    assert!(passwd.contains("parish-office:"), "{passwd}");
-    let virtuals = fix.table("virtuals");
-    for address in ["secretary", "office"] {
-        assert!(
-            virtuals.contains(&format!("{address}@parish.example: parish-")),
-            "{virtuals}"
-        );
-    }
-    assert!(
-        fix.dir
-            .join("store/accounts/parish-office/account.json")
-            .exists(),
-        "the later mailbox was made"
-    );
-    assert!(
-        fix.failed_note().contains("publish-mail-key.sh"),
-        "{}",
-        fix.failed_note()
-    );
-    assert!(!fix.intents().is_empty(), "the intent waits for the retry");
-}
-
 /// Removing a mailbox takes its account, key and every entry pointing at it,
 /// and leaves the group's paid-until date and every other account byte for
 /// byte. The closed name is held for ninety days.
@@ -4415,17 +4236,10 @@ fn removing_a_mailbox_takes_exactly_its_account_and_entries() {
         !fix.dir.join("store/accounts/parish-office").exists(),
         "the account record stayed"
     );
-    // The published key and the box keyring entry go with the account, as
-    // delete_account does, so a name reused after the hold can publish again.
+    // The box keyring entry goes with the account, as delete_account does.
     assert!(
         !fix.dir.join("keyring/parish-office.asc").exists(),
         "the box keyring entry stayed"
-    );
-    assert!(
-        fix.scripts_log()
-            .contains("publish-mail-key.sh --remove parish-office"),
-        "the published key was not removed: {}",
-        fix.scripts_log()
     );
     let virtuals = fix.table("virtuals");
     assert!(
@@ -4452,71 +4266,9 @@ fn removing_a_mailbox_takes_exactly_its_account_and_entries() {
     assert!(fix.scripts_log().contains("delete-user.sh parish-office"));
 }
 
-/// A failed unpublish is not lost: the pass removed the group member, its
-/// record and its box account before the script failed, so the retry finds the
-/// hold and repeats the close steps instead of settling over a published key.
-#[test]
-fn a_failed_unpublish_is_retried_after_the_account_has_gone() {
-    let fix = Fix::new("group-remove-unpublish-retry");
-    fix.file_group(
-        "parish.example",
-        "parish-secretary",
-        &[
-            ("secretary", "parish-secretary"),
-            ("office", "parish-office"),
-        ],
-        &["parish-secretary", "parish-office"],
-        None,
-    );
-    assert!(fix.drain().status.success());
-    let keyring = fix.dir.join("keyring/parish-office.asc");
-    assert!(keyring.exists());
-
-    fix.publish_fails();
-    fix.file_address("parish.example", "remove", "", "parish-office", None, None);
-    let out = fix.drain();
-    assert!(out.status.success(), "{}", body(&out));
-    assert_eq!(fix.intents().len(), 1, "the intent waits for the retry");
-    assert!(
-        !fix.passwd_file().contains("parish-office:"),
-        "{}",
-        fix.passwd_file()
-    );
-    assert!(!fix.dir.join("store/accounts/parish-office").exists());
-    assert!(
-        keyring.exists(),
-        "the keyring entry stays while the unpublish has failed"
-    );
-    assert_eq!(fix.names("holds"), vec!["parish-office.json"]);
-
-    // The forge works again. The retry must repeat the cleanup that the first
-    // pass began after the record and the account had already gone.
-    let log = fix.path("scripts.log");
-    fix.script(
-        "publish-mail-key.sh",
-        &format!("#!/bin/sh\necho \"publish-mail-key.sh $*\" >> '{log}'\n"),
-    );
-    fix.age_failures();
-    let out = fix.drain();
-    assert!(out.status.success(), "{}", body(&out));
-    assert!(fix.intents().is_empty(), "{:?}", fix.intents());
-    assert!(
-        !keyring.exists(),
-        "the retry settled without removing the keyring entry"
-    );
-    assert_eq!(
-        fix.scripts_log()
-            .matches("publish-mail-key.sh --remove parish-office")
-            .count(),
-        2,
-        "the unpublish was not retried: {}",
-        fix.scripts_log()
-    );
-}
-
 /// A valid signature does not cover a swapped mail key: the material is hashed
 /// into the payload, so changing it while keeping `sig` is refused and nothing
-/// is installed or published.
+/// is installed.
 #[test]
 fn a_swapped_mail_key_is_refused() {
     let fix = Fix::new("group-address-key-swap");
@@ -4605,11 +4357,10 @@ fn an_expired_hold_releases_the_name() {
         .contains("desk@parish.example: parish-office"));
 }
 
-/// Closing a group mailbox unpublishes its key and drops its box keyring entry,
-/// so a name reused after the hold with a different key publishes rather than
-/// meeting a published key that refuses to be replaced.
+/// Closing a group mailbox drops its box keyring entry, so a name reused after
+/// the hold installs its own key rather than keeping the closed mailbox's.
 #[test]
-fn a_reused_group_mailbox_name_publishes_a_different_key() {
+fn a_reused_group_mailbox_name_installs_a_different_key() {
     const OTHER_KEY: &str = "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\n\
                              mAYEAAAAABK4BgQAAAAAEQ==\n\
                              -----END PGP PUBLIC KEY BLOCK-----\n";
@@ -4630,13 +4381,8 @@ fn a_reused_group_mailbox_name_publishes_a_different_key() {
     fix.file_address("parish.example", "remove", "", "parish-office", None, None);
     let out = fix.drain();
     assert!(out.status.success(), "{}", body(&out));
-    // The old key went from both sets, which is what lets the name publish again.
-    assert!(
-        fix.scripts_log()
-            .contains("publish-mail-key.sh --remove parish-office"),
-        "the published key was not removed: {}",
-        fix.scripts_log()
-    );
+    // The old key went with the mailbox, which is what lets the name install a
+    // key of its own.
     assert!(
         !fix.dir.join("keyring/parish-office.asc").exists(),
         "the box keyring entry stayed"
@@ -4671,12 +4417,6 @@ fn a_reused_group_mailbox_name_publishes_a_different_key() {
     assert!(out.status.success(), "{}", body(&out));
     assert!(fix.intents().is_empty(), "{:?}", fix.intents());
     assert!(!fix.journal().contains("\"failed\""), "{}", fix.journal());
-    assert!(
-        fix.scripts_log()
-            .contains("publish-mail-key.sh parish-office"),
-        "the reused name was not published: {}",
-        fix.scripts_log()
-    );
     let keyring =
         std::fs::read_to_string(fix.dir.join("keyring/parish-office.asc")).unwrap_or_default();
     assert_eq!(

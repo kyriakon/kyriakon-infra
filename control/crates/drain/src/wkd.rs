@@ -29,7 +29,7 @@ use error::Error as WkdError;
 
 // A lease, not the pass's cadence: every answer also depends on the table and
 // key stamps, so this only bounds how long a stopped drain can leave the last
-// good view up. It must outlast a slow pass (a forge publish, a queued notice).
+// good view up. It must outlast a slow pass (for example, a queued notice).
 const VIEW_LIFETIME: u64 = 900;
 // shortcut: one pass builds the apex view; move it to its own worker if the
 // keyring outgrows the budget between drain ticks.
@@ -109,20 +109,33 @@ async fn disable_groups(cfg: &DrainConfig, store: &Store, journal: &Journal) {
     for record in records {
         let dir = wkd::directory(Path::new(&cfg.public_root), &record.domain);
         if let Err(e) = withdraw_marker(&dir) {
-            report_once(
-                cfg,
-                store,
-                journal,
-                &record.domain,
-                &at("withdraw the WKD enable file", &dir.join("enabled"), e),
-            )
-            .await;
+            report_once(cfg, store, journal, &record.domain, &e).await;
         }
     }
 }
 
 async fn publish_platform(cfg: &DrainConfig, store: &Store, journal: &Journal) {
     let dir = wkd::directory(Path::new(&cfg.public_root), DOMAIN);
+    match wkd::disabled(&dir) {
+        Ok(true) => {
+            if let Err(e) = remove_wkd_file(&dir, "active") {
+                report_once(cfg, store, journal, DOMAIN, &e).await;
+            }
+            return;
+        }
+        Ok(false) => {}
+        Err(e) => {
+            report_once(
+                cfg,
+                store,
+                journal,
+                DOMAIN,
+                &at("read the WKD disable file", &dir.join("disabled"), e),
+            )
+            .await;
+            return;
+        }
+    }
     let result = match wkd::enabled(&dir) {
         Ok(true) => match tokio::time::timeout(REBUILD_BUDGET, reconcile(cfg, store, &dir)).await {
             Ok(result) => result,
@@ -144,10 +157,8 @@ async fn publish_platform(cfg: &DrainConfig, store: &Store, journal: &Journal) {
         Err(e) => {
             // If the filesystem also refuses withdrawal, the live file guards
             // still reject changed inputs, and the witness is short-lived.
-            if let Err(withdraw) = fs::remove_file(dir.join("active")) {
-                if withdraw.kind() != io::ErrorKind::NotFound {
-                    at("withdraw the failed WKD view", &dir, withdraw).report("WKD");
-                }
+            if let Err(withdraw) = remove_wkd_file(&dir, "active") {
+                withdraw.report("WKD");
             }
             report_once(cfg, store, journal, DOMAIN, &e).await;
         }
@@ -180,6 +191,28 @@ async fn publish_groups(cfg: &DrainConfig, store: &Store, journal: &Journal) {
     for record in &records {
         let domain = &record.domain;
         let dir = wkd::directory(Path::new(&cfg.public_root), domain);
+        match wkd::disabled(&dir) {
+            Ok(true) => {
+                // The operator's scoped rollback: this domain goes off, its
+                // neighbours keep the generation and marker they have.
+                if let Err(withdraw) = withdraw_marker(&dir) {
+                    withdraw.report("WKD");
+                }
+                continue;
+            }
+            Ok(false) => {}
+            Err(e) => {
+                report_once(
+                    cfg,
+                    store,
+                    journal,
+                    domain,
+                    &at("read the WKD disable file", &dir.join("disabled"), e),
+                )
+                .await;
+                continue;
+            }
+        }
         let outcome =
             match tokio::time::timeout(REBUILD_BUDGET, reconcile_group(cfg, store, record)).await {
                 Ok(result) => result,
@@ -202,12 +235,7 @@ async fn publish_groups(cfg: &DrainConfig, store: &Store, journal: &Journal) {
                 // A domain that is not ready is off on its own; its neighbours
                 // keep the generation and marker they already have.
                 if let Err(withdraw) = withdraw_marker(&dir) {
-                    at(
-                        "withdraw the WKD enable file",
-                        &dir.join("enabled"),
-                        withdraw,
-                    )
-                    .report("WKD");
+                    withdraw.report("WKD");
                 }
                 report_once(cfg, store, journal, domain, &e).await;
             }
@@ -494,9 +522,16 @@ fn write_marker(dir: &Path) -> Result<(), Error> {
     write().map_err(|e| at("write the WKD enable file", &path, e))
 }
 
-fn withdraw_marker(dir: &Path) -> io::Result<()> {
-    match fs::remove_file(dir.join("enabled")) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+fn withdraw_marker(dir: &Path) -> Result<(), Error> {
+    // A later enable must rebuild the view rather than serve the old pointer.
+    remove_wkd_file(dir, "enabled")?;
+    remove_wkd_file(dir, "active")
+}
+
+fn remove_wkd_file(dir: &Path, name: &str) -> Result<(), Error> {
+    let path = dir.join(name);
+    match fs::remove_file(&path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(at("withdraw", &path, e)),
         _ => Ok(()),
     }
 }
@@ -1898,6 +1933,23 @@ mod tests {
                 && log.contains("does not listen on the loopback"),
             "{log}"
         );
+
+        let apex_disable = platform.join("disabled");
+        assert!(platform.join("active").is_file());
+        fs::write(&apex_disable, []).unwrap();
+        publish(&cfg, &store, &journal).await;
+        assert!(!platform.join("active").exists());
+        assert!(wkd::enabled(&platform).unwrap());
+        assert!(wkd::enabled(&dir("other.example")).unwrap());
+        fs::remove_file(apex_disable).unwrap();
+
+        let parish_disable = dir("parish.example").join("disabled");
+        fs::write(&parish_disable, []).unwrap();
+        publish(&cfg, &store, &journal).await;
+        assert!(!wkd::enabled(&dir("parish.example")).unwrap());
+        assert!(!dir("parish.example").join("active").exists());
+        assert!(wkd::enabled(&dir("other.example")).unwrap());
+        fs::remove_file(parish_disable).unwrap();
 
         // A removed mailbox loses every route that delivered to it, and a
         // reassigned one is answered by its new mailbox's key.

@@ -26,15 +26,13 @@
 # quiet night.
 #
 # Not this script's job, and named at the end of a run that did something: the
-# store record, the ledger line, the keyring's published set, the backup window
+# store record, the ledger line, the delivery keyring entry, the backup window
 # and the 90-day username hold. Those are the drain's, inside the transition.
 #
-# The keyring entry on this box is deliberately left where it is.
-# check-keyring-drift.sh compares the box's set against the published one and
-# raises a signal for a key that is published and missing here, so removing this
-# side before the publish pull request lands would raise that signal at the very
-# moment the key is meant to be going away. The drain pulls the published set
-# through its own token and the check follows it.
+# The keyring entry on this box is deliberately left where it is. Removing it
+# here would stop delivery for a mailbox the transition has not closed yet; the
+# drain drops it after the account goes, and the local inventory check sees the
+# same record and keyring state.
 #
 # The capsule certificate is not touched either: one pair serves every capsule on
 # the box (/etc/ssl/capsule-kyriakon.net.crt and its key), so a member's departure
@@ -378,7 +376,7 @@ remove_member() {
 
 	# The last line, and the reason a run that did something is not silent.
 	if [ "$did" = yes ] && [ "$show" = no ]; then
-		printf 'not this script'"'"'s: the ledger line, the keyring'"'"'s published set, the\n'
+		printf 'not this script'"'"'s: the ledger line, the keyring entry, the\n'
 		printf '  backup window and the 90-day username hold. All the drain'"'"'s.\n'
 	fi
 	return 0

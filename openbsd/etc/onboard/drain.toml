@@ -88,21 +88,19 @@ spamd_alloweddomains = "/etc/mail/spamd.alloweddomains"
 # handler never reads it, because it only passes a click through as an intent.
 approval_key = "/etc/kyriakon/onboard/approval-signing-key"
 
-# The box keyring the encrypting LMTP reads: one `<localpart>.asc` per account,
-# which scripts/deploy-mail.sh seeds from the tracked keys/ at deploy time. An
-# approved member's mail key is written here by the drain before anything can
-# deliver to the account, because the encryptor fails closed without it.
+# The box keyring the encrypting LMTP reads: one `<localpart>.asc` per account.
+# An approved member's mail key is written here by the drain before anything can
+# deliver to the account, because the encryptor fails closed without it. A
+# deploy only creates the directory; a key changes here through an approved
+# transition or a verified restore.
 keyring_dir = "/etc/kyriakon/keys"
 
-# Stripe's signing secret, the restricted API key and the keyring publish token.
-# The webhook pass verifies with the first and retrieves a subscription with the
-# second; neither is ever printed. The token's path goes to
-# scripts/publish-mail-key.sh, which opens an approved member's key against the
-# public repository. All three are named here so the one root-only home for the
-# service's secrets is fixed in one place rather than invented per ticket.
+# Stripe's signing secret and the restricted API key. The webhook pass verifies
+# with the first and retrieves a subscription with the second; neither is ever
+# printed. Both are named here so the one root-only home for the service's
+# secrets is fixed in one place rather than invented per ticket.
 stripe_webhook_secret = "/etc/kyriakon/onboard/stripe-webhook-secret"
 stripe_api_key = "/etc/kyriakon/onboard/stripe-api-key"
-keyring_publish_token = "/etc/kyriakon/onboard/keyring-publish-token"
 
 # The Payment Link the card decision email carries. It is the live link created
 # in the Stripe dashboard, with `client_reference_id` appended per application

@@ -1026,6 +1026,13 @@ mod tests {
             wkd_wire_host(&cfg, "parish", "GET", &path, 200).await,
             [1, 2, 3]
         );
+        let apex = directory(&cfg.root, DOMAIN);
+        fs::write(apex.join("disabled"), []).unwrap();
+        wkd_wire_host(&cfg, DOMAIN, "GET", &path, 404).await;
+        wkd_wire_host(&cfg, "parish.example", "GET", &path, 200).await;
+        fs::remove_file(apex.join("enabled")).unwrap();
+        wkd_wire_host(&cfg, "parish.example", "GET", &path, 404).await;
+        wkd_wire_host(&cfg, "other.example", "GET", &path, 404).await;
         fs::remove_dir_all(&cfg.root).unwrap();
     }
 

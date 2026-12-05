@@ -3,8 +3,8 @@
 # The handler's configuration, installed from
 # openbsd/etc/onboard/onboard.toml. The handler holds no privilege and no
 # secret, so this file holds none either: unlike the drain's own home under
-# /etc/kyriakon/onboard/, which is 0700 root and holds Stripe's signing secret
-# and the keyring publish token, this file is neither root-only nor secret.
+# /etc/kyriakon/onboard/, which is 0700 root and holds Stripe's signing secret,
+# this file is neither root-only nor secret.
 #
 # No deploy installs it. The unit names it explicitly (openbsd/etc/rc.d/
 # kyriakon_control passes /etc/onboard/onboard.toml) rather than relying on a

@@ -111,7 +111,7 @@ jobs:
       # root has its own job below; nothing from that crate is linked here.
 
   # The other crate in the tree, and the one the mail path depends on: the
-  # encrypting LMTP the keyring is published for. It had tests before this file
+  # encrypting LMTP that reads the delivery keyring. It had tests before this file
   # did and nothing ran them. Its integration test drives `gpg` with a homedir of
   # its own, which the runner image carries.
   encrypt:

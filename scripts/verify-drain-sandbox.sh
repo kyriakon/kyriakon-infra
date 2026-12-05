@@ -185,7 +185,7 @@ make_fixture() {
 	# included. Each records its own name, which is what proves the drain exec'd
 	# it under the pledge.
 	typeset name
-	for name in add-user.sh provision-member.sh publish-mail-key.sh cron-apply.sh \
+	for name in add-user.sh provision-member.sh cron-apply.sh \
 		reload-smtpd.sh reload-spamd.sh; do
 		stub "$tree/bin/$name" \
 			"printf '%s %s\\n' \"\$0\" \"\$*\" >> '$tree/log/scripts'"
@@ -212,7 +212,6 @@ config_for() {
 		-e "s|^keyring_dir = .*|keyring_dir = \"$tree/keyring\"|" \
 		-e "s|^stripe_webhook_secret = .*|stripe_webhook_secret = \"$tree/stripe-secret\"|" \
 		-e "s|^stripe_api_key = .*|stripe_api_key = \"$tree/stripe-secret\"|" \
-		-e "s|^keyring_publish_token = .*|keyring_publish_token = \"$tree/stripe-secret\"|" \
 		-e "s|^mail_dir = .*|mail_dir = \"$tree/mail/new\"|" \
 		-e "s|^bounce_dir = .*|bounce_dir = \"$tree/bounce/new\"|" \
 		-e "s|^resolver = .*|resolver = \"$tree/bin/dig\"|" \
@@ -531,7 +530,7 @@ full_run() {
 		fail "the body approval did not add its domain to mail_domains"
 	[ -f "$tree/etc/mail/mail_domains.lock" ] ||
 		fail "the table writer left no kernel lock file"
-	for script in add-user.sh provision-member.sh publish-mail-key.sh; do
+	for script in add-user.sh provision-member.sh; do
 		grep -q "$script" "$tree/log/scripts" ||
 			fail "the approval did not run $script"
 	done
@@ -736,6 +735,18 @@ full_run() {
 	group_pass
 	group_answer parish.example "$h_secretary" yes "$k1" TLS restored
 
+	# A per-domain disable marker holds one domain off while its neighbour
+	# serves, and removing it brings the domain back on the next pass.
+	: > "$group_public/wkd/parish.example/disabled"
+	group_pass
+	group_answer parish.example "$h_secretary" no '' operator disabled
+	group_answer other.example "$h_secretary" yes "$k2" while parish is disabled
+	[ ! -e "$group_public/wkd/parish.example/active" ] ||
+		fail "a disabled scope kept its active view"
+	rm "$group_public/wkd/parish.example/disabled"
+	group_pass
+	group_answer parish.example "$h_secretary" yes "$k1" disable removed
+
 	# Adding an alias publishes it; repointing an alias at a mailbox whose key
 	# carries no UID for that address withdraws it, and restoring the route
 	# brings it back. Removing a mailbox from the group withdraws its answers
@@ -789,7 +800,7 @@ full_run() {
 	# `transitions::stripe` reports that instead of failing the pass. The
 	# sandbox has to agree: unveil remembers a non-directory by name, so a
 	# missing secret passes unveil and would fail the probe. Point only this
-	# value at an absent file; the API key and publish token share the fixture.
+	# value at an absent file; the Stripe API key shares the fixture.
 	mkdir -p "$work/no-secret-www"
 	sed -e "s|^stripe_webhook_secret = .*|stripe_webhook_secret = \"$work/no-webhook-secret\"|" \
 		-e "s|^public_root = .*|public_root = \"$work/no-secret-www\"|" \

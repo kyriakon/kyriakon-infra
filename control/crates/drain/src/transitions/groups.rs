@@ -11,8 +11,7 @@
 //! `payments` for one line.
 
 use super::boxrun::{
-    cancel_stripe_if_active, publish_mail_keys, publish_mail_keys_publicly, run_script,
-    run_script_tolerating, write_public_key,
+    cancel_stripe_if_active, publish_mail_keys, run_script, run_script_tolerating, write_public_key,
 };
 use super::lifecycle::{close_box_account, dns_contact};
 use super::Error as Transitions;
@@ -435,9 +434,7 @@ pub async fn provision_group(
     )
     .await?;
 
-    // Every account and its keyring entry first. The public publish is a network
-    // call to the forge, and it runs in a second loop so a forge outage cannot
-    // stand between a mailbox and the account that delivers to it.
+    // Install the delivery key before creating its mailbox.
     for mailbox in &intent.mailboxes {
         if let Some(mine) = keys.get(mailbox) {
             publish_mail_keys(cfg, mailbox, mine).await?;
@@ -484,13 +481,6 @@ pub async fn provision_group(
     // body's line is not live until it restarts. Without this, mail to a group
     // provisioned between deploys is still trapped and its senders blocklisted.
     run_script(cfg, "reload-spamd.sh", &[]).await?;
-
-    // The published set is what the drift check compares the keyring against.
-    for mailbox in &intent.mailboxes {
-        if let Some(mine) = keys.get(mailbox) {
-            publish_mail_keys_publicly(cfg, mailbox, mine).await?;
-        }
-    }
 
     // The group's one token, after the accounts it pays for exist. The index
     // resolves the token to the group, so the prepaid credit and the card rail
@@ -865,11 +855,8 @@ pub(super) async fn hold_name(store: &Store, username: &str) -> Result<(), Trans
         .map_err(Transitions::from)
 }
 
-/// Close one mailbox through the same five steps `delete_account` takes, so a
-/// name reused after the hold can publish again and the two paths cannot
-/// disagree about what a closed account is. Shared by a mailbox leaving a group
-/// and a whole group going. The caller removes the virtual entry first, because
-/// it is the one that knows which table line belongs to the account.
+/// Close one mailbox through the same steps as `delete_account`. The caller
+/// drops the virtual route first: it knows which line belongs to the account.
 async fn close_mailbox(
     cfg: &DrainConfig,
     store: &Store,
@@ -1237,10 +1224,6 @@ pub async fn group_address(
                 (!keep_key).then_some(&key),
             )
             .await?;
-            if !keep_key {
-                publish_mail_keys_publicly(cfg, &intent.mailbox, std::slice::from_ref(&key))
-                    .await?;
-            }
         }
         "upgrade" => {
             if !in_group(&intent.mailbox) {
@@ -1290,15 +1273,12 @@ pub async fn group_address(
             // Without this the upgraded address keeps reaching the shared
             // mailbox.
             run_script(cfg, "reload-smtpd.sh", &[]).await?;
-            publish_mail_keys_publicly(cfg, &intent.mailbox, std::slice::from_ref(&key)).await?;
         }
         "remove" => {
             // What this pass actually closes. A mistyped name that is neither in
             // the group nor on the box closes nothing, so it must not start a
             // ninety-day hold either. A hold is what a retry has left after a
-            // pass removed the record and the account but failed the unpublish,
-            // so the close steps run again rather than settling over a key still
-            // published.
+            // pass removed the account but could not remove its delivery key.
             let closing = in_group(&intent.mailbox)
                 || store.account(&intent.mailbox).await?.is_some()
                 || account_on_box(cfg, &intent.mailbox)?
