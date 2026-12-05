@@ -77,7 +77,7 @@ int main(void) {
     snprintf(path,sizeof(path),"%s/private/sentinel",root); put(path,UID,0644);
     snprintf(path,sizeof(path),"%s/www/escape",root); CHECK(symlink("/private/sentinel",path)==0);
     printf("fixture=%s\n",root); fflush(stdout);
-    for (    for (    for (    for (  zeof(tests[0]);i++) {
+    for (size_t i=0;i<sizeof(tests)/sizeof(tests[0]);i++) {
         CHECK((child=fork()) >= 0);
         if (!child) worker(root,tests[i]);
         CHECK(waitpid(child,&status,0)==child);
