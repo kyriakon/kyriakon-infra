@@ -73,8 +73,15 @@ dovecot --version
 
 # Only commands and their libraries are staged, never host configuration, Git, or credentials.
 stage() {
-	typeset root=$1 src=$2 dest=${3:-$2} lib
-	install -d -m 0755 "$root${dest%/*}"
+	typeset root=$1 src=$2 dest=${3:-$2} lib dir
+	# umask 077 would otherwise leave every intermediate directory 0700, and
+	# the LDA's nobody cannot traverse /usr/local/lib or /usr/libexec even
+	# though the file it needs is readable.
+	dir=${dest%/*}
+	while [ -n "$dir" ]; do
+		install -d -m 0755 "$root$dir"
+		dir=${dir%/*}
+	done
 	install -m 0755 "$src" "$root$dest"
 	ldd "$src" 2>/dev/null | awk '$NF ~ /\/lib[^/]*\.so(\.[0-9]+)*$/ { print $NF }' > "$work/libs" || true
 	while IFS= read -r lib; do
@@ -102,11 +109,6 @@ runtime() {
 		stage "$root" "$(command -v "$cmd")"
 	done
 	stage "$root" /usr/bin/printf
-	# install -d sets the mode of the leaf only, so with umask 077 the
-	# intermediate /usr and /usr/local are 0700. Root can still traverse them
-	# and the LDA's nobody cannot, which reads as an exec denial on a file that
-	# is 0755.
-	chmod 0755 "$root/usr" "$root/usr/local" 2>/dev/null || true
 	jail "$root" /bin/ksh -c 'cat /dev/null && : > /dev/null' || return 1
 	cp "$repo/scripts/backup.sh" "$repo/scripts/lib.sh" "$repo/scripts/seed-keyring.sh" \
 		"$repo/scripts/check-keyring-inventory.sh" "$root/rehearsal/"
