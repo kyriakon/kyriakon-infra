@@ -35,7 +35,9 @@ write_atomic() {
 		return 1
 	fi
 	if [ -e "$dst" ]; then
-		links=$(stat -f %l "$dst" 2>/dev/null || stat -c %h "$dst" 2>/dev/null || printf '')
+		# GNU stat can print filesystem data before rejecting a BSD format.
+		links=$(stat -f %l "$dst" 2>/dev/null) ||
+			links=$(stat -c %h "$dst" 2>/dev/null) || links=''
 		if [ "$links" != 1 ]; then
 			printf 'refusing to write %s: it has %s hard links\n' "$dst" "$links" >&2
 			return 1
@@ -336,7 +338,8 @@ lock_dir_stale() {
 # cannot say. OpenBSD and macOS stat use -f, GNU stat uses -c.
 lock_dir_age() {
 	typeset mtime now
-	mtime=$(stat -f %m "$1" 2>/dev/null || stat -c %Y "$1" 2>/dev/null || printf '')
+	mtime=$(stat -f %m "$1" 2>/dev/null) ||
+		mtime=$(stat -c %Y "$1" 2>/dev/null) || return 0
 	[ -n "$mtime" ] || return 0
 	now=$(date +%s)
 	printf '%s' "$((now - mtime))"
