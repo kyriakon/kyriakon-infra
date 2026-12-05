@@ -28,7 +28,7 @@ restored_mail_failure() {
 
 prove_restored_mail() {
 	typeset bin password queue_key smtp_port=25266 imap_port=14366 actual
-	typeset marker
+	typeset marker account uid gid
 	marker="WKD-restore-plaintext-$(openssl rand -hex 16)"
 	stage "$restored" /usr/sbin/smtpd
 	# Releases sharing the smtpd executable have no separate subprocess binaries.
@@ -52,9 +52,14 @@ prove_restored_mail() {
 	chmod 0755 "$restored/var" "$restored/etc/mail"
 	install -m 0644 "$plugin" "$restored/rehearsal/plugins/libkyriakon_encrypt_plugin.so"
 	(cd "$restored/dev" && /bin/sh /dev/MAKEDEV fd)
-	printf '_smtpd:*:95:95::0:0:Fixture SMTP:/var/empty:/sbin/nologin\n_smtpq:*:103:103::0:0:Fixture queue:/var/empty:/sbin/nologin\n' \
-		>> "$restored/etc/master.passwd"
-	printf '_smtpd:*:95:\n_smtpq:*:103:\n' >> "$restored/etc/group"
+	# Default sockets refer to the package accounts, independently of login settings.
+	for account in _smtpd _smtpq _dovecot _dovenull; do
+		uid=$(id -u "$account")
+		gid=$(id -g "$account")
+		printf '%s:*:%s:%s::0:0:Fixture service:/var/empty:/sbin/nologin\n' "$account" "$uid" "$gid" \
+			>> "$restored/etc/master.passwd"
+		printf '%s:*:%s:\n' "$account" "$gid" >> "$restored/etc/group"
+	done
 	pwd_mkdb -p -d "$restored/etc" "$restored/etc/master.passwd"
 	printf '127.0.0.1 delivery.fixture localhost\n' > "$restored/etc/hosts"
 	printf 'delivery.fixture\n' > "$restored/etc/mail/mailname"
@@ -69,7 +74,7 @@ prove_restored_mail() {
 	password=$(openssl rand -hex 24)
 	printf '%s\n' "$password" > "$work/imap.password"
 	printf '%s:%s\n' "$mailbox" "$password" > "$restored/rehearsal/imap.passwd"
-	chown 4001 "$restored/rehearsal/imap.passwd"
+	chown _dovecot "$restored/rehearsal/imap.passwd"
 	# Keep passwd userdb, the LMTP socket and the storage settings; use only fixture IMAP credentials.
 	awk '/^ssl/ { next }
 		/^[[:space:]]*driver = bsdauth$/ {
@@ -82,8 +87,6 @@ hostname = delivery.fixture
 listen = 127.0.0.1
 ssl = no
 disable_plaintext_auth = no
-default_internal_user = fixture-auth
-default_login_user = fixture-login
 mail_plugin_dir = /rehearsal/plugins
 postmaster_address = postmaster@delivery.fixture
 log_path = /dev/stderr

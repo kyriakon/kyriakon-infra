@@ -179,8 +179,6 @@ stage_source() {
 	gid=$(id -g nobody)
 	printf 'wheel:*:0:root\nfixture:*:%s:\n' "$gid" > "$source/etc/group"
 	printf 'root:*:0:0::0:0:Fixture root:/root:/bin/ksh\n' > "$source/etc/master.passwd"
-	printf 'fixture-auth:*:4001:%s::0:0:Fixture auth:/nonexistent:/sbin/nologin\n' "$gid" >> "$source/etc/master.passwd"
-	printf 'fixture-login:*:4002:%s::0:0:Fixture login:/nonexistent:/sbin/nologin\n' "$gid" >> "$source/etc/master.passwd"
 	for user in "$mailbox" other-secretary curate; do
 		install -d -m 0755 "$store/accounts/$user"
 		install -m 0640 "$fixture/group-tree/store/accounts/$user/account.json" "$store/accounts/$user/account.json"
