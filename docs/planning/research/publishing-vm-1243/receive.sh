@@ -5,7 +5,7 @@ set -eu
 [ "$(id -u)" = 0 ]
 pkg_add git
 git --version
-work=$(mktemp -d /tmp/publishing-git.XXXXXXXX)
+work=$(mktemp -d /publishing-git.XXXXXXXX)
 trap 'rm -rf "$work"' EXIT
 jail=$work/jail
 mkdir -p "$jail/bin" "$jail/dev" "$jail/hooks" "$jail/var/run" "$jail/usr/libexec"
@@ -19,7 +19,7 @@ while IFS= read -r lib; do
     mkdir -p "$jail$(dirname "$lib")"
     cp "$lib" "$jail$lib"
 done < "$work/libs"
-mknod -m 666 "$jail/dev/null" c 2 2
+cp -Rp /dev/null "$jail/dev/null"
 git init --bare --initial-branch=main "$jail/site.git"
 git config --file "$jail/site.git/config" core.logAllRefUpdates false
 printf '#!/bin/sh\nexit 99\n' > "$jail/site.git/hooks/pre-receive"
