@@ -376,6 +376,28 @@ group_record() {
 	}' > "$tree/store/groups/$domain/group.json"
 }
 
+group_http_answer() {
+	typeset domain=$1 hash=$2 status=$3 label=$4 expect=${5:-} actual
+	typeset port=${WKD_REHEARSAL_GROUP_PORT:-}
+	[ -n "$port" ] || return 0
+	actual=$(curl --noproxy '*' -ksS --max-time 5 \
+		--resolve "$domain:$port:127.0.0.1" \
+		-D "$work/group-http.headers" -o "$work/group-http.body" -w '%{http_code}' \
+		"https://$domain:$port/.well-known/openpgpkey/hu/$hash") ||
+		fail "$domain $label: HTTPS probe failed"
+	[ "$actual" = "$status" ] || fail "$domain $label: HTTP $actual, wanted $status"
+	tr -d '\r' < "$work/group-http.headers" > "$work/group-http.clean"
+	grep -iq '^cache-control: no-store$' "$work/group-http.clean" ||
+		fail "$domain $label: response is cacheable"
+	if [ -n "$expect" ]; then
+		cmp -s "$expect" "$work/group-http.body" ||
+			fail "$domain $label: HTTPS returned a different key"
+	else
+		[ ! -s "$work/group-http.body" ] || fail "$domain $label: nonempty miss or fault"
+	fi
+	printf 'WKD transition: %s %s -> %s\n' "$domain" "$label" "$actual"
+}
+
 # group_answer <domain> <hash> <yes|no> [expected fingerprint] [context]: the
 # marker, active pointer and entry must agree with the answer the responder
 # would give.
@@ -398,6 +420,11 @@ group_answer() {
 		[ "$actual" = "$expected" ] ||
 			fail "$domain $hash: served $actual, wanted $expected${where:+ ($where)}"
 	}
+	if [ "$want" = yes ]; then
+		group_http_answer "$domain" "$hash" 200 "$where" "$dir/$gen/$hash.pgp"
+	else
+		group_http_answer "$domain" "$hash" 404 "$where"
+	fi
 }
 
 group_uid() {
@@ -784,6 +811,7 @@ full_run() {
 	# generation and the new record's instance rather than inheriting either.
 	rm "$group_tree/store/groups/other.example/group.json"
 	group_pass
+	group_http_answer other.example "$h_secretary" 404 'offboarded'
 	[ ! -e "$group_public/wkd/other.example" ] ||
 		fail "offboarding left the hosted domain's WKD tree behind"
 	group_record "$group_tree" other.example "$readded" other-secretary
@@ -794,6 +822,22 @@ full_run() {
 	[ "$(jq -er '.instance' "$group_public/wkd/other.example/$other_gen/$h_secretary.json")" = \
 		"$readded/2026-11-03T10:00:00Z" ] ||
 		fail "a re-added domain inherited its old instance"
+
+	if [ -n "${WKD_REHEARSAL_GROUP_PORT:-}" ]; then
+		rm "$group_public/wkd/parish.example/active"
+		group_http_answer parish.example "$h_secretary" 503 'interrupted activation'
+		group_http_answer other.example "$h_secretary" 200 'unaffected during fault' \
+			"$group_public/wkd/other.example/$other_gen/$h_secretary.pgp"
+		group_pass
+		group_answer parish.example "$h_secretary" yes "$k1" 'restart after fault'
+
+		rm "$group_view/enabled"
+		group_http_answer parish.example "$h_secretary" 404 'global rollback'
+		group_http_answer other.example "$h_secretary" 404 'global rollback'
+		: > "$group_view/enabled"
+		group_pass
+		group_answer parish.example "$h_secretary" yes "$k1" 'global rollback lifted'
+	fi
 
 
 	# A box whose card rail is not configured has no webhook secret, and

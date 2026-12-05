@@ -5,6 +5,7 @@
 # Usage:
 #   doas ksh scripts/verify-hosting.sh              # OpenBSD, as root
 #        ksh scripts/verify-hosting.sh --self-test  # fixture only, no daemon
+#   doas route -T <isolated-rtable> exec ksh scripts/verify-hosting.sh --rehearse-wkd
 #
 # Why this exists: no other check opens a file through a chroot. The scripts'
 # self-tests exercise the scripts, shellcheck reads the shell, and the Rust
@@ -81,6 +82,7 @@ usage() {
 	cat >&2 <<'USAGE'
 usage: doas ksh verify-hosting.sh
        ksh verify-hosting.sh --self-test
+       doas route -T <isolated-rtable> exec ksh verify-hosting.sh --rehearse-wkd
 USAGE
 	exit 2
 }
@@ -393,6 +395,10 @@ verify_wkd_apex() {
 		> "$work/drain-fixture.log" 2>&1; then
 		tail -n 120 "$work/drain-fixture.log" >&2
 		die "could not publish the approved WKD fixture for HTTPS"
+	fi
+	if [ -n "${WKD_REHEARSAL_GROUP_PORT:-}" ]; then
+		grep '^WKD transition:' "$work/drain-fixture.log" ||
+			die "the drain fixture reported no WKD HTTP transition evidence"
 	fi
 	uri="$ns/hu/$alice_hash?l=alice"
 	wkd_https GET "$uri" 200
@@ -728,10 +734,38 @@ cleanup() {
 	return 0
 }
 
+make_client_tls() (
+	umask 077
+	mkdir "$work/client"
+	cat > "$work/client/ca.cnf" <<'EOF'
+[req]
+distinguished_name = dn
+x509_extensions = ca
+[dn]
+[ca]
+basicConstraints = critical,CA:TRUE
+keyUsage = critical,keyCertSign,cRLSign
+EOF
+	cat > "$work/client/tls.cnf" <<'EOF'
+basicConstraints = critical,CA:FALSE
+extendedKeyUsage = serverAuth
+subjectAltName = DNS:parish.example,DNS:other.example
+EOF
+	"$openssl" req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=Hosting fixture CA' \
+		-config "$work/client/ca.cnf" -keyout "$work/client/ca.key" -out "$work/client/ca.crt" &&
+	"$openssl" req -newkey rsa:2048 -nodes -subj '/CN=parish.example' \
+		-keyout "$work/client/tls.key" -out "$work/client/tls.csr" &&
+	"$openssl" x509 -req -in "$work/client/tls.csr" -CA "$work/client/ca.crt" \
+		-CAkey "$work/client/ca.key" -CAcreateserial -days 1 \
+		-extfile "$work/client/tls.cnf" -out "$work/client/tls.crt"
+)
+
 full_run() {
 	typeset http_port gemini_port static_conf_file httpd_conf_file gmid_conf_file
 	typeset apex_tls_port apex_acme_port
 	typeset parish_plain other_plain parish_tls other_tls
+	typeset rehearse="${1:-}" client_status=0 restore_status=0 group_cert group_key
+	unset WKD_REHEARSAL_GROUP_PORT
 
 	[ "$(uname -s)" = OpenBSD ] ||
 		die "the daemon half is OpenBSD-only; run --self-test on this host"
@@ -744,6 +778,14 @@ full_run() {
 		command -v "$prog" >/dev/null 2>&1 ||
 			die "no $prog: ksh scripts/install-packages.sh --ci"
 	done
+	if [ -n "$rehearse" ]; then
+		case "$(ps -p "$$" -o rtable= | tr -d '[:space:]')" in
+			0|'') die "the client rehearsal needs a loopback-only routing domain in a disposable VM" ;;
+		esac
+		for prog in python3 thunderbird certutil gpgconf; do
+			command -v "$prog" >/dev/null 2>&1 || die "no $prog for the client rehearsal"
+		done
+	fi
 
 	work=$(mktemp -d /var/db/verify-hosting.XXXXXX) || exit 1
 	trap 'cleanup' EXIT
@@ -796,12 +838,23 @@ EOF
 		die "no free port for the group ACME listener"
 	other_plain=$(free_port "$http_port" "$apex_tls_port" "$apex_acme_port" "$parish_plain") ||
 		die "no free port for the other group ACME listener"
-	parish_tls=$(free_port "$http_port" "$apex_tls_port" "$apex_acme_port" "$parish_plain" "$other_plain") ||
-		die "no free port for the parish TLS listener"
-	other_tls=$(free_port "$http_port" "$apex_tls_port" "$apex_acme_port" "$parish_plain" "$other_plain" "$parish_tls") ||
-		die "no free port for the other TLS listener"
+	if [ -n "$rehearse" ]; then
+		parish_tls=443
+		other_tls=443
+		export WKD_REHEARSAL_GROUP_PORT="$parish_tls"
+		make_client_tls >/dev/null 2>&1 || die "could not make the group fixture certificate"
+		group_cert="$work/client/tls.crt"
+		group_key="$work/client/tls.key"
+	else
+		parish_tls=$(free_port "$http_port" "$apex_tls_port" "$apex_acme_port" "$parish_plain" "$other_plain") ||
+			die "no free port for the parish TLS listener"
+		other_tls=$(free_port "$http_port" "$apex_tls_port" "$apex_acme_port" "$parish_plain" "$other_plain" "$parish_tls") ||
+			die "no free port for the other TLS listener"
+		group_cert="$chroot_dir/tls.crt"
+		group_key="$chroot_dir/tls.key"
+	fi
 	group_httpd_conf "$parish_plain" "$other_plain" "$parish_tls" "$other_tls" \
-		"$chroot_dir/tls.crt" "$chroot_dir/tls.key" >> "$httpd_conf_file"
+		"$group_cert" "$group_key" >> "$httpd_conf_file"
 	httpd -n -f "$httpd_conf_file" || die "httpd refused the fixture config"
 	# -d keeps the parent in this script's process group so the pid below is a
 	# handle: killing it terminates the workers it started.
@@ -827,6 +880,12 @@ EOF
 	expect_http_denied "$http_port" '/leak' "$BOB_SECRET" 'group site link' 'parish.example'
 	verify_wkd_apex "$apex_tls_port" "$apex_acme_port"
 	verify_wkd_groups "$parish_plain" "$other_plain" "$parish_tls" "$other_tls"
+	if [ -n "$rehearse" ]; then
+		python3 "$script_dir/../.github/rehearse-wkd-client.py" "$work/client" "$work/drain" ||
+			client_status=$?
+		ksh "$script_dir/../.github/rehearse-wkd-restore.sh" "$work/drain" "$chroot_dir" ||
+			restore_status=$?
+	fi
 	verify_wkd_dns
 
 	# --- gmid ------------------------------------------------------------
@@ -851,6 +910,8 @@ EOF
 	expect_gemini "$gemini_port" '/index.gmi' 20 'alice capsule' \
 		'group site under its own domain' 'parish.example'
 	expect_gemini_denied "$gemini_port" '/leak' "$BOB_SECRET" 'group site link' 'parish.example'
+	[ "$client_status:$restore_status" = 0:0 ] ||
+		die "WKD rehearsal failed (clients: $client_status, restore: $restore_status)"
 
 	printf '\nverify-hosting: httpd, gmid and the responder served the fixture as the contract says\n'
 }
@@ -961,6 +1022,10 @@ case "${1:-}" in
 --self-test)
 	[ "$#" -eq 1 ] || usage
 	self_test
+	;;
+--rehearse-wkd)
+	[ "$#" -eq 1 ] || usage
+	full_run "$1"
 	;;
 "")
 	full_run
