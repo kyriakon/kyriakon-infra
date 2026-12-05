@@ -21,7 +21,7 @@ Three paths appear throughout:
 - `/root/bin` holds the copies that cron runs. `scripts/deploy-mail.sh` installs the `/root/bin` rows of `scripts/install-set.tsv` there, and `scripts/cron-apply.sh` writes the crontab lines that call them. Four rows have the `checkout` destination instead and are run from `/usr/local/src/kyriakon-infra/scripts`: `check-hygiene.sh`, `self-test-all.sh`, `gen-finger-page.sh` and `render-docs.sh`, which read the tree they are in and so have no installed copy. The compiled programs live at `/usr/local/sbin`, and the drain binary there is the scheduled row that cron runs every minute.
 - `/root/.kyriakon-env` holds the box's values, mode 0600, one `export VAR=value` per line. `scripts/setup-env.sh` installs and merges it, and every cron line sources it, so no value is typed twice.
 
-Deploy the configuration with `doas ksh /usr/local/src/kyriakon-infra/scripts/deploy-mail.sh`. It is idempotent, it installs the mail and web configuration, it rebuilds the Dovecot plugin and the encryptor, it installs every `keys/*.asc` into the keyring, and it restarts the daemons. It prints the firewall and `sshd_config` steps instead of taking them, because both are propose-only changes that a human applies.
+Deploy the configuration with `doas ksh /usr/local/src/kyriakon-infra/scripts/deploy-mail.sh`. It is idempotent, it installs the mail and web configuration, it rebuilds the Dovecot plugin and the encryptor, it creates the empty delivery keyring, and it restarts the daemons. It prints the firewall and `sshd_config` steps instead of taking them, because both are propose-only changes that a human applies.
 
 The web half of that configuration now ends behind `scripts/deploy-relayd.sh`, which owns 443 and terminates TLS for every web name. On a box that has not run it, run it after the mail deploy; after that, a change to `/etc/relayd.conf` is that script on its own.
 
@@ -223,7 +223,7 @@ These procedures name the pieces that exist at this commit, and mark the ones th
   `/home` carries user quotas only, since every account has its own group of the same name. The boot-time check in `/etc/rc` runs `quotaon -a` without that restriction, so it prints one line about the missing `/home/quota.group` on every boot before it reports user quotas turned on. That line is expected, and it is the only place it appears, because `--enable` passes `-u` and stays quiet.
 - Per-member certificates and the queue that holds them against the Let's Encrypt refill rate are decided in #166 and not built. A member's own vhost has no certificate to serve yet.
 - The offline copy of the backup repository is #109 and #116, both open.
-- The keyring drift check, the drain health signal, the snapshot-recency signal and the root filesystem signal are built and deployed by `scripts/deploy-mail.sh` with the cron lines from `scripts/cron-apply.sh`.
+- `scripts/deploy-mail.sh` installs `check-keyring-inventory.sh`. `scripts/cron-apply.sh` schedules it and removes the retired Git drift job. The off-box collector is `scripts/collect-key-inventory.sh`.
 
 ## Provision a member
 
@@ -238,9 +238,9 @@ Provisioning is manual today. The service that will take it over is covered in t
 
    It also sets the account's 5 GB allowance, and joins it to the `members` group that the sshd configuration matches for sftp and git. `doas ksh scripts/quota-apply.sh --clear <username>` removes an account's allowance and leaves everything else about it alone, where an account without a limit is unlimited: that is the way to exempt one account from the 5 GB, not a way to stop it using disk. If either is missing on the box it prints a note instead of failing, because neither is needed for mail: `doas ksh scripts/quota-apply.sh --enable` turns quotas on, and `doas ksh scripts/deploy-mail.sh` creates the group. An account created before either ran needs `doas usermod -G members <username>` and `doas ksh scripts/quota-apply.sh <username>`.
 
-2. Publish the member's public key. Put their ASCII-armored key at `keys/<localpart>.asc`, commit it, and deploy.
+2. Install the member's public key in the box keyring. Delivery reads `/etc/kyriakon/keys/<localpart>.asc`; install the ASCII-armored key there, root-owned and `0644`. Do not commit the key to the repository or copy one from Git history.
 
-		doas git -C /usr/local/src/kyriakon-infra pull --ff-only
+		doas install -m 0644 -o root -g wheel <key-file> /etc/kyriakon/keys/<localpart>.asc
 		doas ksh /usr/local/src/kyriakon-infra/scripts/deploy-mail.sh
 
    Delivery reads the keyring per message, and the encryptor fails closed when the key is missing. The Dovecot plugin returns `MAIL_ERROR_TEMP` for every encrypt failure, so nothing is bounced at once: the LMTP delivery answers a temporary failure, smtpd keeps the message in its queue and retries for the four-day queue lifetime, and the sender defers it until its own queue expires. What the operator sees is repeated deferrals in `/var/log/maillog`, the message in `doas smtpctl show queue`, and `kyriakon-encrypt: no public key for "<localpart>" in keyring` in `/var/log/maillog` from the encryptor. Installing the key ends the retries, and the queued mail is delivered on the next pass.
@@ -409,17 +409,13 @@ later than the 90th day after the application was filed. The first exclusion in
 `answer` (`control/crates/core/src/account/export.rs`) says ADR 0005's purge bounds
 the text in the operator's mailbox, and that is only true while this is done.
 
-### The publish an approval opens
+### Where a member's key lives
 
-An approval writes the member's key into `/etc/kyriakon/keys/<localpart>.asc` so delivery works, and the same key has to reach the published set, which is `keys/` in this repository. The drain does that itself through `scripts/publish-mail-key.sh`, so no human copies a file and the box publishes without one.
+An approval installs the member's public key at `/etc/kyriakon/keys/<localpart>.asc`, and an applied rotation replaces it. The encryptor reads that file on every delivery. A normal deploy leaves it alone. Verified recovery is the only source for a restored key, and no approval or rotation opens a repository change.
 
-The script opens one branch, `publish-key/<localpart>`, with one commit adding `keys/<localpart>.asc`, and opens a pull request for it. It compares primary fingerprints, never file bytes, so the second run for a member writes nothing and opens no second pull request, and a key already on the default branch makes it exit 0 in silence. It refuses to replace a key that is already published, because that is a rotation, and rotation confirms with the member first (#155).
+The application refuses a key it can inspect if the key advertises AEAD, expires, is revoked, or has no encryption-capable key or subkey. A well-framed block the parser cannot inspect proceeds with a warning. To remove AEAD preferences before submitting a key, run `scripts/rekey-mail-key.sh` on the workstation that holds the secret.
 
-The credential is a fine-grained token for this repository, scoped to contents and pull requests, at `/etc/kyriakon/onboard/keyring-publish-token`, root-owned and mode 0600. `scripts/deploy-control.sh` checks that shape and prints the install line when the file is missing. The script never writes the token to an argument or to its output: it goes into a mode-0600 curl config file.
-
-A failed publish is reported by the drain, which names the member and the fingerprint, and the next pass tries again. The seven days `scripts/check-keyring-drift.sh` allows an unpublished key are the backstop: if the pull request is never merged, or the publish never succeeds, the check alerts at the branch name, and the repair is to merge the pull request or fix the credential. Delivery is unaffected either way, because the box keyring is what encrypts.
-
-`scripts/publish-mail-key.sh` refuses a key that advertises AEAD, expires, is revoked, or has no encryption-capable key or subkey, matching the application form: the form and the script refuse an inspected key with any of those faults, while a well-framed block the parser cannot inspect proceeds with its warning. The refusal keeps the published set from claiming a key the box cannot deliver with. It does not change delivery in either direction, because the box keyring is what encrypts, and a key that needs it is repaired where the secret lives (`scripts/rekey-mail-key.sh`). A key already installed on the box with any of those faults is reported by `scripts/check-keyring-drift.sh` on every run until it is replaced, which is louder than the seven-day unpublished-key alert beside it.
+`scripts/check-keyring-inventory.sh` compares the keyring with the applied account records every day at 04:15 and alerts on a missing, unexpected or replaced delivery key. `scripts/collect-key-inventory.sh` runs off the box, fetches that report over the read-only ssh path, and keeps the comparison point and history where the box cannot write them. Both jobs are independent of GitHub and WKD, so neither outage hides a key change. Delivery does not change when a check alerts, because the box keyring is what encrypts.
 
 ### The drain's first run under unveil and pledge
 
@@ -441,54 +437,119 @@ A promise the pass needs and the list lacks does not produce an error. The kerne
 
 `ksh scripts/verify-drain-sandbox.sh` runs the same contract on the OpenBSD VM in CI, over a fixture store, before any deploy is proposed.
 
-### The repository settings the publish depends on
+### Retiring the Git key publisher at cutover
 
-None of these is visible from the repository, and each one has cost an hour to find
-once. They belong to the forge, not the box, so they are listed here rather than
-checked by any script.
+The release that enables WKD retires the public key publisher, its token and the auto-merge automation. Do the destructive half only after the release has deployed and the read-only checks in the WKD release checklist have passed. Until then the old credential stays valid, because the running box still uses it.
 
-- **Ruleset `Main`** on this repository: one approving review, no force-push, no
-  deletion. Its bypass list names the owner with `always` and `kyriakon-publisher`
-  with `pull_request`. In practice the machine account's entry did not let its merge
-  through, which is why the workflow records the review itself; do not remove that
-  step on the assumption that the bypass list is enough.
-- **"Allow GitHub Actions to create and approve pull requests"**: an organization
-  setting first, then a repository one. Off by default. With it off, the auto-merge
-  workflow's approval is refused, the workflow says so and merges nothing.
-- **Variable `KEY_PUBLISHER_LOGIN`** = the machine account's login. Unset, the
-  workflow merges nothing.
-- **Secret `KEY_PUBLISHER_TOKEN`** = the same fine-grained token the box holds in
-  `/etc/kyriakon/onboard/keyring-publish-token`, scoped to contents and pull requests.
-  The workflow merges as that account, so a rotated token has to be replaced in both
-  places.
-- **"Allow auto-merge"** was needed while the workflow queued its merge; the workflow
-  now merges directly, so it is no longer a dependency.
+Revoke these in order, on the forge and on the box:
+
+1. Remove `/etc/kyriakon/onboard/keyring-publish-token` from the box.
+2. Delete the repository variable `KEY_PUBLISHER_LOGIN` and the secret `KEY_PUBLISHER_TOKEN`.
+3. Remove `kyriakon-publisher` from the bypass list of the `Main` ruleset, then remove that account's access to the repository.
+4. Turn off "Allow GitHub Actions to create and approve pull requests" if nothing else needs it.
+5. Remove the owner's bypass entry only if the owner no longer needs it.
+
+The release also deletes the tracked `keys/` files and `.github/workflows/auto-merge-key.yml`. Do not rewrite history and do not claim the previous public copies are erased: a key a correspondent already imported stays imported, and the Git history still contains what was published. Recovery never reads a key from Git again. It uses the encrypted backup, the delivery keyring and `scripts/seed-keyring.sh`.
+
+## Direct WKD
+
+The platform serves direct WKD under `https://<domain>/.well-known/openpgpkey`. Two kinds of scope answer there: the apex `kyriakon.net`, which covers eligible individual mailboxes and their approved aliases, and each hosted group domain, which covers the addresses that route into its mailboxes. `kyriakon-control-static` is the responder, httpd hands it the reserved path, and `scripts/provision-group-web.sh` writes the same two location blocks into every generated group vhost.
+
+The apex `enabled` marker at `/home/www/wkd/kyriakon.net/enabled` is the release switch: without it, every scope answers 404. When it is present, the drain publishes the apex and each hosted domain whose own readiness passes. A root-owned `disabled` file at `/home/www/wkd/<domain>/disabled` makes only that domain answer 404, including the apex. The drain removes the scope's active view and leaves the release switch in place. The WKD namespace stays reserved in every state.
+
+The drain rebuilds a domain from the delivery keyring, the exact `/etc/mail/virtuals` routes and applied account or group records. It writes a new generation, then moves the `active` pointer. The responder refuses an answer whose key or route changed during the lookup. A signed refresh supplies extra approved identities to WKD without modifying the delivery key. The drain withholds a batch that no longer matches the delivery key or mailbox instance.
+
+Direct WKD answers an eligible `@kyriakon.net` address or a hosted address that routes into an approved mailbox and appears in the key's User IDs. Suspension and lapse do not withhold an otherwise eligible key while inbound mail continues. Bare SMTP fallback routes, aliases without an approved matching User ID, and domains hosted elsewhere do not qualify. WKD serves only the current key. Clients that use only advanced WKD will not use these answers.
+
+`scripts/check-wkd-readiness.sh` reports the facts that decide one domain: apex DNS, TLS, the generated vhost and the reserved namespace. A group that fails is reported and the others are still checked. Run it before enabling a scope:
+
+	doas ksh /usr/local/src/kyriakon-infra/scripts/check-wkd-readiness.sh
+
+The apex zone excludes the advanced name with `openpgpkey IN TXT ""` in `openbsd/etc/nsd/kyriakon.net.zone`. A hosted domain belongs to the customer. If its zone carries a wildcard, `openpgpkey.<domain>` resolves to the box, the readiness check reports the collision, and the owner must publish an explicit `openpgpkey TXT ""` node or remove the wildcard before that scope is enabled.
+
+### Release checklist
+
+This is the operator's order for the release that turns on ready apex routes and retires Git publication. Production WKD stays disabled in the change itself; enabling is this checklist, run by a human.
+
+1. Confirm the pre-release evidence and a fresh backup. The isolated OpenBSD record must name the candidate revision, fixture domains, GnuPG and Thunderbird versions, expected fingerprints, the restore snapshot and the failure and rollback results. Then record a new successful production snapshot from `scripts/backup.sh` and keep its id.
+
+		doas ksh /root/bin/backup.sh
+		doas ksh /root/bin/backup.sh --retention-inventory
+
+2. Confirm the monitoring jobs are ready. On the mail host, run `/root/bin/check-keyring-inventory.sh`. Require exit 0 and a complete, current `/var/db/kyriakon/key-inventory.json`. A complete report can still contain drift. On the operator host, check that the collector's `last-good.json` has the same `observed_at` and `complete: true`. Check that both jobs have their own liveness checks. Drift or a missing or stale report blocks the release. `history.jsonl` records changes only, so its last row does not prove collection ran today.
+
+3. Deploy the reviewed release without creating the apex `enabled` marker. This installs the control plane, the NSD zone and the readiness check, preserves existing delivery keys, and removes the retired publisher and drift check from the box.
+
+		cd /usr/local/src/kyriakon-infra
+		doas ksh scripts/deploy.sh --check
+		doas ksh scripts/deploy.sh
+		doas ksh scripts/cron-apply.sh
+
+   Apply the reviewed manual steps printed by `deploy.sh` before recording the deploy.
+
+4. From off the box, check both `A` and `AAAA` at the apex and the advanced name. Run these queries against each of `ns1.he.net` through `ns5.he.net`, then against a recursive resolver by omitting the server and `+norecurse`.
+
+		dig @ns1.he.net +norecurse kyriakon.net A
+		dig @ns1.he.net +norecurse openpgpkey.kyriakon.net A
+
+   Repeat with `AAAA`. Require each secondary to show authoritative answers and require at least one address family at the apex from each server. The advanced name must return no address in either family, including through aliases. A timeout, refusal or `SERVFAIL` is not proof of absence. Leave WKD off if the zone has not transferred or the recursive resolver still returns an old wildcard answer.
+
+5. Run readiness against the installed routes. Stop if the apex is not ready or if the check could not run. For each group marked `NOT READY`, create its `disabled` marker using the scoped rollback command below. Record DNS collisions on the release tracker and resolve them before enabling the affected scope.
+
+		doas ksh /root/bin/check-wkd-readiness.sh
+
+   Turn on the release switch, then run the drain and check its journal.
+
+		doas install -d -o root -g wheel -m 0755 /home/www/wkd/kyriakon.net
+		doas install -o root -g wheel -m 0644 /dev/null /home/www/wkd/kyriakon.net/enabled
+		doas /usr/local/sbin/kyriakon-control-drain --config /etc/kyriakon/onboard/drain.toml
+		doas tail -n 5 /var/db/onboard/journal.jsonl
+
+6. Run the read-only production checks. Each is an observation, never a change.
+
+		dig +short kyriakon.net A
+		dig +short kyriakon.net AAAA
+		openssl s_client -connect kyriakon.net:443 -servername kyriakon.net -verify_hostname kyriakon.net -verify_return_error </dev/null
+		dig +short openpgpkey.kyriakon.net A
+		dig +short openpgpkey.kyriakon.net AAAA
+		curl -sS -o /dev/null -w '%{http_code}\n' https://kyriakon.net/.well-known/openpgpkey/policy
+		curl -sS -o /dev/null -w '%{http_code}\n' https://kyriakon.net/.well-known/openpgpkey/hu/iffe93qcsgp4c8ncbb378rxjo6cn9q6u
+		curl -sS -o /dev/null -w '%{http_code}\n' https://kyriakon.net/
+
+   Expect an apex address, no advanced-name address, `200` on the empty policy, `404` for the known miss, and the ordinary landing page unchanged. For an eligible address that already exists, fetch its hash and confirm the served primary fingerprint against the account record without changing the mailbox.
+
+7. Check root's crontab on the mail host and the collector's crontab on the operator host. After the next scheduled run, verify the 02:30 snapshot, the 04:15 on-box report, and the collector's 04:20 acceptance in `last-good.json`. The schedule alone does not prove the jobs ran.
+
+8. Retire the publisher credentials using "Retiring the Git key publisher at cutover" above. Do not do this before the checks above pass.
+
+Scoped rollback. Create a disable marker for the affected domain, then run the drain to remove its active view. This also works for the apex without disabling hosted groups. Remove the disable marker only after the drain has cleared the old view and readiness passes, then run the drain again.
+
+		doas install -d -o root -g wheel -m 0755 /home/www/wkd/<domain>
+		doas install -o root -g wheel -m 0644 /dev/null /home/www/wkd/<domain>/disabled
+		doas /usr/local/sbin/kyriakon-control-drain --config /etc/kyriakon/onboard/drain.toml
+
+Global rollback. If stale answers could belong to more than one domain, remove the apex marker. That turns every scope off. Keep the generated vhosts and the httpd location blocks in place, so `/.well-known/openpgpkey` stays reserved and answers 404 until the fault is understood.
+
+		doas rm -f /home/www/wkd/kyriakon.net/enabled /home/www/wkd/kyriakon.net/active
+		doas /usr/local/sbin/kyriakon-control-drain --config /etc/kyriakon/onboard/drain.toml
+
+Rollback never restores Git publication or seeding. A key already imported by a correspondent cannot be withdrawn. Delivery keys come from the encrypted backup and the local keyring only. The old wording in the shared project proposal, in `docs/planning/specs/phase-1-foundations.md`, `own-domain-tier.md`, `signup-and-account-page.md` and `data-subject-requests.md`, and in the research notes `government-threat-actor.md`, `organisation-accounts.md` and `per-account-enforcement.md` still describes the Git-published set; align that wording at cutover rather than rewriting proposal history in this release.
 
 ## Replace a member's key
 
 Rotation is self-service and never needs a signing key. The account page starts it; the new key applies after a confirmation from every address on the account and a 72-hour window in which any of them can cancel it, and a request signed by the current key skips the delay. Where the member gave no address outside the platform, the delay stands and the warning goes out encrypted to the old key, which only the holder can read. Decided in #155.
 
-The service writes the key into `/etc/kyriakon/keys/<localpart>.asc` so delivery keeps working. It does not update the published set, because `scripts/publish-mail-key.sh` refuses to replace a key that is already on the default branch and a replacement is this rotation. Publishing the new key is the operator's step, and it comes after the rotation has applied: put it in `keys/<localpart>.asc` on `main`, then deploy.
+The service writes the new key into `/etc/kyriakon/keys/<localpart>.asc` and records the new fingerprint on the account in the same transition, so delivery keeps working. Nothing else publishes the key: no deploy replaces the file and no repository change carries it. The WKD view rebuilds from the keyring on the drain's next pass. An identity refresh batch accepted under the old key is withheld because it no longer matches the delivery key; ask the member for a fresh signed batch from the account page if they need extra addresses.
 
-		doas git -C /usr/local/src/kyriakon-infra pull --ff-only
-		doas ksh /usr/local/src/kyriakon-infra/scripts/deploy-mail.sh
+Check the installed key after the rotation:
 
-The deploy compares the tracked key's fingerprint with the account record's `mail_key`. While the two differ it keeps the keyring file the rotation wrote and prints both fingerprints, so it cannot silently revert delivery to the key the member has replaced. Once the tracked key is the one the record names, the deploy installs it and the box and the repository agree again.
-
-To replace a key by hand, before the service is built:
-
-1. Put the new public key in `keys/<localpart>.asc` and deploy.
-
-		doas git -C /usr/local/src/kyriakon-infra pull --ff-only
-		doas ksh /usr/local/src/kyriakon-infra/scripts/deploy-mail.sh
-
-2. Check the deployed key.
+1. Check the deployed key.
 
 		doas gpg --list-packets /etc/kyriakon/keys/<localpart>.asc | grep -E 'tag=|features|pref-aead'
 
    A key that advertises AEAD makes GnuPG emit packet tag 20, which Thunderbird and RNP cannot read, so delivery would produce mail the member cannot open. The wanted shape is `features: 05` and no `pref-aead-algos` line.
 
-3. Check the encrypt path a delivery uses.
+2. Check the encrypt path a delivery uses.
 
 		doas ksh -c 'd=$(mktemp -d); echo test | gpg --batch --no-tty --no-options \
 			--encrypt --armor --no-encrypt-to \
@@ -497,13 +558,11 @@ To replace a key by hand, before the service is built:
 
    The save path runs gpg with `--recipient-file` and a fresh scratch homedir per message, so this is the same invocation. `tag=18` with `mdc_method: 2` is the pass. `tag=20` or an `aead` line means the old key is still deployed.
 
-4. Send a message from an address outside the platform and ask the member to open it. Their client failing to decrypt is the signal that the key on the box is not the key they hold, and it arrives within a day.
+3. Send a message from an address outside the platform and ask the member to open it. Their client failing to decrypt is the signal that the key on the box is not the key they hold, and it arrives within a day.
 
-`scripts/rekey-mail-key.sh` is not a replacement. It re-signs the same key so GnuPG stops advertising AEAD and leaves the fingerprint unchanged, so it replaces no key material on the box and reaches no member's key.
+`scripts/rekey-mail-key.sh` re-signs a public key without changing its fingerprint. It writes a local export for submission before approval. It does not install keys on the box.
 
-Do not edit the keyring on the box by hand. The next deploy overwrites it from the repository, so the edit either disappears or leaves the published set disagreeing with what delivers, which is the drift the check in #171 exists to alert on.
-
-The drift check in #171 runs on the box at 04:00 daily and compares the fingerprints in `/etc/kyriakon/keys` against the merged published set in `keys/`. It alerts when a published key is missing from the box, when a fingerprint differs between the two, or when a key has sat unpublished for more than seven days. A second run, off the box, compares the published set against a recorded copy in a repository the box's publish token cannot write, held through `KEYRING_STORE`, so a rewrite of a key that already reached `main` is seen even if the box made the commit. Delivery does not change when this alerts, since the box keyring is what delivers, so the repair is a human's: merge the pending publication, or put back the key the member expects. Both cron lines belong in `scripts/cron-apply.sh`.
+Do not edit the keyring on the box by hand. A hand edit replaces the key the member holds, and the next rotation or restore reports the mismatch. Use the rotation path. If the member cannot use the account page, set a new password as described under "A member who has lost their key", then let them rotate.
 
 ### A member who has lost their key
 
@@ -754,14 +813,11 @@ A card payer's subscription is stopped first, before the token and the record th
 
    No output from the `grep` is the expected result. `add-user.sh` creates each account with `-g =uid`, which makes a group whose id matches the uid, and `userdel` does not remove it.
 
-4. Remove the keyring entry on the box and in the repository.
+4. Remove the keyring entry on the box.
 
 		doas rm /etc/kyriakon/keys/<localpart>.asc
-		git -C /usr/local/src/kyriakon-infra rm keys/<localpart>.asc
 
-   Both steps are needed. `deploy-mail.sh` installs each key it finds and never removes one that has left the set, so deleting the repository file alone leaves the on-box entry in place and delivery keeps working for a key that is supposed to be gone. The automated path runs the repository half itself through `scripts/publish-mail-key.sh --remove` before it removes the box entry, so these two commands are for the fallback when the service is not running.
-
-   The off-box run of `scripts/check-keyring-drift.sh` compares the published set against a recorded copy it cannot write, so refresh that copy with `scripts/check-keyring-drift.sh --fingerprints` where it lives once the removal has merged. A member leaving is one of the reviewed changes that script's header names as a reason to refresh it.
+   The drain does this after `delete-user.sh`. WKD refuses the old answer once the route or key changes, and the next drain pass rebuilds the view. The off-box inventory records the removal on its next run. There is no repository copy to update.
 
 5. Remove the per-member vhost files and their include lines, then reload.
 
@@ -824,6 +880,8 @@ For a rebuild, pin the full restic snapshot ID. Keep mail and web daemons stoppe
 
 1. Copy the collector's current `last-good.json` as `/root/last-good.json`. Check that the collection is current. This is a fingerprint observation, not approval and not evidence of address ownership.
 2. Obtain a separate `/root/recovery-manifest.json` from an operator who checked current routes, account and group instances, key approvals, accepted refreshes and pending intents against independent records. Run `doas env RESTORE_SNAPSHOT_ID=<id> ksh scripts/seed-keyring.sh --attest /root/recovery-manifest.json` on that checked authority, then transfer the manifest securely. An attestation expires after 24 hours. Do not attest from the snapshot under test or from the collector report. The manifest holds digests, not certificates or account payloads. If current authority cannot be established, stop.
+
+The isolated empty mode does not configure an operator mailbox. For a new production operator mailbox, the reserved login `oliver` cannot use member approval. Before the normal mail deploy, stage its independently verified public key as `/etc/kyriakon/keys/oliver.asc` and its independently verified primary fingerprint as `/etc/kyriakon/operator-key.fingerprint`, both root-owned and mode `0644`. Do not obtain either from Git history. On an upgrade, keep the existing verified key and pin; a missing or unusable key fails the deploy's encryption probe.
 
 Stop and disable the affected services on the isolated box before restoring. With read-only restic credentials, run:
 
@@ -1193,7 +1251,7 @@ These are operator actions, not code. They are tracked as a checklist in #175, a
 
 1. Register with the ICO and pay the tier 1 fee as a data controller. The duty comes from the Data Protection (Charges and Information) Regulations 2018, and the fee is £52 a year, or £47 by direct debit, at tier 1. Decided in #152, and the privacy policy names the registration.
 
-2. Rotate the repository publish token and the Stripe signing secret yearly, and on any change of operator. The publish token is fine-grained and scoped to `kyriakon-infra` alone (#155), never organisation-wide. Stripe rotates an endpoint signing secret with an overlap of up to 24 hours, during which it signs with both, so rotate the secret on the box inside that window. Record both dates off the repository.
+2. Rotate the Stripe signing secret yearly, and on any change of operator. Stripe rotates an endpoint signing secret with an overlap of up to 24 hours, during which it signs with both, so rotate the secret on the box inside that window. Record the date off the repository.
 
 3. Put the second root credential in the second operator's hands at release, under the admin model already decided: root over SSH disabled, the second operator's own key as an unprivileged user, and escalation through `doas`. `openbsd/etc/sshd_config` already carries `PermitRootLogin no` and `PasswordAuthentication no`, and the file is applied by hand because it is a propose-only change. Decided in #157.
 

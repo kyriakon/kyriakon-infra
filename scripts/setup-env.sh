@@ -14,7 +14,7 @@
 #   doas ksh scripts/setup-env.sh                       # install the template, report what is unfilled
 #   doas ksh scripts/setup-env.sh --ipv4 ... --ipv6 ... --tsig-secret ... \
 #        --restic-repository ... --restic-password-file ... \
-#        --alert-email ... --healthchecks-url ... --keyring-healthchecks-url ... \
+#        --alert-email ... --healthchecks-url ... \
 #        --rehearsal-healthchecks-url ...
 #
 # With no arguments it installs the repo template if the file is absent and
@@ -24,7 +24,7 @@
 # is an update, not a typo.
 #
 # With arguments and no file at all, it writes the whole file and insists on all
-# fifteen, because there is nothing to merge into and a half-filled new file is
+# fourteen, because there is nothing to merge into and a half-filled new file is
 # more likely a mistake than an intention. Nothing is written until the values it
 # was given have been checked.
 #
@@ -295,7 +295,6 @@ export RESTIC_REPOSITORY='sftp://example.invalid/repo'
 export RESTIC_PASSWORD_FILE='/root/.restic-pass'
 export ALERT_EMAIL='unterminated
 export HEALTHCHECKS_URL='https://hc-ping.com/example'
-export KEYRING_HEALTHCHECKS_URL='https://hc-ping.com/example'
 export REHEARSAL_HEALTHCHECKS_URL='https://hc-ping.com/example'
 export HCLOUD_TOKEN='example'
 export RESTORE_TEST_REPOSITORY='sftp://example.invalid/'
@@ -485,15 +484,14 @@ usage() {
 usage: doas ksh setup-env.sh [--ipv4 A --ipv6 B --tsig-secret C
                              --restic-repository D --restic-password-file E
                              --alert-email F --healthchecks-url G
-                             --keyring-healthchecks-url H
-                             --rehearsal-healthchecks-url I
-                             --hcloud-token J --restore-test-repository K
-                             --restore-test-healthchecks-url L
-                             --postal-address M
-                             --stripe-payment-link N
-                             --stripe-group-payment-link O
-                             [--ico-reference P --eu-representative Q
-                              --eu-representative-contact R]]
+                             --rehearsal-healthchecks-url H
+                             --hcloud-token I --restore-test-repository J
+                             --restore-test-healthchecks-url K
+                             --postal-address L
+                             --stripe-payment-link M
+                             --stripe-group-payment-link N
+                             [--ico-reference O --eu-representative P
+                              --eu-representative-contact Q]]
        ksh scripts/setup-env.sh --self-test
 
   No arguments: install the template if /root/.kyriakon-env is absent, then
@@ -507,7 +505,7 @@ usage: doas ksh setup-env.sh [--ipv4 A --ipv6 B --tsig-secret C
   what it had, comments and the PATH block included. This is how a box that is
   already deployed is given a value it did not have.
 
-  All fifteen arguments, no file: write it from them, mode 0600. All or nothing
+  All fourteen arguments, no file: write it from them, mode 0600. All or nothing
   when creating one, and each value is checked before anything is written.
 
     doas ksh scripts/setup-env.sh \
@@ -542,7 +540,6 @@ a_repo=
 a_pass=
 a_email=
 a_hc=
-a_keyring_hc=
 a_reh=
 a_hcloud=
 a_restrepo=
@@ -563,7 +560,6 @@ while [ "$#" -gt 0 ]; do
 	--restic-password-file) a_pass="$2" ;;
 	--alert-email) a_email="$2" ;;
 	--healthchecks-url) a_hc="$2" ;;
-	--keyring-healthchecks-url) a_keyring_hc="$2" ;;
 	--rehearsal-healthchecks-url) a_reh="$2" ;;
 	--hcloud-token) a_hcloud="$2" ;;
 	--restore-test-repository) a_restrepo="$2" ;;
@@ -580,7 +576,7 @@ while [ "$#" -gt 0 ]; do
 done
 
 given=0
-for v in "$a_ipv4" "$a_ipv6" "$a_tsig" "$a_repo" "$a_pass" "$a_email" "$a_hc" "$a_keyring_hc" "$a_reh" "$a_hcloud" "$a_restrepo" "$a_resthc" "$a_postal" "$a_stripe" "$a_group_stripe" "$a_ico" "$a_rep" "$a_rep_contact"; do
+for v in "$a_ipv4" "$a_ipv6" "$a_tsig" "$a_repo" "$a_pass" "$a_email" "$a_hc" "$a_reh" "$a_hcloud" "$a_restrepo" "$a_resthc" "$a_postal" "$a_stripe" "$a_group_stripe" "$a_ico" "$a_rep" "$a_rep_contact"; do
 	if [ -n "$v" ]; then
 		given=$((given + 1))
 	fi
@@ -598,7 +594,6 @@ if [ "$given" -gt 0 ]; then
 		if [ -z "$a_pass" ]; then missing="$missing RESTIC_PASSWORD_FILE"; fi
 		if [ -z "$a_email" ]; then missing="$missing ALERT_EMAIL"; fi
 		if [ -z "$a_hc" ]; then missing="$missing HEALTHCHECKS_URL"; fi
-		if [ -z "$a_keyring_hc" ]; then missing="$missing KEYRING_HEALTHCHECKS_URL"; fi
 		if [ -z "$a_reh" ]; then missing="$missing REHEARSAL_HEALTHCHECKS_URL"; fi
 		if [ -z "$a_hcloud" ]; then missing="$missing HCLOUD_TOKEN"; fi
 		if [ -z "$a_restrepo" ]; then missing="$missing RESTORE_TEST_REPOSITORY"; fi
@@ -607,7 +602,7 @@ if [ "$given" -gt 0 ]; then
 		if [ -z "$a_stripe" ]; then missing="$missing STRIPE_PAYMENT_LINK"; fi
 		if [ -z "$a_group_stripe" ]; then missing="$missing STRIPE_GROUP_PAYMENT_LINK"; fi
 		if [ -n "$missing" ]; then
-			printf 'setup-env: %s does not exist yet, so all fifteen arguments are needed; missing:%s\n\n' "$env_dst" "$missing" >&2
+			printf 'setup-env: %s does not exist yet, so all fourteen arguments are needed; missing:%s\n\n' "$env_dst" "$missing" >&2
 			usage
 		fi
 	fi
@@ -629,7 +624,7 @@ if [ "$given" -gt 0 ]; then
 		printf '%s' "$a_tsig" | grep -Eq '^[A-Za-z0-9+/=]+$' \
 			|| { printf 'setup-env: tsig-secret is not clean base64\n' >&2; exit 2; }
 	fi
-	for u in "$a_hc" "$a_keyring_hc" "$a_reh" "$a_resthc"; do
+	for u in "$a_hc" "$a_reh" "$a_resthc"; do
 		[ -n "$u" ] || continue
 		printf '%s' "$u" | grep -Eq '^https?://' \
 			|| { printf 'setup-env: not a URL: %s\n' "$u" >&2; exit 2; }
@@ -659,7 +654,7 @@ if [ "$given" -gt 0 ]; then
 	# the free-text values (a postal address, a representative's name) are the
 	# ones an operator is most likely to type a quote into.
 	for v in "$a_ipv4" "$a_ipv6" "$a_tsig" "$a_repo" "$a_pass" "$a_email" \
-		"$a_hc" "$a_keyring_hc" "$a_reh" "$a_hcloud" "$a_restrepo" \
+		"$a_hc" "$a_reh" "$a_hcloud" "$a_restrepo" \
 		"$a_resthc" "$a_postal" "$a_stripe" "$a_group_stripe" "$a_ico" \
 		"$a_rep" "$a_rep_contact"; do
 		problem=$(value_problem "$v")
@@ -682,7 +677,7 @@ if [ "$given" -gt 0 ]; then
 		set --
 		for kv in "KYRIAKON_IPV4=$a_ipv4" "KYRIAKON_IPV6=$a_ipv6" "KYRIAKON_TSIG_SECRET=$a_tsig" \
 			"RESTIC_REPOSITORY=$a_repo" "RESTIC_PASSWORD_FILE=$a_pass" "ALERT_EMAIL=$a_email" \
-			"HEALTHCHECKS_URL=$a_hc" "KEYRING_HEALTHCHECKS_URL=$a_keyring_hc" \
+			"HEALTHCHECKS_URL=$a_hc" \
 			"REHEARSAL_HEALTHCHECKS_URL=$a_reh" "HCLOUD_TOKEN=$a_hcloud" \
 			"RESTORE_TEST_REPOSITORY=$a_restrepo" "RESTORE_TEST_HEALTHCHECKS_URL=$a_resthc" \
 			"POSTAL_ADDRESS=$a_postal" "STRIPE_PAYMENT_LINK=$a_stripe" \
@@ -714,7 +709,6 @@ if [ "$given" -gt 0 ]; then
 		printf "export RESTIC_PASSWORD_FILE='%s'\n" "$a_pass"
 		printf "export ALERT_EMAIL='%s'\n" "$a_email"
 		printf "export HEALTHCHECKS_URL='%s'\n" "$a_hc"
-		printf "export KEYRING_HEALTHCHECKS_URL='%s'\n" "$a_keyring_hc"
 		printf "export REHEARSAL_HEALTHCHECKS_URL='%s'\n" "$a_reh"
 		printf "export HCLOUD_TOKEN='%s'\n" "$a_hcloud"
 		printf "export RESTORE_TEST_REPOSITORY='%s'\n" "$a_restrepo"

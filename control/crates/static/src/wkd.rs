@@ -165,7 +165,9 @@ fn lookup(
     hash: Option<&str>,
 ) -> Result<(u16, Option<(File, u64)>), Failure> {
     let directory = wkd::directory(root, domain);
-    if !at(Step::Marker, wkd::enabled(&directory))? {
+    let release = (domain != wkd::DOMAIN).then(|| wkd::directory(root, wkd::DOMAIN));
+    let serving = || at(Step::Marker, wkd::serving(&directory, release.as_deref()));
+    if !serving()? {
         return Ok((404, None));
     }
     let active_path = directory.join("active");
@@ -241,7 +243,7 @@ fn lookup(
     if at(Step::TableStamp, Stamp::of(&sources.virtuals))? != active.virtuals {
         return Err(Failure::TableChanged);
     }
-    if !at(Step::Marker, wkd::enabled(&directory))? {
+    if !serving()? {
         return Err(Failure::MarkerChanged);
     }
     if at(Step::ActiveStamp, Stamp::of(&active_path))? != active_stamp {

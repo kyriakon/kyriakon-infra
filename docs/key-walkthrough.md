@@ -21,7 +21,7 @@ The platform holds no key that opens your mailbox. Zero-access covers message co
 Thunderbird on a desktop is the primary path. It has OpenPGP built in, so you do not need a separate program.
 
 1. Install Thunderbird and open the OpenPGP Key Manager, under Tools.
-2. Choose to generate a new key pair, with the address you applied for as its identity, and no name. A name or another address in the key is published with `keys/<username>.asc`, so leave the identity as the address alone; if you do add one, the reviewer sees it in the review email before approval.
+2. Choose to generate a new key pair, with the address you applied for as its identity, and no name. WKD serves the identity that matches the requested address, including any name in that identity. The reviewer sees the identities in the key before approval.
 3. Choose a passphrase, and keep it somewhere safe, apart from the machine.
 4. Choose "Key does not expire". A mail key must not expire: delivery stops on its expiry date, without a word, so there is no date to renew.
 5. Export the public key to a file. This is the half you paste into the application.
@@ -37,7 +37,7 @@ Thunderbird for Android is not covered by this page. The prototype has not teste
 
 1. Run `gpg --default-preference-list 'AES256 AES192 AES128 SHA512 SHA384 SHA256 ZLIB BZip2 ZIP Uncompressed' --full-generate-key`. The list leaves AEAD out: gpg 2.5 adds AEAD by default, and the application refuses a key that advertises it, because some mail clients cannot open AEAD mail.
 2. Choose "RSA and RSA" and 4096 bits. Choose an expiry of 0, which means the key never expires.
-3. Leave Real name and Comment empty, and put the address you applied for in Email address. gpg accepts an empty name, and a name or another address in the key is published with `keys/<username>.asc`.
+3. Leave Real name and Comment empty, and put the address you applied for in Email address. gpg accepts an empty name. If you include a name or comment in the matching identity, a correspondent can download it with that address's key.
 4. Choose a passphrase, and keep it somewhere safe, apart from the machine.
 5. Export the public key as text, replacing the address with the one you applied for: `gpg --armor --export you@kyriakon.net > mail-public.asc`. Paste that file into the application.
 6. Export the private key as your recovery phrase, and keep it apart from the machine: `gpg --armor --export-secret-keys you@kyriakon.net > mail-secret.asc`.

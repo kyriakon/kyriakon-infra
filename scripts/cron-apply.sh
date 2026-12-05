@@ -39,10 +39,6 @@
 #
 #   export ALERT_EMAIL='you@example.invalid'                   # off-box alert address
 #   export HEALTHCHECKS_URL='https://hc-ping.com/<uuid>'       # dead-man's switch
-# check-keyring-drift.sh has its own check, with a daily period. It cannot be
-# HEALTHCHECKS_URL above: that period belongs to the fifteen-minute monitor, and a
-# second, daily pinger would make its liveness say nothing.
-#   export KEYRING_HEALTHCHECKS_URL='https://hc-ping.com/<uuid>'
 # check-keyring-inventory.sh has its own, optional URL. It is not in the required
 # set because the check runs and compares without it; set it and the daily run
 # also proves it is alive.
@@ -105,7 +101,7 @@ bak_dir=/root
 # its /root/bin rows; deploy-mail.sh installs them, deploy-control.sh installs
 # the drain's, and deploy.sh routes a changed script by its row.
 install_set="$script_dir/install-set.tsv"
-needed_vars="ALERT_EMAIL HEALTHCHECKS_URL KEYRING_HEALTHCHECKS_URL RESTIC_REPOSITORY RESTIC_PASSWORD_FILE HCLOUD_TOKEN RESTORE_TEST_REPOSITORY RESTORE_TEST_HEALTHCHECKS_URL"
+needed_vars="ALERT_EMAIL HEALTHCHECKS_URL RESTIC_REPOSITORY RESTIC_PASSWORD_FILE HCLOUD_TOKEN RESTORE_TEST_REPOSITORY RESTORE_TEST_HEALTHCHECKS_URL"
 
 # row_dir <destination> — where the box reads that destination's scripts from at
 # run time. This is the one place the destinations are named: /root/bin, the
@@ -189,12 +185,14 @@ line_for() {
 	fi
 }
 
-# drop_old_drain_line: the crontab without the drain line the rename left behind.
-# A box that has run the drain has that line, and this script only appends, so
-# dropping it here is what lets the deploy's settled check remove the old binary
-# names without cron failing on them every minute.
-drop_old_drain_line() {
-	grep -vF '/usr/local/sbin/kyriakon-onboard-drain' || true
+# Remove the generated entries for jobs whose installed commands went away.
+drop_retired_jobs() {
+	awk '
+		index($0, "/usr/local/sbin/kyriakon-onboard-drain") { next }
+		$6 == "." && $7 == "/root/.kyriakon-env;" &&
+			$8 == "/root/bin/check-keyring-drift.sh" && $9 == "--box" && NF == 9 { next }
+		{ print }
+	'
 }
 
 # script_path <name> — where the box reads that script from at run time, which
@@ -957,7 +955,7 @@ EOF
 		'* * * * * /usr/local/sbin/kyriakon-onboard-drain' \
 		'0 3 * * * /root/bin/backup.sh' \
 		'@reboot /root/bin/setup.sh' |
-		drop_old_drain_line)
+		drop_retired_jobs)
 	check "the old drain line is dropped" \
 		"$(printf '%s\n' "$got" | grep -c 'kyriakon-onboard-drain')" 0
 	check "and every other line is kept" "$(printf '%s\n' "$got" | grep -c .)" 2
@@ -1016,11 +1014,23 @@ EOF
 	check "beside the block it added" \
 		"$(grep -c '# --- kyriakon: scheduled by scripts/cron-apply.sh ---' "$tab_path")" 1
 
+	# The old drift job must go even when every active job is already installed.
+	printf '%s\n' '0 4 * * * . /root/.kyriakon-env; /root/bin/check-keyring-drift.sh --box' \
+		'@reboot /root/bin/setup.sh' >> "$tab_path"
+	code=0
+	( apply_crontab ) > "$tree/retired.out" 2>&1 || code=$?
+	check "an upgrade with no additions removes the retired drift job" "$code" 0
+	check "the retired drift check is no longer scheduled" \
+		"$(grep -cF '/root/bin/check-keyring-drift.sh --box' "$tab_path")" 0
+	check "retirement adds no extra cron block" \
+		"$(grep -c '^# --- kyriakon: scheduled' "$tab_path")" 1
+	check "both unrelated jobs remain" \
+		"$(grep -cF '@reboot /root/bin/setup.sh' "$tab_path")" 2
+
 	self_test_end
 }
 
-# apply_crontab — the default mode: add the lines this box is missing to root's
-# tab and leave every entry already there in place.
+# apply_crontab adds missing jobs and drops retired managed jobs from root's tab.
 apply_crontab() {
 	read_scheduled_scripts
 	# A failed read is not an empty tab. OpenBSD's crontab(1) exits non-zero
@@ -1033,6 +1043,7 @@ apply_crontab() {
 		fi
 		current=''
 	fi
+	retained=$(printf '%s\n' "$current" | drop_retired_jobs)
 
 	missing_scripts=""
 	to_add=""
@@ -1050,7 +1061,7 @@ apply_crontab() {
 	if [ -n "$missing_scripts" ]; then
 		printf 'not installed:%s\n' "$missing_scripts"
 	fi
-	if [ -z "$to_add" ]; then
+	if [ -z "$to_add" ] && [ "$current" = "$retained" ]; then
 		rm -f "$pending"
 		printf 'nothing to do: every script this schedules is already in the crontab\n\n'
 		printf 'Compare what is there against the lines this would have added:\n\n'
@@ -1059,19 +1070,6 @@ apply_crontab() {
 		done
 		exit 0
 	fi
-	printf 'to be added:%s\n' "$to_add"
-
-	# The block is assembled in a file, not a variable: command substitution
-	# strips the trailing newline, which puts the closing marker on the last cron
-	# line and leaves that job running a command with a comment glued to the end
-	# of it.
-	block=$(mktemp)
-	{
-		printf '\n# --- kyriakon: scheduled by scripts/cron-apply.sh ---\n'
-		cat "$pending"
-		printf '# --- end kyriakon ---\n'
-	} >"$block"
-	rm -f "$pending"
 
 	if [ -n "$missing_scripts" ]; then
 		die "install the missing scripts first: scripts/deploy-control.sh installs the drain and the mail deploy the rest"
@@ -1104,14 +1102,16 @@ apply_crontab() {
 	before=$(mktemp)
 	bak=$bak_dir/crontab.bak.$(date +%Y%m%d%H%M%S)
 	printf '%s\n' "$current" > "$before"
-	# The rename in #633 moved the drain's binary. This script only ever adds
-	# lines, so the old one would stay and point at a path the deploy removes once
-	# the crontab is clean; a line cron cannot run mails the operator every minute.
-	# `before` keeps the real old crontab, so the backup and the --check diff show
-	# the removal.
-	printf '%s\n' "$current" | drop_old_drain_line > "$work"
-	cat "$block" >> "$work"
-	rm -f "$block"
+	printf '%s\n' "$retained" > "$work"
+	if [ -n "$to_add" ]; then
+		printf 'to be added:%s\n' "$to_add"
+		{
+			printf '\n# --- kyriakon: scheduled by scripts/cron-apply.sh ---\n'
+			cat "$pending"
+			printf '# --- end kyriakon ---\n'
+		} >>"$work"
+	fi
+	rm -f "$pending"
 
 	# Belt and braces: whatever the read said, an empty current beside a tab that
 	# holds lines is every entry already there about to be dropped. The check

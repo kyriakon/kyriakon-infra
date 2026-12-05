@@ -1078,8 +1078,8 @@ fn a_mail_key_replacement_signed_by_the_current_key_applies_at_once() {
             .trim(),
         key.trim()
     );
-    // The operator hears about the rotation when it applies, so they publish
-    // keys/<username>.asc before check-keyring-drift.sh's seven-day window ends.
+    // The operator hears about the rotation when it applies: delivery already
+    // uses the new key, and a refresh signed under the old one is withheld.
     let sent = fix.sent();
     assert!(
         sent.contains("kyriakon: keyring: mail key rotated"),
@@ -1089,7 +1089,10 @@ fn a_mail_key_replacement_signed_by_the_current_key_applies_at_once() {
         sent.contains("alice") && sent.contains(&fingerprint),
         "the alert names the username and fingerprint: {sent}"
     );
-    assert!(sent.contains("keys/alice.asc"), "{sent}");
+    assert!(
+        sent.contains("fresh signed batch"),
+        "the alert names the one human follow-up: {sent}"
+    );
 
     // A signature made with a different key is not the current key's, so
     // nothing changes.

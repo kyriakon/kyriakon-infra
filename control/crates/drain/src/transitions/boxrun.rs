@@ -307,9 +307,8 @@ pub(super) async fn write_public_key(
     Ok(())
 }
 
-/// The localpart a mail key is published and served under: the mailbox when the
-/// application named one, and the account's own name otherwise. The keyring file,
-/// the published file and the branch the change is opened on all take it.
+/// The localpart a mail key is served under: the mailbox when the application
+/// named one, and the account's own name otherwise. The keyring file takes it.
 fn mail_key_localpart<'a>(username: &'a str, key: &'a KeyRecord) -> &'a str {
     if key.mailbox.is_empty() {
         username
@@ -318,10 +317,10 @@ fn mail_key_localpart<'a>(username: &'a str, key: &'a KeyRecord) -> &'a str {
     }
 }
 
-/// Publish the member's mail keys into the box keyring the encrypting LMTP reads,
-/// one `<localpart>.asc` each, before any path can deliver to the account. The
-/// file is created once and then left alone, so the drift check's age for it is
-/// the moment this service first wrote it. Delivery fails closed without the key,
+/// Install the member's mail keys into the box keyring the encrypting LMTP
+/// reads, one `<localpart>.asc` each, before any path can deliver to the
+/// account. An identical file is left alone, so a retried approval never
+/// replaces a key the box already serves. Delivery fails closed without the key,
 /// so an application that carries none is refused rather than made into an
 /// account whose mail bounces.
 pub(super) async fn publish_mail_keys(
@@ -357,11 +356,9 @@ pub(super) async fn publish_mail_keys(
         let path = kyriakon_control_core::mail::keycheck::keyring_file(&cfg.keyring_dir, localpart);
         let mut bytes = body.as_bytes().to_vec();
         bytes.push(b'\n');
-        // Written only when the bytes differ. The drift check's seven days for an
-        // unpublished key are the age of this file, and the publish runs after
-        // this in the same transition, so a retry whose publish failed must leave
-        // the file, and its mtime, exactly as they are. Rewriting an identical
-        // file would restart that window on every retry and it would never close.
+        // Written only when the bytes differ, so an identical retry leaves the
+        // file and its mtime as they are. Rewriting a key the box already serves
+        // gains nothing and makes a concurrent reader's witness look changed.
         let same = std::fs::read(&path)
             .map(|have| have == bytes)
             .unwrap_or(false);
@@ -428,8 +425,8 @@ pub(super) async fn publish_mail_keys(
             }
             result?;
         }
-        // deploy-mail installs the tracked keys 0644, and the drift check and the
-        // encrypting daemon both read them as they find them.
+        // The encrypting daemon reads the entry as it finds it, so the mode is
+        // set explicitly rather than left to the process umask.
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).map_err(
             |source| Error::Io {
                 context: "set the mode on",
@@ -437,37 +434,6 @@ pub(super) async fn publish_mail_keys(
                 source,
             },
         )?;
-    }
-    Ok(())
-}
-
-/// Offer the member's mail keys to the published set, one `keys/<localpart>.asc`
-/// each, by opening a change against the public repository through
-/// scripts/publish-mail-key.sh, which holds the mechanism and the token.
-///
-/// This runs after the keyring write and after the member is built, and before
-/// the account record and the notice. Nothing about the publish may stand between
-/// the member and their mail: the box keyring is what delivers, so a failed
-/// publish costs the member nothing, while its failure is loud and its retry
-/// leaves the keyring file, and the drift check's seven days, untouched. The
-/// window in check-keyring-drift.sh is the backstop for one that never succeeds.
-pub(super) async fn publish_mail_keys_publicly(
-    cfg: &DrainConfig,
-    username: &str,
-    keys: &[KeyRecord],
-) -> Result<(), Error> {
-    let dir = cfg.keyring_dir.trim_end_matches('/');
-    for key in keys {
-        let localpart = mail_key_localpart(username, key);
-        let path = kyriakon_control_core::mail::keycheck::keyring_file(dir, localpart)
-            .display()
-            .to_string();
-        run_script(
-            cfg,
-            "publish-mail-key.sh",
-            &[localpart, path.as_str(), cfg.keyring_publish_token.as_str()],
-        )
-        .await?;
     }
     Ok(())
 }
@@ -584,8 +550,8 @@ mod tests {
         assert_eq!(std::fs::read(&live).unwrap(), b"old\n");
         let first = std::fs::metadata(&live).unwrap();
 
-        // Publishing the same bytes again is a no-op: the drift check's age for
-        // an unpublished key is this file's, so a retry must not replace it.
+        // Writing the same bytes again is a no-op: a retry must leave the file
+        // the encryptor is reading exactly as it is.
         publish_mail_keys(&cfg, "alice", &[key("old")])
             .await
             .unwrap();

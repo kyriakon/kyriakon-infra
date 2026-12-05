@@ -1,10 +1,10 @@
 #!/bin/ksh
 # lib.sh: shared helpers for the scripts that run on the box (backup.sh,
 # restore-test.sh, rehearsal.sh, abuse-monitor.sh, check-hygiene.sh,
-# check-keyring-drift.sh, renew-acme.sh, restore-standup.sh, acme-queue.sh,
-# deploy-mail.sh, add-user.sh, provision-member.sh, delete-user.sh,
-# remove-group.sh, publish-mail-key.sh, remove-upload-key.sh, the
-# provision-member-* and provision-group-* lane scripts, and
+# check-keyring-inventory.sh, collect-key-inventory.sh, check-wkd-readiness.sh,
+# renew-acme.sh, restore-standup.sh, acme-queue.sh, deploy-mail.sh, add-user.sh,
+# provision-member.sh, delete-user.sh, remove-group.sh, remove-upload-key.sh,
+# the provision-member-* and provision-group-* lane scripts, and
 # kyriakon-authcheck.sh). Source it from the script's own directory:
 #
 #   . "$(dirname "$0")/lib.sh"
@@ -320,7 +320,7 @@ dnsbl_verdict() {
 #   ssh      sshd, and the keys and accounts it admits
 #   acme     certificate issuance, renewal and the queue
 #   backup   the nightly restic snapshot and the weekly restore test
-#   keyring  the published mail keys the encrypting LMTP reads
+#   keyring  the delivery keys the encrypting LMTP reads
 #   host     the box itself: filesystems, snapshots and the hygiene checks
 #
 # Never fails the caller, for the reason ping_url gives: an alert that cannot be
@@ -358,68 +358,6 @@ run: $0 on $(hostname) at $(date '+%F %T')"
 	fi
 	printf '%s\n\n%s\n' "$subject" "$body" >&2
 	return 0
-}
-
-# --- keys -------------------------------------------------------------------
-#
-# key_problems <file> — why a public key cannot serve this platform's mail, one
-# line each, and nothing at all when it can. Two faults, both silent at delivery
-# time: gpg encrypts with packet tag 20 whenever the key advertises AEAD, and a
-# client that implements MDC alone cannot open that; an expiring key, on the
-# primary or on its encryption subkey, makes the encryptor fail closed at the
-# date, and the drift check compares fingerprints only, so nothing reports it.
-# deploy-mail.sh warns about the first at install and rekey-mail-key.sh fixes it,
-# both on the side of the box; this is the gate the key has to pass before it is
-# published at all.
-key_problems() {
-	typeset key_file="$1" prefs
-	# GnuPG reports the preferences of the self-signature it uses for each User
-	# ID, not every signature the file carries. A key re-signed without AEAD
-	# keeps the older advert in its packet list, and reading that refused a key
-	# approval had already accepted (#1057). `show-pref` prints the preference
-	# list as an indented line under the User ID: `A<n>` for an AEAD algorithm
-	# and `[aead]` for its feature bit. Only that line is the advert; the User ID
-	# above it is free text, and one reading `Lab A1` must not match `A1` (#1115).
-	prefs=$(LC_ALL=C gpg --batch --list-options show-pref --show-keys "$key_file" 2>/dev/null)
-	if printf '%s\n' "$prefs" |
-		grep -Eq '^[[:space:]]+.*(\[aead\]|[[:space:]]A[0-9]+([[:space:]]|$))'; then
-		printf 'it advertises AEAD, so delivery would use a packet a client with MDC alone cannot read (fix on the workstation holding it: scripts/rekey-mail-key.sh)\n'
-	fi
-	# A revoked or cert-only key is accepted by the checks above and then
-	# refused by kyriakon-encrypt at delivery time, so the publish gate reads
-	# capability and validity too: `pub`/`sub` field 12 is the capability
-	# column, field 2 the validity.
-	gpg --batch --with-colons --show-keys "$key_file" 2>/dev/null |
-		awk -F: '
-			$1 == "pub" && ($2 == "r" || $2 == "e" || $2 == "i" || $2 == "d") {
-				printf "the key is %s, and delivery refuses it\n", \
-					($2 == "r" ? "revoked" : $2 == "e" ? "expired" : $2 == "i" ? "invalid" : "disabled")
-			}
-			($1 == "pub" || $1 == "sub") && $12 ~ /e/ && $2 !~ /^[reid]$/ { enc = 1 }
-			END { if (!enc) print "no key in it is encryption-capable, so every message to it would fail" }
-		'
-	# The primary and every encryption-capable subkey carry the expiry that
-	# stops delivery. A signing subkey's expiry does not (the crate checks
-	# `encrypts` for the same reason), and reading it would refuse a key that
-	# approval's own check reports clean. Field 12 is the capabilities column.
-	gpg --batch --with-colons --show-keys "$key_file" 2>/dev/null |
-		awk -F: '($1 == "pub" || ($1 == "sub" && $12 ~ /e/)) && $7 != "" { print $7 }' |
-		sort -un |
-		while read -r expires; do
-			printf 'it expires on %s, and delivery stops then without a word (a mail key must not expire)\n' \
-				"$(date -r "$expires" +%Y-%m-%d)"
-		done
-}
-
-# uid_warnings <key-file> <localpart> — the User IDs the published
-# keys/<localpart>.asc would carry beyond <localpart>@kyriakon.net, one line
-# each, and nothing when the key is the platform identity alone. A display name
-# or another address is allowed, because a member may want it, but the published
-# set is public forever, so it is a warning rather than a refusal.
-uid_warnings() {
-	gpg --batch --with-colons --show-keys "$1" 2>/dev/null |
-		awk -F: -v want="$2@kyriakon.net" \
-			'$1 == "uid" && tolower($10) != want { print $10 }'
 }
 
 # --- tables ----------------------------------------------------------------
@@ -959,67 +897,6 @@ STUB
 	code=0
 	authorized_keys_restricted "$tree/key-options" >/dev/null 2>&1 || code=$?
 	check "a line carrying an option the installer did not write is refused" "$code" 1
-
-	# key_problems reads the self-signature GnuPG uses for each User ID, not
-	# every signature the packet list carries. A key re-signed without AEAD keeps
-	# the older advert, and scanning the whole dump refused a key approval had
-	# already accepted (#1057).
-	key_home="$tree/gnupg"
-	mkdir -m 700 "$key_home"
-	GNUPGHOME="$key_home"
-	export GNUPGHOME
-	gpg --batch --pinentry-mode loopback --passphrase '' \
-		--quick-generate-key 'Gate Fixture <gate@example.invalid>' ed25519 sign 0 \
-		>/dev/null 2>&1
-	key_fpr=$(gpg --batch --with-colons --list-keys 'gate@example.invalid' 2>/dev/null |
-		awk -F: '$1 == "fpr" { print $10; exit }')
-	gpg --batch --pinentry-mode loopback --passphrase '' \
-		--quick-add-key "$key_fpr" cv25519 encr 0 >/dev/null 2>&1
-	gpg --batch --armor --export 'gate@example.invalid' >"$tree/aead.asc" 2>/dev/null
-	if gpg --list-packets "$tree/aead.asc" 2>/dev/null | grep -q 'pref-aead-algos'; then
-		check "a current AEAD advert is refused" \
-			"$(key_problems "$tree/aead.asc" | grep -c AEAD)" 1
-		gpg --batch --yes --pinentry-mode loopback --passphrase '' --command-fd 0 \
-			--edit-key 'gate@example.invalid' >/dev/null 2>&1 <<'SETPREF'
-setpref AES256 AES192 AES SHA512 SHA384 SHA256 ZLIB BZIP2 ZIP Uncompressed
-y
-save
-SETPREF
-		# Importing the older export back merges its signature beside the new one.
-		gpg --batch --import "$tree/aead.asc" >/dev/null 2>&1
-		gpg --batch --armor --export 'gate@example.invalid' >"$tree/superseded.asc" 2>/dev/null
-		if gpg --list-packets "$tree/superseded.asc" 2>/dev/null | grep -q 'pref-aead-algos'; then
-			check "a superseded AEAD advert does not block publication" \
-				"$(key_problems "$tree/superseded.asc")" ''
-		else
-			printf 'skip: this gpg dropped the superseded signature, so there is nothing to read\n'
-		fi
-	else
-		printf 'skip: this gpg writes no AEAD advert, so there is nothing to refuse\n'
-	fi
-
-	# A User ID is free text, so one that reads like an algorithm token must not
-	# be mistaken for the preference-list line (#1115). This key carries no AEAD.
-	gpg --batch --pinentry-mode loopback --passphrase '' \
-		--quick-generate-key 'Lab A1 <lab@example.invalid>' ed25519 sign 0 \
-		>/dev/null 2>&1
-	lab_fpr=$(gpg --batch --with-colons --list-keys 'lab@example.invalid' 2>/dev/null |
-		awk -F: '$1 == "fpr" { print $10; exit }')
-	gpg --batch --pinentry-mode loopback --passphrase '' \
-		--quick-add-key "$lab_fpr" cv25519 encr 0 >/dev/null 2>&1
-	gpg --batch --yes --pinentry-mode loopback --passphrase '' --command-fd 0 \
-		--edit-key 'lab@example.invalid' >/dev/null 2>&1 <<'SETPREF'
-setpref AES256 AES192 AES SHA512 SHA384 SHA256 ZLIB BZIP2 ZIP Uncompressed
-y
-save
-SETPREF
-	gpg --batch --armor --export 'lab@example.invalid' >"$tree/a1-uid.asc" 2>/dev/null
-	if gpg --list-packets "$tree/a1-uid.asc" 2>/dev/null | grep -q 'pref-aead-algos'; then
-		printf 'skip: this gpg kept AEAD in the A1-named fixture\n'
-	else
-		check "a User ID that looks like an algorithm token is not an AEAD advert" \
-			"$(key_problems "$tree/a1-uid.asc")" ''
-	fi
 
 	self_test_end
 }

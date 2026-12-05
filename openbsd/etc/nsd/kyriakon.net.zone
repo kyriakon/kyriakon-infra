@@ -8,7 +8,7 @@ $TTL 3600
 ; before deploy.
 
 @	IN	SOA	ns0.kyriakon.net. hostmaster.kyriakon.net. (
-		2026120301	; serial - YYYYMMDDNN, bump on EVERY edit (see note below)
+		2026120501	; serial - YYYYMMDDNN, bump on EVERY edit (see note below)
 		3600		; refresh - HE re-checks at least this often
 		900		; retry
 		1209600		; expire - 14 days: HE keeps serving if the primary dies
@@ -112,4 +112,7 @@ _dmarc	IN	TXT	"v=DMARC1; p=quarantine; rua=mailto:dmarc@kyriakon.net"
 
 ; An explicit non-address node keeps both wildcard addresses from answering
 ; for the advanced WKD host. Clients use the direct endpoint on the apex.
+; scripts/check-wkd-readiness.sh fails a domain whose advanced name resolves,
+; so this node is the apex's exclusion. A hosted group domain needs an
+; equivalent node in its own zone, or the wildcard there answers the name.
 openpgpkey	IN	TXT	""

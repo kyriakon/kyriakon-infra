@@ -3,8 +3,8 @@
 //! acts on, and the paid account's payment instructions re-sent on request.
 
 use super::boxrun::{
-    outside_address, publish_mail_keys, publish_mail_keys_publicly, recipient, run_script,
-    run_script_tolerating, write_public_key,
+    outside_address, publish_mail_keys, recipient, run_script, run_script_tolerating,
+    write_public_key,
 };
 use super::groups::{
     account_on_box, append_ledger, body_domain_refusal, check_group_names, group_addresses,
@@ -329,11 +329,11 @@ pub async fn decision(
     }
 }
 
-/// Make the member on the box: the keyring, the OS account, the member's
-/// address and lanes, and the published public key. Shared by the immediate
-/// approval and the sweep that supplies a held account, so the two cannot
-/// install different things. Every step tolerates being run again, because a
-/// pass that died halfway is retried rather than reset.
+/// Make the member on the box: the keyring entry, the OS account, the member's
+/// address and lanes. Shared by the immediate approval and the sweep that
+/// supplies a held account, so the two cannot install different things. Every
+/// step tolerates being run again, because a pass that died halfway is retried
+/// rather than reset.
 async fn provision_member(
     cfg: &DrainConfig,
     store: &Store,
@@ -364,13 +364,6 @@ async fn provision_member(
     if record.upload_key.is_some() {
         run_script(cfg, "cron-apply.sh", &["--web"]).await?;
     }
-    // Last, with the member already built and mail already delivering: the
-    // published set is what the drift check compares the keyring against, and
-    // the forge is never on a path the key or the member waits on. A failure
-    // here is loud and leaves the work for the next pass, and the retry above
-    // leaves the keyring file alone, so the seven days the check allows an
-    // unpublished key are not restarted by it.
-    publish_mail_keys_publicly(cfg, username, &record.mail_keys).await?;
     Ok(())
 }
 

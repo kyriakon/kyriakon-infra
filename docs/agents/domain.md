@@ -29,7 +29,6 @@ Rust has separate build roots. The `control/` workspace contains the control-pla
 ├── scripts/              deploys, drain scripts, operator checks, self-tests
 ├── openbsd/              every config the box runs, plus the restore template
 ├── terraform/            hcloud stack for the live box and the throwaway
-├── keys/                 published member mail keys
 └── docs/                 runbook, policies, threat model, agents/, planning/
 ```
 

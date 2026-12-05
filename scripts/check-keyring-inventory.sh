@@ -2,9 +2,8 @@
 # check-keyring-inventory.sh: compare the box's delivery keyring with the
 # applied mailbox records, without GitHub and without changing anything.
 #
-# The old check-keyring-drift.sh --box compares the keyring with the merged
-# published set in Git. This check answers the other question: does the keyring
-# still hold exactly the keys the applied account records name? It runs when
+# The expected set is the applied account records, not a copy in Git: the
+# keyring should hold exactly the keys those records name. The check runs when
 # GitHub and WKD are both unavailable, so an outage cannot hide a missing,
 # unexpected or replaced delivery key.
 #
@@ -228,7 +227,8 @@ read_actual() {
 		valid_localpart "$name" || die "the keyring contains an invalid mailbox filename"
 		[ ! -L "$path" ] && [ -f "$path" ] ||
 			die "the keyring entry is not a regular file: $path"
-		size=$(stat -f '%z' "$path" 2>/dev/null || stat -c '%s' "$path") ||
+		size=$(stat -f '%z' "$path" 2>/dev/null) ||
+			size=$(stat -c '%s' "$path" 2>/dev/null) ||
 			die "cannot read the size of $path"
 		[ "$size" -le 1048576 ] || die "the keyring file exceeds one MiB: $path"
 		fpr=$(fpr_of "$path")
@@ -408,8 +408,8 @@ self_test() {
 	jq -e --arg fpr "$alice" '.complete == true and .accounts == [{account:"alice",fingerprint:$fpr}]' \
 		"$case_dir/inventory.json" >/dev/null ||
 		{ printf 'self-test: the matching inventory is wrong\n' >&2; exit 1; }
-	[ "$(stat -f '%Lp' "$case_dir/inventory.json" 2>/dev/null ||
-		stat -c '%a' "$case_dir/inventory.json")" = 600 ] ||
+	[ "$(stat -c '%a' "$case_dir/inventory.json" 2>/dev/null ||
+		stat -f '%Lp' "$case_dir/inventory.json")" = 600 ] ||
 		{ printf 'self-test: the inventory is not mode 0600\n' >&2; exit 1; }
 
 	new_case legacy-operator

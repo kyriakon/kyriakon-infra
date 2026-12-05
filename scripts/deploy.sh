@@ -173,6 +173,7 @@ classify() {
 	# The installed set is the table's: a script's row names the deploy that
 	# installs it, so adding one is a row there and not an arm here.
 	scripts/*) classify_script "$1" || return 1 ;;
+	# A deploy spanning the WKD cutover still sees the deleted exports.
 	keys/*) needs_mail=yes ;;
 	terraform/*) manual_terraform=yes ;;
 	# deploy-control.sh renders terms.md, privacy.md, aup.md and
@@ -651,8 +652,8 @@ self_test() {
 	classify 'scripts/backup.sh'
 	check 'an installed cron script plans deploy-mail' "$needs_mail" yes
 	reset_plan
-	classify 'scripts/check-keyring-drift.sh'
-	check 'the drift check plans deploy-mail' "$needs_mail" yes
+	classify 'scripts/check-wkd-readiness.sh'
+	check 'the WKD readiness check plans deploy-mail' "$needs_mail" yes
 	reset_plan
 	classify 'scripts/provision-member.sh'
 	check 'a drain script plans deploy-control' "$needs_control" yes

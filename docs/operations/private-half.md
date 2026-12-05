@@ -14,7 +14,7 @@ Who the second holder is, how to reach them, and which key is theirs.
 - The public half of their key, or the fingerprint of it, so the credential can be checked rather than assumed.
 - Where their copy of this document is kept.
 - The date the credential was handed over, and the date it was last checked.
-- What they can do with it: root over SSH is disabled, they log in as an unprivileged user, and `doas` carries every root action. The power they hold is the same as the operator's, including replacing a published key, and the threat model records that a compelled operator is outside what cryptography answers.
+- What they can do with it: root over SSH is disabled, they log in as an unprivileged user, and `doas` carries every root action. The power they hold is the same as the operator's, including replacing a delivery key, and the threat model records that a compelled operator is outside what cryptography answers.
 
 ## The offline copy of the backup repository
 
@@ -50,7 +50,7 @@ Which address is published for what, and the promise attached to each.
 
 The dates, which are the part of #175 that stays off the repository.
 
-- The date each rotation was done, and what was rotated: the repository publish token, the Stripe webhook signing secret, the DKIM signing key, the restic repository password.
+- The date each rotation was done, and what was rotated: the Stripe webhook signing secret, the DKIM signing key, the restic repository password.
 - The reason when a rotation follows a change of operator rather than the yearly schedule.
 - Who performed each rotation, and where the previous value was retired.
 - The scopes, so a later reader can tell a narrow credential from a wide one without opening the provider's dashboard.
@@ -62,7 +62,7 @@ What the platform depends on, and how each dependency is reached when the usual 
 
 - The hosting provider account, the storage box account, the storage box sub-accounts and their scopes, the registrar, the DNS secondary provider, and the Healthchecks account.
 - The break-glass route for each: how the box is reached when ssh or DNS or the provider's console is the problem, and which of those routes needs a person rather than a key.
-- Which credentials the box itself holds, so that an incident can tell what a compromise of the box reaches. The box holds the repository publish token, the Stripe signing secret, the DKIM signing key, the queue key, and the restic repository password.
+- Which credentials the box itself holds, so that an incident can tell what a compromise of the box reaches. The box holds the Stripe signing secret, the DKIM signing key, the queue key, and the restic repository password.
 - The domain names and the nameserver delegation, so that a DNS failure can be reasoned about away from the box.
 
 ## Incident communication

@@ -126,7 +126,7 @@
 #       1 a change, an untrusted report, a fetch failure, or an undelivered
 #         alert; 2 the collector itself could not run (store, jq, configuration).
 #
-# Install beside lib.sh and lib/ as check-keyring-drift.sh does. Operator
+# Install beside lib.sh and lib/ as the other operator checks do. Operator
 # crontab, with /home/operator/.kyriakon-inventory-env holding ALERT_EMAIL and
 # the INVENTORY_* values:
 #   20 4 * * * . /home/operator/.kyriakon-inventory-env; /home/operator/bin/collect-key-inventory.sh
@@ -719,7 +719,7 @@ self_test() {
 	}
 
 	mode_of() {
-		stat -f '%Lp' "$1" 2>/dev/null || stat -c '%a' "$1"
+		stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1"
 	}
 
 	write_report() {

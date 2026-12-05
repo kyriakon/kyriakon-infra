@@ -33,10 +33,13 @@ lib/manifest.sh	/root/bin	-		mail	-	active
 lib/paths.sh	/root/bin	-		mail	-	active
 lib/recovery.sh	/root/bin	-		mail	-	active
 abuse-monitor.sh	/root/bin	*/15 * * * *		mail	-	active
-check-keyring-drift.sh	/root/bin	0 4 * * *	--box	mail	-	active
-# The local inventory compared against applied account records, independent of
-# the merged published set. Fifteen minutes after the drift check so one broken
-# keyring is two mails, not two at the same minute.
+# Operator-run: per-domain DNS, TLS and namespace readiness before a WKD scope
+# is enabled. Not scheduled, because it describes a moment rather than a state
+# that must stay true.
+check-wkd-readiness.sh	/root/bin	-		mail	-	active
+# The local inventory compared against applied account records, without Git or
+# WKD. Its off-box half is scripts/collect-key-inventory.sh, which the operator
+# runs where it lives.
 check-keyring-inventory.sh	/root/bin	15 4 * * *		mail	-	active
 renew-acme.sh	/root/bin	0 3 * * *		mail	-	active
 backup.sh	/root/bin	30 2 * * *		mail	-	active
@@ -46,7 +49,7 @@ backup.sh	/root/bin	30 2 * * *		mail	-	active
 # the mail is read, not for the test.
 restore-standup.sh	/root/bin	45 3 * * 1		mail	-	active
 # Operator-run: no-Git verification and empty-keyring seeding for an isolated
-# install or a rebuild before the #1213 cutover. Not scheduled.
+# install or a rebuild. Not scheduled.
 seed-keyring.sh	/root/bin	-		mail	-	active
 acme-queue.sh	/root/bin	*/15 * * * *	--run	mail	-	active
 # Read from the checkout rather than installed, so a pull that fixes one is the
@@ -113,7 +116,6 @@ remove-upload-key.sh	drain	-		control	-	active
 cron-apply.sh	drain	-		control,cron	-	active
 # A helper of the relay deploy and of the drain's web pass.
 relayd-members.sh	drain	-		control,relayd	-	active
-publish-mail-key.sh	drain	-		control	-	active
 set-mail-password.sh	drain	-		control	-	active
 stripe-api.sh	drain	-		control	-	active
 reload-smtpd.sh	drain	-		control	-	active
@@ -145,6 +147,13 @@ kyriakon-authcheck.sh	/usr/local/libexec	-		control	kyriakon-authcheck	active
 # The ksh From-header filter that #947 replaced. A box that ran it must lose the
 # file rather than keep it beside the compiled binary of the same name.
 filter-fromcheck.sh	/usr/local/libexec	-		mail	-	retired
+
+# The Git key publication path retired in #1214. The publisher opened changes
+# against the tracked keys/ set; the drift check compared the box with it. A box
+# that ran either must lose the copy, and the deploy that once installed it is
+# the one that removes it.
+publish-mail-key.sh	drain	-		control	-	retired
+check-keyring-drift.sh	/root/bin	-		mail	-	retired
 
 # The pre-split copies in /root/bin that a box from before the control-plane
 # split still carries. Each is an uninstall step for deploy-mail.sh.

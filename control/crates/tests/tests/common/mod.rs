@@ -177,7 +177,6 @@ impl Fix {
             "provision-group-capsule.sh",
             "provision-group-acme.sh",
             "cron-apply.sh",
-            "publish-mail-key.sh",
             "reload-smtpd.sh",
             "reload-spamd.sh",
         ] {
@@ -259,7 +258,6 @@ impl Fix {
              stripe_api_key = \"{}/stripe-key\"\n\
              stripe_payment_link = \"https://buy.stripe.com/test_example\"\n\
              stripe_group_payment_link = \"https://buy.stripe.com/test_group_example\"\n\
-             keyring_publish_token = \"{}/keyring-token\"\n\
              reviewer = \"reviewer@example.invalid\"\n\
              from = \"kyriakon <hello@example.invalid>\"\n\
              base_url = \"https://signup.kyriakon.net\"\n\
@@ -298,7 +296,6 @@ impl Fix {
             fix.path("key"),
             fix.path("keyring"),
             fix.path("host/httpd.d"),
-            fix.dir.display(),
             fix.dir.display(),
             fix.dir.display(),
             fix.dir.display(),
@@ -1330,21 +1327,6 @@ impl Fix {
         self.script(
             "repquota",
             &format!("#!/bin/sh\n{}\n", body.unwrap_or("exit 0")),
-        );
-    }
-
-    /// A publish-mail-key.sh that refuses, in the shape the real one has when the
-    /// forge will not take the change: the member and the key named on stderr,
-    /// and a non-zero exit.
-    pub fn publish_fails(&self) {
-        let log = self.path("scripts.log");
-        self.script(
-            "publish-mail-key.sh",
-            &format!(
-                "#!/bin/sh\necho \"publish-mail-key.sh $*\" >> '{log}'\n\
-                 printf 'publish-mail-key.sh: %s (1111 2222 3333 4444): the token cannot read the repository\\n' \"$1\" >&2\n\
-                 exit 2\n"
-            ),
         );
     }
 

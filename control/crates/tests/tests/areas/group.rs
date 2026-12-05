@@ -1485,7 +1485,6 @@ fn a_mailbox_added_to_a_group_gets_an_account_key_and_entry() {
     let log = fix.scripts_log();
     assert!(log.contains("add-user.sh parish-office"), "{log}");
     assert!(log.contains("provision-member.sh parish-office"), "{log}");
-    assert!(log.contains("publish-mail-key.sh parish-office"), "{log}");
 
     // The retained copy is inside the ninety-day purge. With it gone, the
     // password link still resolves the site owner's live route rather than
@@ -1551,7 +1550,7 @@ fn a_password_link_without_an_account_management_route_stays_for_the_operator() 
 /// A second address into a mailbox the group already made is a route change,
 /// not a rotation: the key on the box and the fingerprint in the record stay as
 /// the first pass wrote them, the address still routes, and the key is not
-/// published again.
+/// replaced.
 #[test]
 fn a_second_address_keeps_an_existing_mailbox_key() {
     let fix = Fix::new("group-second-address");
@@ -1578,12 +1577,6 @@ fn a_second_address_keeps_an_existing_mailbox_key() {
     let installed = std::fs::read(&key_path).expect("the first address installed a key");
     let fingerprint = kyriakon_control_core::mail::pgp::fingerprint(GOOD_KEY).unwrap();
     assert_eq!(fix.account("parish-office")["mail_key"], json!(fingerprint));
-    let published = fix
-        .scripts_log()
-        .matches("publish-mail-key.sh parish-office")
-        .count();
-    assert_eq!(published, 1, "the first address published its key");
-
     // A distinct key, from the shared fixtures, offered as if adding an address
     // were also permission to replace the mailbox's key.
     let other = fixture("generated-clean.asc");
@@ -1627,14 +1620,6 @@ fn a_second_address_keeps_an_existing_mailbox_key() {
             && l.contains("office@parish.example")
             && l.contains("info@parish.example")),
         "the second address cannot be submitted as: {senders}"
-    );
-    assert_eq!(
-        fix.scripts_log()
-            .matches("publish-mail-key.sh parish-office")
-            .count(),
-        published,
-        "adding an address republished the mailbox's key: {}",
-        fix.scripts_log()
     );
 }
 
@@ -1690,12 +1675,6 @@ fn an_interrupted_mailbox_creation_is_finished_on_retry() {
             .contains("office@parish.example: parish-office"),
         "{}",
         fix.table("virtuals")
-    );
-    assert!(
-        fix.scripts_log()
-            .contains("publish-mail-key.sh parish-office"),
-        "{}",
-        fix.scripts_log()
     );
 }
 
@@ -2181,7 +2160,7 @@ fn a_group_removal_takes_the_domain_down_and_closes_its_accounts() {
     assert!(!fix.dir.join("store/keys/parish-warden.pub").exists());
     assert!(fix.dir.join("store/keys/bob.pub").exists());
     // The keyring entries go with the accounts, as delete_account does, so the
-    // closed names can publish a different key if reused.
+    // closed names can install a different key if reused.
     assert!(
         !fix.dir.join("keyring/parish-secretary.asc").exists(),
         "a removed mailbox's keyring entry stayed"
@@ -2190,13 +2169,6 @@ fn a_group_removal_takes_the_domain_down_and_closes_its_accounts() {
         !fix.dir.join("keyring/parish-warden.asc").exists(),
         "a removed mailbox's keyring entry stayed"
     );
-    let log = fix.scripts_log();
-    for mailbox in ["parish-secretary", "parish-warden"] {
-        assert!(
-            log.contains(&format!("publish-mail-key.sh --remove {mailbox}")),
-            "the published key for {mailbox} was not removed: {log}"
-        );
-    }
     assert_eq!(
         fix.names("holds"),
         vec!["parish-secretary.json", "parish-warden.json"]

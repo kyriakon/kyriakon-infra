@@ -1,9 +1,8 @@
 #!/bin/ksh
-# rekey-mail-key.sh — republish a mail key without the AEAD adverts RNP cannot read.
+# rekey-mail-key.sh: re-sign a mail key without the AEAD adverts RNP cannot read.
 #
-# Runs on the WORKSTATION that holds the secret key. The box half is
-# deploy-mail.sh, which installs keys/*.asc into the delivery keyring and warns
-# about any published key still advertising AEAD.
+# Runs on the workstation that holds the secret key and writes a repaired
+# public export for submission before approval.
 #
 # Why: gpg 2.4+ encrypts with AEAD (packet tag 20) whenever the recipient key
 # advertises a pref-aead subpacket, and nothing on the encrypt side overrides
@@ -21,27 +20,24 @@
 # is about key format, not about reading mail.
 #
 # This is a replacement, not a rotation: setpref leaves the fingerprint alone,
-# so the published file is rewritten in place and no key material on the box
-# changes.
+# so the same key is installed again and no mailbox identity changes.
 #
-# Usage, from the repo root:
-#   scripts/rekey-mail-key.sh [key] [published-file]
+# Usage:
+#   scripts/rekey-mail-key.sh [key] [output-file]
 #
-#   key              key id, fingerprint or uid; default oliver@kyriakon.net
-#   published-file   tracked file to rewrite; default keys/oliver.asc
+#   key          key id, fingerprint or uid; default oliver@kyriakon.net
+#   output-file  the repaired public key to write; default rekeyed-mail-key.asc
 #
 # Idempotent: an already AEAD-free key skips the edit (and its passphrase
-# prompt) and only refreshes the published file. The change is reversible
-# (setpref with AEAD:OCB puts the adverts back) and every earlier published
-# state is in git history.
+# prompt) and only rewrites the output file when its bytes differ. The change is
+# reversible with setpref and AEAD:OCB.
 #
-# It edits the keyring and one tracked file, then prints the git, deploy and
-# client steps that follow. Deploying to the box stays a human step.
+# It writes one local file and never installs anything on the mail host.
 
 set -euo pipefail
 
 key="${1:-oliver@kyriakon.net}"
-published="${2:-keys/oliver.asc}"
+output="${2:-rekeyed-mail-key.asc}"
 
 say() { printf '== %s\n' "$*"; }
 die() { printf '%s\n' "$*" >&2; exit 1; }
@@ -57,7 +53,6 @@ fi
 # --- preflight ----------------------------------------------------------
 
 command -v gpg >/dev/null || die 'gpg not on PATH'
-[ -f "$published" ] || die "run this from the repo root: $published not found"
 gpg --list-keys "$key" >/dev/null 2>&1 || die "no keyring key matches: $key"
 
 # packets <key spec> — the subpacket dump of a keyring key, or of a key file.
@@ -127,24 +122,26 @@ say 'verify'
 adverts=$(aead_adverts "$key")
 [ -z "$adverts" ] || die "$key still advertises AEAD:
 $adverts
-Do not publish it: gpg would keep emitting tag 20, which RNP cannot open. If the
+Do not install it: gpg would keep emitting tag 20, which RNP cannot open. If the
 setpref line above ran, check that it is not being shadowed by a second
 self-signature (gpg --edit-key $key, then showpref)."
 
-# --- 3. publish ---------------------------------------------------------
+# --- 3. write the repaired public key -----------------------------------
 
-# The file being replaced has to be this key. A different fingerprint means that
-# path now holds another key, and overwriting it would silently drop that key
-# from the published set: a rotation belongs in a new file, not in this script.
+# A file that is already there has to hold this key. A different fingerprint
+# means that path holds another key, and overwriting it would drop that key:
+# a rotation belongs in the rotation path, not in this script.
 key_fpr=$(fingerprint "$key")
-published_fpr=$(fingerprint "$published")
-[ -n "$published_fpr" ] || die "$published does not hold a key; refusing to overwrite it"
-[ "$published_fpr" = "$key_fpr" ] || die "$published holds $published_fpr, but $key is $key_fpr.
+if [ -e "$output" ]; then
+	output_fpr=$(fingerprint "$output")
+	[ -n "$output_fpr" ] || die "$output does not hold a key; refusing to overwrite it"
+	[ "$output_fpr" = "$key_fpr" ] || die "$output holds $output_fpr, but $key is $key_fpr.
 Refusing to overwrite a file that does not hold this key."
+fi
 
 # Exported to a temp file beside the target and moved into place, so a check
-# that fails cannot leave a half-written key in a tracked path.
-tmp=$(mktemp "$published.XXXXXX")
+# that fails cannot leave a half-written key behind.
+tmp=$(mktemp "$output.XXXXXX")
 trap 'rm -f "$tmp"' EXIT
 
 gpg --export --armor "$key" > "$tmp"
@@ -154,40 +151,16 @@ adverts=$(aead_adverts "$tmp")
 [ -z "$adverts" ] || die "the exported key still advertises AEAD:
 $adverts"
 
-if cmp -s "$tmp" "$published"; then
-	say "published file already current: $published"
+if cmp -s "$tmp" "$output"; then
+	say "output file already current: $output"
 else
-	mv "$tmp" "$published"
-	say "updated $published"
-	git --no-pager diff --stat -- "$published"
+	mv "$tmp" "$output"
+	say "wrote $output"
 fi
 
 # --- 4. what is left ----------------------------------------------------
 
-printf '\nremaining manual steps:\n'
-printf '  1. commit the replacement key and push it:\n'
-printf '       git add %s\n' "$published"
-printf '       git commit -m "fix(mail): drop AEAD from the published key so clients can read delivery"\n'
-printf '       git push\n'
-printf '  2. on the box, deploy it:\n'
-printf '       cd /usr/local/src/kyriakon-infra && git pull --ff-only && doas ksh scripts/deploy-mail.sh\n'
-printf '     the keyring section must install %s with no AEAD warning\n' "${published##*/}"
-printf '%s\n' \
-	'  3. on the box, encrypt the way a delivery does and check the packet shape:' \
-	"       d=\$(mktemp -d); echo test | doas gpg --batch --no-tty --no-options \\" \
-	"         --encrypt --armor --no-encrypt-to \\" \
-	"         --recipient-file /etc/kyriakon/keys/${published##*/} --homedir \"\$d\" \\" \
-	"         | gpg --list-packets | grep -E \"tag=|mdc_method\"; rm -rf \"\$d\""
-printf '     kyriakon-encrypt encrypts with --recipient-file and imports no key, so this is\n'
-printf '     the same path a delivery takes, with the deployed file as its only input\n'
-printf '     tag=18 with mdc_method: 2 is the pass. tag=20 or an aead line means the old\n'
-printf '     key is still deployed: doas gpg --list-packets /etc/kyriakon/keys/%s\n' "${published##*/}"
-printf '     must show features: 05 and no pref-aead-algos\n'
-printf '  4. in Thunderbird: Account Settings -> End-To-End Encryption -> OpenPGP Key\n'
-printf '     Manager -> File -> Import Public Key(s) From File -> %s\n' "$published"
-printf '     same fingerprint, so it updates in place\n'
-printf '  5. round trip: deliver from an external mailbox and confirm the Maildir file is\n'
-printf '     RFC 3156 PGP/MIME that Thunderbird opens, then send out and confirm the\n'
-printf '     DKIM-Signature and Authentication-Results on the receiving side\n'
-printf '\nanything the box encrypted before this change is AEAD, which Thunderbird cannot\n'
-printf 'open; gpg itself still reads it (gpg --decrypt <file>)\n'
+printf '\nSubmit %s as the public key before approval.\n' "$output"
+printf 'For an existing member mailbox, use the account page to rotate to a new key.\n'
+printf 'Do not overwrite the delivery keyring by hand.\n'
+printf 'Existing AEAD ciphertext does not change; gpg can still decrypt it.\n'

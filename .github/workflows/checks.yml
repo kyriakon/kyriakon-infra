@@ -111,7 +111,7 @@ jobs:
       # root has its own job below; nothing from that crate is linked here.
 
   # The other crate in the tree, and the one the mail path depends on: the
-  # encrypting LMTP the keyring is published for. It had tests before this file
+  # encrypting LMTP that reads the delivery keyring. It had tests before this file
   # did and nothing ran them. Its integration test drives `gpg` with a homedir of
   # its own, which the runner image carries.
   encrypt:
@@ -309,8 +309,10 @@ jobs:
       - name: deploy source-scan self-test
         run: |
           sudo apt-get update
-          sudo apt-get install -y mksh
+          sudo apt-get install -y mksh ksh
           mksh scripts/deploy-control.sh --self-test
+      - name: Off-box inventory self-test on GNU coreutils
+        run: ksh scripts/collect-key-inventory.sh --self-test
 
   # The scripts' own tests are the only automated check most of them have, and
   # they run weekly on the box: without this a break reaches main and stays until

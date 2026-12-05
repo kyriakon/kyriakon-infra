@@ -50,16 +50,32 @@ pub fn valid_domain(value: &str) -> bool {
         })
 }
 
-pub fn enabled(directory: &Path) -> io::Result<bool> {
-    match fs::symlink_metadata(directory.join("enabled")) {
+fn marker(directory: &Path, name: &str) -> io::Result<bool> {
+    match fs::symlink_metadata(directory.join(name)) {
         Ok(meta) if meta.is_file() => Ok(true),
         Ok(_) => Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "invalid WKD enable file",
+            format!("invalid WKD {name} file"),
         )),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(e),
     }
+}
+
+pub fn enabled(directory: &Path) -> io::Result<bool> {
+    marker(directory, "enabled")
+}
+
+/// The operator's per-domain off switch. It hides this domain's answers without
+/// changing the platform release switch or the site's vhost.
+pub fn disabled(directory: &Path) -> io::Result<bool> {
+    marker(directory, "disabled")
+}
+
+/// Whether a scope can serve WKD. Pass the apex directory as `release` for
+/// hosted groups and `None` for the apex itself.
+pub fn serving(directory: &Path, release: Option<&Path>) -> io::Result<bool> {
+    Ok(release.map_or(Ok(true), enabled)? && enabled(directory)? && !disabled(directory)?)
 }
 
 pub fn valid_hash(value: &str) -> bool {
@@ -266,8 +282,12 @@ pub fn refresh_served(
     addresses: &[String],
 ) -> bool {
     let check = || -> io::Result<bool> {
+        if !valid_generation(request) || addresses.is_empty() {
+            return Ok(false);
+        }
         let dir = directory(root, domain);
-        if !valid_generation(request) || addresses.is_empty() || !enabled(&dir)? {
+        let release = (domain != DOMAIN).then(|| directory(root, DOMAIN));
+        if !serving(&dir, release.as_deref())? {
             return Ok(false);
         }
         let path = dir.join("active");
@@ -312,7 +332,7 @@ pub fn refresh_served(
         Ok(now < deadline
             && Stamp::of(&sources.virtuals)? == active.virtuals
             && Stamp::of(&sources.key(account))? == key_stamp
-            && enabled(&dir)?
+            && serving(&dir, release.as_deref())?
             && Stamp::of(&path)? == stamp)
     };
     check().unwrap_or(false)
