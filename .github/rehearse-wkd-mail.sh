@@ -102,10 +102,12 @@ service imap-login {
 DOVECOT
 	expect 0 restored-smtpd-config jail "$restored" /usr/sbin/smtpd -n -f /rehearsal/smtpd.conf
 	expect 0 restored-dovecot-config jail "$restored" /usr/local/bin/doveconf -c /rehearsal/dovecot.conf -n
-	# env and chroot exec the foreground daemon so cleanup tracks its PID.
-	env -i PATH="$PATH" LC_ALL=C TZ=UTC LD_LIBRARY_PATH=/usr/local/lib:/usr/local/lib/dovecot:/usr/X11R6/lib \
-		/usr/sbin/chroot "$restored" /usr/local/sbin/dovecot -F -c /rehearsal/dovecot.conf \
-		> "$work/restored-dovecot.log" 2>&1 &
+	# Direct startup does not inherit the packaged dovecot login class.
+	(
+		ulimit -n 1024 || fail 'cannot set the Dovecot package descriptor limit'
+		exec env -i PATH="$PATH" LC_ALL=C TZ=UTC LD_LIBRARY_PATH=/usr/local/lib:/usr/local/lib/dovecot:/usr/X11R6/lib \
+			/usr/sbin/chroot "$restored" /usr/local/sbin/dovecot -F -c /rehearsal/dovecot.conf
+	) > "$work/restored-dovecot.log" 2>&1 &
 	restored_dovecot_pid=$!
 	env -i PATH="$PATH" LC_ALL=C TZ=UTC /usr/sbin/chroot "$restored" \
 		/usr/sbin/smtpd -dv -f /rehearsal/smtpd.conf > "$work/restored-smtpd.log" 2>&1 &
