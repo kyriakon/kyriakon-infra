@@ -118,7 +118,7 @@ runtime() {
 # once the tree is a chroot.
 scratch_mount() {
 	install -d -m 0755 "$1" || return 1
-	mount_mfs -s 64m -o nosuid swap "$1" || return 1
+	mount_mfs -s 64m -o exec,nosuid swap "$1" || return 1
 	printf '%s\n' "$1" >> "$mfs_mounts"
 }
 
@@ -456,6 +456,21 @@ expect 0 genuinely-empty-no-git-install env -i PATH="$PATH" KYRIAKON_ENV=/dev/nu
 # the jail can run one as the account the LDA drops to before blaming the LDA.
 probe_jail_exec() {
 	typeset root=$1 user=$2 ok=0
+	printf 'WKD probe: mount flags for the scratch\n' >&2
+	mount | grep -F "$work" >&2 || true
+	printf 'WKD probe: host exec of the staged env: ' >&2
+	if "$root/usr/bin/env" true; then
+		printf 'ok\n' >&2
+	else
+		printf 'failed %s\n' "$?" >&2
+	fi
+	printf 'WKD probe: ksh inside the jail: ' >&2
+	if chroot "$root" /bin/ksh -c 'id'; then
+		printf 'ksh ok\n' >&2
+	else
+		printf 'ksh failed %s\n' "$?" >&2
+	fi
+	ls -ld "$root/usr/libexec" >&2 2>&1 || true
 	if [ -n "$user" ]; then
 		chroot -u "$user" "$root" /usr/bin/env true || ok=1
 	else
