@@ -166,15 +166,7 @@ fn lookup(
 ) -> Result<(u16, Option<(File, u64)>), Failure> {
     let directory = wkd::directory(root, domain);
     let release = (domain != wkd::DOMAIN).then(|| wkd::directory(root, wkd::DOMAIN));
-    let serving = || -> Result<bool, Failure> {
-        if let Some(dir) = &release {
-            if !at(Step::Marker, wkd::enabled(dir))? {
-                return Ok(false);
-            }
-        }
-        Ok(at(Step::Marker, wkd::enabled(&directory))?
-            && !at(Step::Marker, wkd::disabled(&directory))?)
-    };
+    let serving = || at(Step::Marker, wkd::serving(&directory, release.as_deref()));
     if !serving()? {
         return Ok((404, None));
     }
