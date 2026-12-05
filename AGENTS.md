@@ -1,76 +1,25 @@
-# Proposed AGENTS.md changes
+# AGENTS.md
 
-The rest of AGENTS.md is unchanged. These are the lines that the keygen
-promotion makes stale.
+This is the OpenBSD infrastructure repo for kyriakon.net. Edit this guide only at the operator's request.
 
-## Where things are
+## Authority
 
-Add after the `dovecot-plugin/` entry:
+- Live deploys and live `terraform apply` or `terraform destroy` are operator-only. Do not copy configuration to the live host. A Terraform plan is allowed.
+- Firewall (`pf.conf`) and SSH (`sshd_config`) changes are proposal-only. Put the proposed diff and manual apply steps in the PR for the operator. Do not apply them yourself.
+- Keep private keys, credentials, and real user data out of the checkout, including ignored files. Use fake values in examples. Never grant a standard account an interactive shell.
 
-- `keygen/`: the member key tools, a separate build root. `src/lib.rs` generates
-  and checks a mail key; `src/bin/check.rs` is `keygen-check`, the check-only
-  helper the control plane runs as a process so it does not link `pgp`;
-  `web/` is the browser page and `fuzz/` is its libFuzzer target. The helper is
-  installed as `/usr/local/libexec/keygen-check`.
+## Before changing anything
 
-Change the binary list in the `control/` entry:
+- Work on the requested task. Open the Ready queue only when asked to pick work, and ask before creating an issue. Read a ticket's `Spec:` link before implementing it. Use the [issue workflow](docs/agents/issue-tracker.md) for GitHub operations and the [triage labels](docs/agents/triage-labels.md) for triage.
+- For account capabilities, pricing, or other cross-repo contracts, read the sibling glossary and relevant ADRs via the [domain guide](docs/agents/domain.md). If the sibling is missing, say what you cannot verify. Do not edit its ADRs as part of unrelated work.
+- For code changes and reviews, read [the coding standards](CODING_STANDARDS.md). Use the [domain guide](docs/agents/domain.md#file-structure) to locate code and the [planning index](docs/planning/README.md) for local specs and research.
 
-> The six binaries are `kyriakon-control`, `kyriakon-control-static`,
-> `kyriakon-control-drain`, `kyriakon-control-tui`, `kyriakon-admin` and
-> `kyriakon-fromcheck` (installed as `/usr/local/libexec/filter-fromcheck`).
+## Verification
 
-to:
+- Run focused checks for the changed behavior. Use [the CI workflow](.github/workflows/checks.yml) for the build, lint and dependency commands. Use the [runbook](docs/runbook.md) for operator procedures, OpenBSD VM checks and fuzzing. macOS and Linux checks do not establish OpenBSD-specific behavior.
+- Rust has separate build roots. Run Cargo from the relevant root or pass `--manifest-path`. Control integration tests need the workspace binaries and the separate `keygen-check` helper. Follow the `control` CI job for the build and test environment. Use the [drain test area map](control/crates/tests/tests/README.md) for a focused check.
 
-> The six control binaries are `kyriakon-control`, `kyriakon-control-static`,
-> `kyriakon-control-drain`, `kyriakon-control-tui`, `kyriakon-admin` and
-> `kyriakon-fromcheck` (installed as `/usr/local/libexec/filter-fromcheck`);
-> `keygen-check` is built from `keygen/` and installed as
-> `/usr/local/libexec/keygen-check`.
+## Pull requests
 
-## CI
-
-Change:
-
-> `checks.yml` (the seven CI jobs: control, encrypt plugin, shared mail parser,
-> shell scripts, script self-tests on the OpenBSD 8.0 VM, terraform, and the
-> dependency advisories), `fuzz.yml` (the seven libFuzzer targets, weekly)
-
-to:
-
-> `checks.yml` (the eight CI jobs: control, keygen, encrypt plugin, shared mail
-> parser, shell scripts, script self-tests on the OpenBSD 8.0 VM, terraform, and
-> the dependency advisories), `fuzz.yml` (the eight libFuzzer targets, weekly)
-
-## Build & test
-
-Change the Rust bullet to include `keygen/`:
-
-> Rust: `cargo test --manifest-path control/Cargo.toml` and
-> `cargo clippy --manifest-path control/Cargo.toml --all-targets -- -D warnings`;
-> the same for `keygen/`, `kyriakon-encrypt/` and `mailparse/`.
-
-Change the dependency bullet:
-
-> over every committed lockfile and `cargo deny` over the three shipping trees
-
-to:
-
-> over every committed lockfile and `cargo deny` over the four shipping trees
-> (`control`, `keygen`, `kyriakon-encrypt`, `mailparse`)
-
-Change the fuzz bullet:
-
-> `kyriakon-encrypt/fuzz/`, `control/fuzz/` and `mailparse/fuzz/` hold one per
-> parser: the encryptor's message and envelope, the shared mail parser's headers,
-> addresses and MIME walk, the FastCGI reader and form decoder, the From-header
-> filter, and the member path resolver, which asserts that a served file is
-> always one inside the member's own root.
-
-to:
-
-> `kyriakon-encrypt/fuzz/`, `control/fuzz/`, `mailparse/fuzz/` and `keygen/fuzz/`
-> hold one per parser: the encryptor's message and envelope, the shared mail
-> parser's headers, addresses and MIME walk, the FastCGI reader and form decoder,
-> the From-header filter, the member path resolver, which asserts that a served
-> file is always one inside the member's own root, and the key check's armour,
-> packet and subkey walk.
+- Set up [the repository hooks](.githooks) with `git config core.hooksPath .githooks`. Use scoped conventional commits. Never force-push `main` or rewrite shared history without explicit operator approval.
+- When asked to merge, verify that the reviewed head is still current, all required checks have succeeded on that head, and any explicit merge gate, such as a release rehearsal, has passed. Squash only through `ksh scripts/merge-pr.sh <pr>` under the [merge policy](docs/agents/issue-tracker.md#merging). Green CI does not replace an explicit gate.
