@@ -97,7 +97,21 @@ Cite the command, path or symbol that makes a claim checkable. A line number is
 a timestamp: the next edit above it moves it, and the review cannot tell a stale
 one from a correct one.
 
+## Rust layout
+
+Keep crate and binary roots in `src/`. In control core, shared modules also live at
+that level. Put new area-specific modules under their owning area.
+
+## Configuration
+
+Use `snake_case` for Terraform resources and variables. Give every variable a
+description. Use variables for host-specific values in Terraform rather than
+committing them. Comment the reason for non-obvious service settings.
+
 ## Shell scripts
+
+Use `set -euo pipefail` at the top of new scripts. Use the shell CI job for lint
+and syntax checks.
 
 A failure that matters prints the message it exists to print. A `die` whose function is not defined exits 127 and says nothing, so a new failure path is checked against the script's own error idiom, not copied from another script's.
 

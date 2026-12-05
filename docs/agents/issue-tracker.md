@@ -54,24 +54,21 @@ keep the merges from costing more than the parallelism saves:
 
 ## Merging
 
-Squash only. The `Main` ruleset requires one approving review, and the repository
-owner is its bypass actor, so the solo-owner path is:
+Use `ksh scripts/merge-pr.sh <pr>` for squash merges. The script refuses to merge
+without successful checks on the current head and pins that head in GitHub's
+merge request. Confirm any release rehearsal or other issue-specific merge gate
+before invoking it.
 
-```sh
-gh pr checks <n> --watch          # green first; "admin" bypasses review, not the bar
-gh pr merge <n> --squash --admin
-```
-
-Every required check must be `SUCCESS` before the merge. `QUEUED`, `IN_PROGRESS`,
-`CANCELLED` and `SKIPPED` are not green, and `--admin` does not change that.
-`scripts/merge-pr.sh <n>` checks the states and then runs the same merge.
-
-`--admin` is for the owner's own reviewed-by-agent work. It does not bypass
-`non_fast_forward`: never force-push `main`.
+The `Main` ruleset requires one approving review. The script uses the owner's
+review bypass for the owner's own agent-reviewed work, not to skip checks or
+merge gates. Queued, running, cancelled and skipped checks are not green.
 
 Do not use `--delete-branch` while a child PR still has that branch as its base;
 GitHub closes the child instead of retargeting it. Delete the stack's branches after
 the last child is merged.
+
+When a PR supplies the last code change a ticket needs, put `Closes #<n>` in the
+body. Name any manual deploy step as operator work.
 
 ## Ready queue
 
@@ -144,9 +141,8 @@ Create a GitHub issue.
 
 Run `gh issue view <number> --comments`.
 
-A ticket carrying a `Spec:` line reads the spec and `../kyriakon/docs/CONTEXT.md`
-before coding. That line is the concrete trigger; without one, `AGENTS.md` leaves
-the meta-repo read to judgement.
+Read a ticket's `Spec:` link before implementing it. Use the
+[domain guide](domain.md) when a task changes a cross-repo contract.
 
 ## Wayfinding operations
 
