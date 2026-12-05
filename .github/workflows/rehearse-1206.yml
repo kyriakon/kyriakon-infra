@@ -25,7 +25,7 @@ jobs:
             printf 'Guest: OpenBSD %s\n' "$(uname -r)"
             test ! -d keys
             ksh scripts/install-packages.sh --ci
-            pkg_add -I thunderbird nss dovecot
+            pkg_add -I thunderbird nss dovecot--
             command -v python3 >/dev/null || pkg_add -I python3 || pkg_add -I python
             gpg --version
             thunderbird --version
