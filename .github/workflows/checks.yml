@@ -23,5 +23,4 @@ jobs:
           run: |
             set -eu
             uname -a
-            cc -Wall -Wextra -Werror -o /tmp/publishing-probe docs/planning/research/publishing-vm-1243/probe.c
-            /tmp/publishing-probe
+            ksh docs/planning/research/publishing-vm-1243/quota.sh
