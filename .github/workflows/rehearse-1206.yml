@@ -21,7 +21,7 @@ jobs:
           release: '8.0'
           run: |
             set -eu
-            printf 'Release tree: %s (PR head %s)\n' 62b7e5e2b424901c2cd69a74249bebe7fa35fd8f 0cfe96f111ae99c916cb117f4501f6ba40782a08
+            printf 'Release source: PR head %s with main %s\n' 0cfe96f111ae99c916cb117f4501f6ba40782a08 560eb3e795b36d7e05f1f33dfc578b33d9fa7aba
             printf 'Guest: OpenBSD %s\n' "$(uname -r)"
             test ! -d keys
             ksh scripts/install-packages.sh --ci

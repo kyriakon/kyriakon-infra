@@ -132,6 +132,8 @@ stage_source() {
 	gid=$(id -g nobody)
 	printf 'wheel:*:0:root\nfixture:*:%s:\n' "$gid" > "$source/etc/group"
 	printf 'root:*:0:0::0:0:Fixture root:/root:/bin/ksh\n' > "$source/etc/master.passwd"
+	printf 'fixture-auth:*:4001:%s::0:0:Fixture auth:/nonexistent:/sbin/nologin\n' "$gid" >> "$source/etc/master.passwd"
+	printf 'fixture-login:*:4002:%s::0:0:Fixture login:/nonexistent:/sbin/nologin\n' "$gid" >> "$source/etc/master.passwd"
 	for user in "$mailbox" other-secretary curate; do
 		install -d -m 0755 "$store/accounts/$user"
 		install -m 0640 "$fixture/group-tree/store/accounts/$user/account.json" "$store/accounts/$user/account.json"
@@ -305,7 +307,13 @@ jq -e --arg request "$request" --arg fpr "$new_fpr" --arg addr "$alias" \
 	tail -n 10 "$store/journal.jsonl" >&2; fail 'the drain did not accept the signed refresh';
 }
 gen=$(jq -er '.generation' "$source/home/www/wkd/parish.example/active")
-jq -e --arg gen "$gen" '.wkd_refresh.published_generation == $gen' "$account" >/dev/null
+jq -e --arg request "$request" '.wkd_refresh.request == $request' "$account" >/dev/null
+refresh_published() {
+	jq -se --arg request "$request" --arg name "$mailbox" \
+		'any(.[]; .refresh == $request and .account == $name)' \
+		"$1/home/www/wkd/parish.example/$2/"*.json >/dev/null
+}
+refresh_published "$source" "$gen"
 start_static "$source"
 query "$source" "$alias" 200
 query "$source" "$removed" 404
@@ -374,8 +382,7 @@ query "$restored" "$alias" 200
 actual=$(gpg --batch --no-options --with-colons --show-keys "$work/answer.pgp" 2>/dev/null |
 	awk -F: '$1 == "fpr" && !found++ { print $10 }')
 [ "$actual" = "$new_fpr" ] || fail 'restored alias served the wrong key'
-jq -e --arg gen "$new_gen" '.wkd_refresh.published_generation == $gen' \
-	"$restored/var/db/onboard/accounts/$mailbox/account.json" >/dev/null
+refresh_published "$restored" "$new_gen"
 query "$restored" "$removed" 404
 stop_static
 printf 'Regenerated signed refresh %s: %s -> %s (%s)\n' "$request" "$gen" "$new_gen" "$actual"
@@ -416,6 +423,9 @@ install -m 0644 "$plugin" "$restored/rehearsal/plugins/libkyriakon_encrypt_plugi
 cat > "$restored/rehearsal/dovecot.conf" <<'DOVECOT'
 ssl = no
 hostname = delivery.fixture
+protocols = none
+default_internal_user = fixture-auth
+default_login_user = fixture-login
 mail_location = maildir:~/Maildir
 mail_plugin_dir = /rehearsal/plugins
 mail_plugins = kyriakon_encrypt
