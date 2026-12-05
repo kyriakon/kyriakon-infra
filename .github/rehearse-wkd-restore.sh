@@ -472,9 +472,9 @@ probe_jail_exec() {
 	fi
 	ls -ld "$root/usr/libexec" >&2 2>&1 || true
 	if [ -n "$user" ]; then
-		chroot -u "$user" "$root" /usr/bin/env true || ok=1
+		chroot -u "$user" "$root" /usr/bin/env /usr/bin/printf '' || ok=1
 	else
-		chroot "$root" /usr/bin/env true || ok=1
+		chroot "$root" /usr/bin/env /usr/bin/printf '' || ok=1
 	fi
 	[ "$ok" -eq 0 ] && return 0
 	printf 'WKD restore: %s cannot execute /usr/bin/env in the restored tree\n' "${user:-root}" >&2
