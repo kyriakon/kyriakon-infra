@@ -311,7 +311,8 @@ query "$source" "$removed" 404
 stop_static
 gpg --batch --no-options --pinentry-mode loopback --passphrase '' --quick-add-uid "$new_fpr" "Restore alias <$alias>"
 gpg --batch --no-options --armor --export "$new_fpr" > "$work/refresh.asc"
-request=$(python3 "$helper" refresh "$store" "$routes" "$work/refresh.asc" "$mailbox" "$alias")
+request=$(python3 "$helper" refresh "$store" "$routes" "$work/refresh.asc" "$mailbox" "$alias" \
+	"$source/rehearsal/logins")
 expect 0 signed-refresh-drain "$drain" --config "$source/rehearsal/drain.toml"
 refresh=$store/accounts/$mailbox/wkd-refresh.json
 jq -e --arg request "$request" --arg fpr "$new_fpr" --arg addr "$alias" \

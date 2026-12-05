@@ -25,12 +25,20 @@ def refresh(args):
     mtime, mns = divmod(stamp.st_mtime_ns, 10**9)
     ctime, cns = divmod(stamp.st_ctime_ns, 10**9)
     route_binding = digest(f'{stamp.st_dev}:{stamp.st_ino}:{stamp.st_size}:{mtime}:{mns}:{ctime}:{cns}'.encode())
-    session, request, intent = '01' + 'x' * 24, '01' + 'Y' * 24, '01' + 'Z' * 24
+    session = hmac.new(b'kyriakon account page session id', args.account.encode(),
+                       hashlib.sha256).hexdigest()[:26]
+    request, intent = '01' + 'Y' * 24, '01' + 'Z' * 24
     now = datetime.now(timezone.utc)
     expires = now + timedelta(minutes=10)
     secret = secrets.token_hex(32)
     cookie_tag = hmac.new(secret.encode(), session.encode(), hashlib.sha256).hexdigest()
     binding = digest(f'{session}.{cookie_tag}'.encode())
+    # The drain refuses a session whose proof file this box did not write, so
+    # write the proof the login checker writes and name it in the record.
+    proof_dir = Path(args.proof_dir)
+    proof = secrets.token_hex(32)
+    (proof_dir / proof).write_text(json.dumps(dict(
+        username=args.account, expires=int((now + timedelta(hours=1)).timestamp()))))
     export = exported.read_bytes()
     challenge = dict(version=1, request=request, account=args.account, session_binding=binding,
                      instance=account['created_at'], group_instance=group['created_at'],
@@ -49,7 +57,7 @@ def refresh(args):
     ], input=payload.encode()).decode().strip()
     (store / 'sessions' / f'{session}.json').write_text(json.dumps(dict(
         version=1, username=args.account, created_at=now.isoformat(),
-        expires_at=expires.isoformat(), secret=secret)))
+        expires_at=expires.isoformat(), secret=secret, proof=proof)))
     (store / 'wkd-refresh' / f'{request}.json').write_text(json.dumps(challenge))
     (store / 'intents' / f'{intent}.json').write_text(json.dumps(dict(
         kind='mail-key', id=intent, filed_at=now.isoformat(), username=args.account, session=session,
@@ -114,7 +122,7 @@ def ciphertext(args):
 
 parser = argparse.ArgumentParser()
 sub = parser.add_subparsers(required=True)
-for fn, names in [(refresh, ('store', 'routes', 'export', 'account', 'address')),
+for fn, names in [(refresh, ('store', 'routes', 'export', 'account', 'address', 'proof_dir')),
                   (query, ('socket', 'address', 'status', 'output')),
                   (ciphertext, ('message', 'output'))]:
     child = sub.add_parser(fn.__name__)
