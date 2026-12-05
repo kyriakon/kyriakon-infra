@@ -106,7 +106,7 @@ def main():
             ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "wkd-rehearsal", "-f", state / "client"],
             check=True,
         )
-        # QEMU user networking exposes the runner's loopback as 10.0.2.2 in the guest.
+        # AnyVM maps this runner loopback onto the private guest gateway.
         with HTTPServer(("127.0.0.1", CONTROL_PORT), Coordinator) as server:
             server.state = state
             server.serve_forever()

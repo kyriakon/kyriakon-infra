@@ -11,7 +11,7 @@ collector_request() {
 	typeset endpoint=$1
 	shift
 	route -T 0 exec curl --silent --show-error --fail --noproxy '*' \
-		--connect-timeout 5 --max-time 70 --request POST "$@" "http://10.0.2.2:41666/$endpoint"
+		--connect-timeout 5 --max-time 70 --request POST "$@" "http://${WKD_COLLECTOR_HOST:?}:41666/$endpoint"
 }
 
 start_offbox_collector() {
@@ -37,7 +37,7 @@ start_offbox_collector() {
 	read -r kind key _ < "$work/collector-client.pub" || fail 'runner did not provide a client key'
 	[ "$kind" = ssh-ed25519 ] || fail 'runner did not provide an Ed25519 public key'
 	ssh-keygen -lf "$work/collector-client.pub" >/dev/null || fail 'invalid client public key from the runner'
-	printf 'restrict,from="10.0.2.2" %s %s\n' "$kind" "$key" > "$home/authorized_keys"
+	printf 'restrict,from="%s" %s %s\n' "$WKD_COLLECTOR_HOST" "$kind" "$key" > "$home/authorized_keys"
 	chgrp "$collector_group" "$home/authorized_keys"
 	chmod 0640 "$home/authorized_keys"
 	su -s /bin/test "$collector_account" -r "$home/authorized_keys" ||

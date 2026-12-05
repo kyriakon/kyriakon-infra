@@ -14,6 +14,8 @@ jobs:
     timeout-minutes: 40
     env:
       WKD_CANDIDATE_REVISION: 91c790e923c097f03642765ef4e23a926f75e40e
+      # This action pins AnyVM 0.7.4, whose slirp subnet is 192.168.122.0/24.
+      WKD_COLLECTOR_HOST: 192.168.122.2
     steps:
       - uses: actions/checkout@v4
         with:
@@ -41,7 +43,7 @@ jobs:
         with:
           release: '8.0'
           copyback: false
-          envs: WKD_CANDIDATE_REVISION
+          envs: WKD_CANDIDATE_REVISION WKD_COLLECTOR_HOST
           nat: '41667:41667'
           run: |
             set -eu
@@ -49,6 +51,7 @@ jobs:
             printf 'Guest: OpenBSD %s\n' "$(uname -r)"
             test ! -d keys
             ksh scripts/install-packages.sh --ci
+            curl --noproxy '*' --max-time 5 -fsS "http://$WKD_COLLECTOR_HOST:41666/ready"
             pkg_add -I thunderbird nss dovecot--
             command -v python3 >/dev/null || pkg_add -I python3 || pkg_add -I python
             gpg --version
