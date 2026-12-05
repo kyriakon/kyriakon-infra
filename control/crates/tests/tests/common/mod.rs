@@ -113,6 +113,7 @@ impl Fix {
             "store/applications",
             "store/mail/new",
             "store/bounce/new",
+            "store/rates",
             "bin",
             "host/httpd.d",
             "host/gmid.d",
@@ -235,6 +236,11 @@ impl Fix {
         // The rate fetch: unreachable by default, so no test reaches CoinGecko
         // unless it says which rate the source answers with.
         fix.rate_source(None);
+        let gpg = if std::path::Path::new("/usr/local/bin/gpg").exists() {
+            "/usr/local/bin/gpg"
+        } else {
+            "gpg"
+        };
         let cfg = format!(
             "store_root = \"{}\"\n\
              reserved = \"{}\"\n\
@@ -248,6 +254,7 @@ impl Fix {
              spamd_alloweddomains = \"{}\"\n\
              approval_key = \"{}\"\n\
              keyring_dir = \"{}\"\n\
+             group_conf_dir = \"{}\"\n\
              stripe_webhook_secret = \"{}/stripe\"\n\
              stripe_api_key = \"{}/stripe-key\"\n\
              stripe_payment_link = \"https://buy.stripe.com/test_example\"\n\
@@ -275,7 +282,7 @@ impl Fix {
              rate_endpoint = \"https://rates.example.invalid/simple/price\"\n\
              rates_fetch = \"{}\"\n\
              public_root = \"{}\"\n\
-             gpg = \"gpg\"\n\
+             gpg = \"{}\"\n\
              keygen_check = \"{}\"\n\
              proof_dir = \"{}\"\n",
             fix.path("store"),
@@ -290,6 +297,7 @@ impl Fix {
             fix.path("spamd.alloweddomains"),
             fix.path("key"),
             fix.path("keyring"),
+            fix.path("host/httpd.d"),
             fix.dir.display(),
             fix.dir.display(),
             fix.dir.display(),
@@ -301,6 +309,7 @@ impl Fix {
             fix.dir.display(),
             fix.path("bin/curl"),
             fix.path("home/www"),
+            gpg,
             kyriakon_control_core::mail::pgp::keygen_check_program(),
             fix.path("proofs"),
         );
