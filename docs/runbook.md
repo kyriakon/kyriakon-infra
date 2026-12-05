@@ -411,7 +411,7 @@ the text in the operator's mailbox, and that is only true while this is done.
 
 ### Where a member's key lives
 
-An approval writes the member's public key into `/etc/kyriakon/keys/<localpart>.asc`. The encrypting LMTP reads that file on every delivery, so it is the only copy that decides whether mail can be opened. No deploy seeds the keyring from Git and no approval opens a repository change. A key changes in one of three ways: an approval installs it, a rotation replaces it, or a signed refresh batch adds an identity to it.
+An approval installs the member's public key at `/etc/kyriakon/keys/<localpart>.asc`, and an applied rotation replaces it. The encryptor reads that file on every delivery. A normal deploy leaves it alone. Verified recovery is the only source for a restored key, and no approval or rotation opens a repository change.
 
 The key's shape is checked before it is installed, matching the application form. An inspected key that advertises AEAD, expires, is revoked, or has no encryption-capable key or subkey is refused, while a well-framed block the parser cannot inspect proceeds with its warning. Repair a key on the workstation that holds the secret with `scripts/rekey-mail-key.sh`.
 
@@ -457,7 +457,7 @@ The platform serves direct WKD under `https://<domain>/.well-known/openpgpkey`. 
 
 The apex `enabled` marker at `/home/www/wkd/kyriakon.net/enabled` is the release switch: without it, every scope answers 404. When it is present, the drain publishes the apex and each hosted domain whose own readiness passes. A root-owned `disabled` file at `/home/www/wkd/<domain>/disabled` makes only that domain answer 404, including the apex. The drain removes the scope's active view and leaves the release switch in place. The WKD namespace stays reserved in every state.
 
-The drain rebuilds a domain from the delivery keyring, the exact `/etc/mail/virtuals` routes and the applied account or group records. It writes a new generation, then moves the `active` pointer. The responder refuses an answer whose key or route changed during the lookup, so an interrupted pass cannot serve a stale view. A signed identity refresh batch adds addresses to one mailbox; a batch that no longer matches the delivery key or the mailbox instance is withheld.
+The drain rebuilds a domain from the delivery keyring, the exact `/etc/mail/virtuals` routes and applied account or group records. It writes a new generation, then moves the `active` pointer. The responder refuses an answer whose key or route changed during the lookup. A signed refresh supplies extra approved identities to WKD without modifying the delivery key. The drain withholds a batch that no longer matches the delivery key or mailbox instance.
 
 Direct WKD answers an eligible `@kyriakon.net` address or a hosted address that routes into an approved mailbox and appears in the key's User IDs. Suspension and lapse do not withhold an otherwise eligible key while inbound mail continues. Bare SMTP fallback routes, aliases without an approved matching User ID, and domains hosted elsewhere do not qualify. WKD serves only the current key. Clients that use only advanced WKD will not use these answers.
 

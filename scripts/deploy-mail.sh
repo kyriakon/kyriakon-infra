@@ -1788,9 +1788,8 @@ say "kyriakon-encrypt"
 install -m 0755 "$repo_dir/kyriakon-encrypt/target/release/kyriakon-encrypt" "$encrypt_bin"
 
 say "keyring"
-# Only the directory. The delivery keyring is written by an approved transition
-# (an approval, a rotation or a signed refresh) and by the restore verifier, so
-# a deploy never replaces a key the box is delivering with.
+# Approval, rotation and verified recovery install keys. A normal deploy
+# only ensures the directory and never replaces an existing delivery key.
 install -d -m 0755 "$keyring_dir"
 
 # --- 6. services --------------------------------------------------------
