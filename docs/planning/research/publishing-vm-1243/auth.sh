@@ -41,7 +41,7 @@ state() {
     printf '%s\n' "$*" > "$r/state"
 }
 request() {
-    printf '%s\n%s\n%s\n%s\n' "$1" "$2" "$3" "$4" |
+    printf '%s\n%s\n%s\n%s\ng' "$1" "$2" "$3" "$4" |
         su -m pubcaller -c "doas -n $r/helper"
 }
 allow() {
@@ -94,3 +94,32 @@ state A 1 2
 deny transferred-site "$token" W 1 2
 state C 1 1
 allow closing
+# Pause after admission; the root writer must respect the same lock.
+state A 1 1
+rm -f "$r/jail/www/page"
+cc -Wall -Wextra -Werror -o "$r/revoke" \
+    docs/planning/research/publishing-vm-1243/guard.c
+mkfifo "$r/gate"
+exec 9<> "$r/gate"
+su -m pubcaller -c "doas -n $r/helper" < "$r/gate" > "$r/admission" &
+worker=$!
+printf '%s\nW\n1\n1\n' "$token" >&9
+i=0
+while [ ! -s "$r/admission" ]; do
+    kill -0 "$worker"
+    i=$((i+1))
+    [ "$i" -lt 5 ]
+    sleep 1
+done
+rc=0
+"$r/revoke" || rc=$?
+[ "$rc" = 75 ]
+[ "$(cat "$r/state")" = 'A 1 1' ]
+echo 'PASS lifecycle writer blocked during admitted publication'
+printf g >&9
+wait "$worker"
+exec 9>&-
+[ "$(cat "$r/jail/www/page")" = accepted ]
+"$r/revoke"
+[ "$(cat "$r/state")" = 'S 1 1' ]
+deny post-revocation "$token" W 1 1

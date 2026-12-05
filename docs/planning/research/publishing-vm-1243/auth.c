@@ -67,6 +67,9 @@ int main(int argc,char **argv) {
        setresuid(20001,20001,20001)) REFUSE;
     if(unveil("/www","rwc") || unveil(NULL,NULL) ||
        pledge("stdio rpath wpath cpath",NULL)) REFUSE;
+    char go;
+    if(write(1,"admitted\n",9)!=9) REFUSE;
+    if(read(0,&go,1)!=1 || go!='g') REFUSE;
     fd=open("/www/stage",O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW,0600);
     if(fd<0 || write(fd,"accepted",8)!=8 || fsync(fd) || close(fd) ||
        rename("/www/stage","/www/page")) REFUSE;
