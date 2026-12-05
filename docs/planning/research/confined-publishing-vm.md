@@ -28,3 +28,9 @@ Source probes in publishing-vm-1243/. Inspect run-pinned commits for the tempora
 ## Revised gate
 
 The minimum kernel, quota and fixed helper mechanics now have empirical support. The receiver is still a spike, with fixture-specific paths, fixed UIDs, a deliberately wider pledge and trusted test client. It is not production code. Git receipt, accepted publication and history must be distinguished. Decide SFTP history and conflict semantics explicitly in the existing publication contract discussion, rather than silently excluding SFTP or promising atomic snapshots. No deploy, no production dependencies, no changes to the live SSH configuration. The retry branch contains dispatch-only test workflows at pinned run commits; the PR branch retains normal checks unchanged.
+
+### Real SSH port 2222 regression
+
+https://github.com/kyriakon/kyriakon-infra/actions/runs/47578572187 (b4336dc): actual loopback OpenSSH server on 2222, pubgit with /sbin/nologin and a dedicated login class, forced fixture dispatcher. Native site.git push passed, with exact commit/blob and member-owned ref; unchanged existing member-git-shell.sh handled pass.git push and ls-remote. Foreign repository path, arbitrary command and SFTP on 2222 refused. The site repository was outside the ordinary member repos, under a root-only host parent. The test did not fetch site.git or exercise a malicious pack, full ref policy or two real tenants. The receiver uses a fixture-only fixed doas entrypoint and does not yet share lifecycle admission. Do not install the fixture dispatcher.
+
+Outstanding: production-shaped protected ref policy, fixed data-only import with path/type/size limits and server commits; complete multi-member and own-domain tests; Git object expansion, aggregate resources and quota, crash/cancel/recovery; concurrent Git/browser/MCP publication; SFTP history contract and actual account drain integration. Retain #1243 open. No new feature implementation approval.
