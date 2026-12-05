@@ -218,16 +218,14 @@ lock_dir() {
 			return 0
 		fi
 		if [ ! -d "$lock_path" ]; then
-			# The holder released it between our mkdir and this test. That is
-			# ordinary contention, not a failure, so retry rather than report
-			# a lock that cannot be created.
-			if [ ! -d "$(dirname "$lock_path")" ]; then
+			# mkdir failed and the path is not a lock directory. A file or a
+			# symlink sitting there is a permanent create failure, which its
+			# callers alert on. Anything else is the holder releasing it
+			# between the two calls, so fall through and retry.
+			if [ -e "$lock_path" ] || [ -L "$lock_path" ]; then
 				printf 'could not lock %s: cannot create it\n' "$lock_path" >&2
 				return 2
 			fi
-			tries=$((tries + 1))
-			[ "$tries" -ge "$limit" ] || sleep "$interval"
-			continue
 		fi
 		lock_dir_stale "$lock_path" "$max_age"
 		reason=$lock_stale_reason
@@ -280,6 +278,10 @@ lock_dir() {
 		tries=$((tries + 1))
 		[ "$tries" -ge "$limit" ] || sleep "$interval"
 	done
+	if ! [ -e "$lock_path" ] && ! [ -L "$lock_path" ]; then
+		printf 'could not lock %s: cannot create it\n' "$lock_path" >&2
+		return 2
+	fi
 	printf 'could not lock %s: it exists and did not clear; remove it if no writer is running\n' \
 		"$lock_path" >&2
 	return 1
