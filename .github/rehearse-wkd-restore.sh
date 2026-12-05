@@ -21,14 +21,13 @@ esac
 [ -f "$fixture/group-tree/store/groups/parish.example/group.json" ] && [ -d "$public/wkd/parish.example" ] ||
 	fail 'the hosted drain pass did not leave the recovery inputs'
 [ ! -e "$repo/keys" ] || fail 'tracked key exports must be absent'
-revision=${WKD_CANDIDATE_REVISION:-0cfe96f111ae99c916cb117f4501f6ba40782a08}
+revision=${WKD_CANDIDATE_REVISION:?set the reviewed release revision}
 drain=${KYRIAKON_DRAIN_BIN:-$repo/control/target/release/kyriakon-control-drain}
 static=${KYRIAKON_STATIC_BIN:-$repo/control/target/release/kyriakon-control-static}
 check=${KYRIAKON_KEYGEN_CHECK:-/usr/local/libexec/keygen-check}
 encrypt=${KYRIAKON_ENCRYPT_BIN:-$repo/kyriakon-encrypt/target/release/kyriakon-encrypt}
 plugin=${KYRIAKON_DOVECOT_PLUGIN:-$repo/dovecot-plugin/libkyriakon_encrypt_plugin.so}
-lda=/usr/local/libexec/dovecot/dovecot-lda
-for file in "$drain" "$static" "$check" "$encrypt" "$plugin" "$lda"; do
+for file in "$drain" "$static" "$check" "$encrypt" "$plugin"; do
 	[ -f "$file" ] || fail "missing delivery or drain build input: $file"
 done
 for cmd in restic gpg jq python3; do command -v "$cmd" >/dev/null || fail "missing $cmd"; done
@@ -42,7 +41,14 @@ mfs_mounts=$work/mfs-mounts
 : > "$jail_roots"
 : > "$mfs_mounts"
 export GNUPGHOME="$work/gpg"
+# shellcheck source=.github/rehearse-wkd-collector.sh disable=SC1091
+. "$repo/.github/rehearse-wkd-collector.sh"
+# shellcheck source=.github/rehearse-wkd-mail.sh disable=SC1091
+. "$repo/.github/rehearse-wkd-mail.sh"
+
 cleanup() {
+	stop_restored_mail
+	stop_offbox_collector
 	[ -z "$static_pid" ] || kill "$static_pid" 2>/dev/null || true
 	gpgconf --kill all 2>/dev/null || true
 	while IFS= read -r root; do
@@ -74,9 +80,8 @@ dovecot --version
 # Only commands and their libraries are staged, never host configuration, Git, or credentials.
 stage() {
 	typeset root=$1 src=$2 dest=${3:-$2} lib dir
-	# umask 077 would otherwise leave every intermediate directory 0700, and
-	# the LDA's nobody cannot traverse /usr/local/lib or /usr/libexec even
-	# though the file it needs is readable.
+	# umask 077 would leave intermediate directories inaccessible to mail
+	# processes after the chroot drops privileges.
 	dir=${dest%/*}
 	while [ -n "$dir" ]; do
 		install -d -m 0755 "$root$dir"
@@ -120,7 +125,7 @@ runtime() {
 # once the tree is a chroot.
 scratch_mount() {
 	install -d -m 0755 "$1" || return 1
-	mount_mfs -s 64m -o exec,nosuid swap "$1" || return 1
+	mount_mfs -s 128m -o exec,nosuid swap "$1" || return 1
 	printf '%s\n' "$1" >> "$mfs_mounts"
 }
 
@@ -169,7 +174,7 @@ stage_source() {
 		install -m 0640 "$fixture/group-tree/store/groups/$domain/group.json" "$store/groups/$domain/group.json"
 		install -m 0644 /dev/null "$source/home/www/wkd/$domain/enabled"
 	done
-	uid=$(id -u nobody)
+	uid=4101
 	gid=$(id -g nobody)
 	printf 'wheel:*:0:root\nfixture:*:%s:\n' "$gid" > "$source/etc/group"
 	printf 'root:*:0:0::0:0:Fixture root:/root:/bin/ksh\n' > "$source/etc/master.passwd"
@@ -184,11 +189,10 @@ stage_source() {
 	done
 	chmod 0600 "$source/etc/master.passwd"
 	pwd_mkdb -p -d "$source/etc" "$source/etc/master.passwd"
-	# /home itself must be traversable: umask 077 leaves an install -d parent
-	# 0700 and the LDA's nobody then cannot reach its own mailbox.
+	# umask 077 would prevent the mail processes from traversing /home.
 	install -d -m 0755 "$source/home"
-	install -d -m 0700 -o "$(id -u nobody)" -g "$gid" "$source/home/$mailbox"
-	printf '# SMTP is not started by this fixture\n' > "$source/etc/mail/smtpd.conf"
+	install -d -m 0700 -o 4101 -g "$gid" "$source/home/$mailbox"
+	printf '# Fixture SMTP configuration is projected from the candidate after restore\n' > "$source/etc/mail/smtpd.conf"
 	openssl genrsa -out "$source/etc/mail/dkim/private.rsa.key" 2048 >/dev/null 2>&1
 }
 
@@ -231,13 +235,6 @@ snapshot() {
 
 inventory() {
 	jail "$source" KEYRING_INVENTORY=/rehearsal/inventory /bin/ksh /rehearsal/check-keyring-inventory.sh
-}
-
-collect() {
-	env -i PATH="$PATH" KYRIAKON_ENV=/dev/null HOME="$work/home" INVENTORY_STORE="$operator" \
-		INVENTORY_FETCH_CMD="cat '$source/rehearsal/inventory'" \
-		INVENTORY_ALERT_CMD="test ! -e '$work/alert-down' && cat >> '$work/alerts'" \
-		/bin/ksh "$repo/scripts/collect-key-inventory.sh" "$@"
 }
 
 restore() {
@@ -300,6 +297,7 @@ runtime "$source"
 stage "$source" "$(command -v restic)"
 stage_source
 prepare_drain "$source"
+start_offbox_collector
 restic_repo=$source/rehearsal/repository
 openssl rand -hex 32 > "$source/rehearsal/pass"
 jail "$source" RESTIC_REPOSITORY=/rehearsal/repository RESTIC_PASSWORD_FILE=/rehearsal/pass restic --no-cache init
@@ -379,14 +377,19 @@ jq -se --arg name "$mailbox" --arg old "$old_fpr" --arg new "$new_fpr" '
 	length == 2 and .[0].kind == "baseline" and
 	any(.[1].replaced[]; .account == $name and .from == $old and .to == $new)' "$operator/history.jsonl" >/dev/null
 cp "$operator/last-good.json" "$work/saved-observation"
+cp "$operator/history.jsonl" "$work/saved-history"
 mv "$source/rehearsal/inventory" "$work/available-report"
 expect 1 collector-missed-report collect
 grep -q 'inventory fetch failed' "$work/collector-missed-report.log"
+grep -q 'The read-only fetch of the box' "$work/alerts"
 cmp -s "$operator/last-good.json" "$work/saved-observation"
 mv "$work/available-report" "$source/rehearsal/inventory"
 expect 0 collector-report-recovered collect
 cmp -s "$operator/last-good.json" "$work/saved-observation"
-printf 'Collector retained and retried alert and preserved last good observation across a missed fetch; no baseline edits.\n'
+cmp -s "$operator/history.jsonl" "$work/saved-history"
+test "$(grep -c 'delivery key inventory changed' "$work/alerts")" -eq 1
+test "$(grep -c 'The read-only fetch of the box' "$work/alerts")" -eq 1
+printf 'Off-box collector retried an alert and preserved last-good across a missed SSH fetch. No baseline edits.\n'
 
 expect 0 changed-backup backup
 new_id=$(snapshot "$restic_repo")
@@ -461,86 +464,14 @@ expect 0 genuinely-empty-no-git-install env -i PATH="$PATH" KYRIAKON_ENV=/dev/nu
 [ "$(stat -f '%Su:%Lp' "$work/empty/etc/kyriakon/keys")" = root:755 ] && \
 	[ -z "$(ls -A "$work/empty/etc/kyriakon/keys")" ] || fail 'clean install did not create a valid empty keyring'
 
-# A staged binary that will not execute says nothing about delivery, so prove
-# the jail can run one as the account the LDA drops to before blaming the LDA.
-probe_jail_exec() {
-	typeset root=$1 user=$2 ok=0
-	printf 'WKD probe: mount flags for the scratch\n' >&2
-	mount | grep -F "$work" >&2 || true
-	printf 'WKD probe: host exec of the staged env: ' >&2
-	if "$root/usr/bin/env" true; then
-		printf 'ok\n' >&2
-	else
-		printf 'failed %s\n' "$?" >&2
-	fi
-	printf 'WKD probe: ksh inside the jail: ' >&2
-	if chroot "$root" /bin/ksh -c 'id'; then
-		printf 'ksh ok\n' >&2
-	else
-		printf 'ksh failed %s\n' "$?" >&2
-	fi
-	ls -ld "$root/usr/libexec" >&2 2>&1 || true
-	if [ -n "$user" ]; then
-		chroot -u "$user" "$root" /usr/bin/env /usr/bin/printf '' || ok=1
-	else
-		chroot "$root" /usr/bin/env /usr/bin/printf '' || ok=1
-	fi
-	[ "$ok" -eq 0 ] && return 0
-	printf 'WKD restore: %s cannot execute /usr/bin/env in the restored tree\n' "${user:-root}" >&2
-	stat -f '%Sp %Su:%Sg %z %N' "$root/usr/bin/env" "$root/usr/libexec/ld.so" >&2 2>&1 || true
-	ls -ld "$root" "$root/usr" "$root/usr/bin" >&2 2>&1 || true
-	mount | grep -F " $root" >&2 || true
-	return 1
-}
-
-# The real LDA enters the same storage-save plugin as LMTP, but needs no inbound network listener.
-stage "$restored" "$lda"
-stage "$restored" "$(command -v doveconf)"
-stage "$restored" "$encrypt" /usr/local/sbin/kyriakon-encrypt
-install -d -m 0755 "$restored/rehearsal/plugins"
-install -m 0644 "$plugin" "$restored/rehearsal/plugins/libkyriakon_encrypt_plugin.so"
-cat > "$restored/rehearsal/dovecot.conf" <<'DOVECOT'
-ssl = no
-hostname = delivery.fixture
-protocols = none
-default_internal_user = fixture-auth
-default_login_user = fixture-login
-mail_location = maildir:~/Maildir
-mail_plugin_dir = /rehearsal/plugins
-mail_plugins = kyriakon_encrypt
-postmaster_address = postmaster@delivery.fixture
-log_path = /dev/stderr
-info_log_path = /dev/stderr
-DOVECOT
-chmod 0644 "$restored/rehearsal/dovecot.conf"
-(cd "$restored/dev" && /bin/sh /dev/MAKEDEV fd)
-marker='This disposable inbound message must only be present inside the encrypted Maildir envelope.'
-printf 'From: sender@delivery.fixture\r\nTo: %s\r\nSubject: recovery rehearsal\r\n\r\n%s\r\n' \
-	"$recipient" "$marker" > "$work/message"
-probe_jail_exec "$restored" '' || fail 'the restored tree cannot execute a staged binary as root'
-probe_jail_exec "$restored" nobody || fail 'the restored tree cannot execute a staged binary as nobody'
-printf 'WKD probe: restored keyring on the host:\n' >&2
-ls -ld "$restored/etc/kyriakon" "$restored/etc/kyriakon/keys" >&2 2>&1 || true
-ls -l "$restored"/etc/kyriakon/keys/*.asc >&2 2>&1 || true
-printf 'WKD probe: restored keyring inside the jail as nobody:\n' >&2
-chroot -u nobody "$restored" /bin/ksh -c \
-	'ls -ld /etc /etc/kyriakon /etc/kyriakon/keys; ls -l /etc/kyriakon/keys' >&2 2>&1 || true
-expected_route=$(awk -v addr="$recipient:" '$1 == addr { print $2 }' "$restored/etc/mail/virtuals")
-[ "$expected_route" = "$mailbox" ] || fail 'delivered fixture alias did not resolve from restored virtuals'
-expect 0 restored-inbound-dovecot env -i PATH="$PATH" /usr/sbin/chroot -u nobody "$restored" \
-	/usr/bin/env -i PATH="$PATH" HOME="/home/$mailbox" USER="$mailbox" LOGNAME="$mailbox" \
-	LD_LIBRARY_PATH=/usr/local/lib:/usr/local/lib/dovecot:/usr/X11R6/lib \
-	"$lda" -k -e -c /rehearsal/dovecot.conf \
-	-f sender@delivery.fixture -a "$recipient" -r "$mailbox@delivery.fixture" < "$work/message"
-set -- "$restored/home/$mailbox/Maildir/new/"*
-[ "$#" -eq 1 ] && [ -f "$1" ] || fail 'Dovecot did not save exactly one fixture message'
-if grep -qF "$marker" "$1"; then fail 'plaintext appeared in Maildir'; fi
-python3 "$helper" ciphertext "$1" "$work/ciphertext.asc"
-gpg --batch --no-options --status-fd 3 --decrypt "$work/ciphertext.asc" \
-	> "$work/decrypted" 2> "$work/decrypt.log" 3> "$work/decrypt.status" || {
-	cat "$work/decrypt.log" >&2; fail 'fixture private key could not decrypt the stored message';
-}
-grep -Eq "^\[GNUPG:\] DECRYPTION_KEY [0-9A-F]+ $new_fpr " "$work/decrypt.status"
-grep -qF "$marker" "$work/decrypted"
-printf 'Restored inbound Maildir ciphertext decrypted with expected fixture fingerprint %s.\n' "$new_fpr"
-printf 'WKD restore rehearsal passed. Collector ran outside the mail chroot on the same VM; delivery used LDA, not SMTP/LMTP.\n'
+# Reconciliation leaves the restored service closed. The same restored
+# mailbox must deliver and decrypt while the WKD lookup is unavailable.
+start_static "$restored"
+query "$restored" "$alias" 503
+grep -F 'kyriakon-control-static: WKD' "$work/static.log"
+prove_restored_mail
+expect 0 restored-drain-after-delivery "$drain" --config "$restored/rehearsal/drain.toml"
+query "$restored" "$alias" 200
+query "$restored" "$removed" 404
+stop_static
+printf 'WKD restore, off-box inventory and encrypted SMTP/LMTP/IMAP readback passed.\n'

@@ -12,16 +12,40 @@ jobs:
     name: WKD clients, recovery and retirement on OpenBSD
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    env:
+      WKD_CANDIDATE_REVISION: 91c790e923c097f03642765ef4e23a926f75e40e
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Pin release tree
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$WKD_CANDIDATE_REVISION" HEAD
+          git diff --name-only "$WKD_CANDIDATE_REVISION" HEAD | while IFS= read -r path; do
+            case "$path" in
+              .github/rehearse-wkd-*.py|.github/rehearse-wkd-*.sh|.github/workflows/rehearse-1206.yml|scripts/verify-drain-sandbox.sh|scripts/verify-hosting.sh) ;;
+              *) printf 'Release payload differs from the reviewed candidate: %s\n' "$path" >&2; exit 1 ;;
+            esac
+          done
+          printf 'Reviewed release source: %s; rehearsal harness: %s\n' "$WKD_CANDIDATE_REVISION" "$(git rev-parse HEAD)"
+      - name: Start collector on the separate Linux runner
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ksh
+          RUNNER_TRACKING_ID= nohup python3 .github/rehearse-wkd-offbox.py </dev/null >"$RUNNER_TEMP/wkd-offbox.log" 2>&1 &
+          echo "$!" > "$RUNNER_TEMP/wkd-offbox.pid"
+          curl --retry 10 --retry-connrefused --retry-delay 1 --max-time 5 -fsS http://127.0.0.1:41666/ready
       - uses: vmactions/openbsd-vm@v1.4.9
         with:
           release: '8.0'
+          copyback: false
+          envs: WKD_CANDIDATE_REVISION
+          nat: '41667:41667'
           run: |
             set -eu
-            printf 'Release source: PR head %s with main %s\n' 0cfe96f111ae99c916cb117f4501f6ba40782a08 560eb3e795b36d7e05f1f33dfc578b33d9fa7aba
+            printf 'Release source: %s; harness: %s\n' "$WKD_CANDIDATE_REVISION" "$(git rev-parse HEAD)"
             printf 'Guest: OpenBSD %s\n' "$(uname -r)"
             test ! -d keys
             ksh scripts/install-packages.sh --ci
@@ -36,9 +60,10 @@ jobs:
             cargo build --locked --release --manifest-path control/Cargo.toml -p kyriakon-control-static -p kyriakon-control-drain -p kyriakon-admin
             cargo build --locked --release --manifest-path kyriakon-encrypt/Cargo.toml
             make -C dovecot-plugin
+            cargo fetch --locked --manifest-path control/Cargo.toml
 
-            # This routing domain has no default route. Package installation and
-            # builds happen first; test processes cannot reach any external service.
+            # The fixture has no internet route. Collector coordination alone
+            # uses the VM host's private link; WKD and mail stay in rtable 66.
             ifconfig tun66 create
             ifconfig tun66 rdomain 66
             ifconfig lo66 inet 127.0.0.1/8 up
@@ -55,8 +80,28 @@ jobs:
             fi
             failed=0
             route -T 66 exec ksh scripts/verify-hosting.sh --rehearse-wkd || failed=1
+            route -T 66 exec env RUST_MIN_STACK=16777216 cargo test --offline --locked --release \
+              --manifest-path control/Cargo.toml -p kyriakon-control-core -p kyriakon-control-drain \
+              -p kyriakon-control-handler -p kyriakon-control-static --lib wkd || failed=1
+            route -T 66 exec env RUST_MIN_STACK=16777216 cargo test --offline --locked --release \
+              --manifest-path control/Cargo.toml -p kyriakon-control-tests --test drain -- \
+              an_approval_publishes_the_mail_key_to_the_keyring \
+              a_body_approval_makes_the_group_and_its_mailboxes \
+              an_alias_between_two_mailboxes_shares_a_route_but_not_a_key \
+              a_second_address_keeps_an_existing_mailbox_key \
+              a_mail_key_replacement_waits_out_its_window_and_can_be_cancelled \
+              a_mail_key_replacement_signed_by_the_current_key_applies_at_once \
+              a_failed_local_key_removal_is_finished_by_a_later_pass \
+              a_group_removal_takes_the_domain_down_and_closes_its_accounts || failed=1
             for script in check-wkd-readiness deploy-mail cron-apply seed-keyring restore-test check-keyring-inventory collect-key-inventory; do
               printf '\n--- %s ---\n' "$script"
               route -T 66 exec ksh "scripts/$script.sh" --self-test || failed=1
             done
             exit "$failed"
+      - name: Stop the off-box collector
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/wkd-offbox.pid" ]; then
+            kill "$(cat "$RUNNER_TEMP/wkd-offbox.pid")" 2>/dev/null || true
+            cat "$RUNNER_TEMP/wkd-offbox.log"
+          fi
