@@ -1,6 +1,6 @@
 # Acceptable use policy
 
-This policy governs every account on kyriakon.net, including individual accounts and own-domain groups, whether paid or free. You accept it when you apply, on the same checkbox as the terms of service and the privacy notice.
+This policy applies to every kyriakon.net account, whether you pay or use the service without charge. When you apply, you accept it alongside the terms of service and the privacy notice.
 
 Sections 1 to 5 state the rules that bind your use of the service and how we enforce them. Section 6 is separate from those rules: it states our own opinion on British and Scottish speech legislation and how we read the law when we assess a complaint against published content.
 
@@ -15,7 +15,7 @@ The technical security claims and their limits sit in the companion documents in
 
 ## 2. Published content and the zero-access boundary
 
-What you publish on `username.kyriakon.net` or on your own domain over HTTP or Gemini is public. The following are not permitted as published content:
+Websites and Gemini capsules you publish on `username.kyriakon.net` or on your own domain are public. The following are not permitted as published content:
 
 - content that is illegal under the law of the United Kingdom;
 - pornographic content;
@@ -27,7 +27,7 @@ We remove published content when we know, or are shown, that it is illegal under
 
 We do not remove published content merely because it is offensive, unpopular, or the subject of a third-party complaint or a recorded non-crime hate incident.
 
-These content rules govern what you publish. Your private mail is PGP ciphertext on our server, encrypted to your public key when it arrives, and the platform holds no private key that can open it. Zero-access covers stored message content and not the addressing information mail needs to move: sender, recipient, timestamp and size appear in the server's logs and in the outer message wrapper. Mail content is therefore not and cannot be policed, and this policy makes no claim to the contrary.
+These content rules apply to what you publish. We encrypt member mail to your public key before it enters your mailbox. We cannot decrypt the messages stored there, and we do not scan private correspondence to enforce our publishing rules. Ordinary mail can be readable during delivery. Zero-access does not hide the addressing information mail needs to move: the sender, recipient, timestamp and size remain visible in the logs and the outer message wrapper.
 
 ## 3. Resource use
 
@@ -39,8 +39,8 @@ These content rules govern what you publish. Your private mail is PGP ciphertext
 
 - Keep your private keys and your recovery phrase safe. Your recovery phrase is a passphrase-protected offline export of your mail private key. Because the platform holds neither the private key nor the export, losing both your mail private key and your recovery phrase means permanent mail loss.
 - Do not share your mail password or raw private keys with another person. Where a group shares access, share credentials through an encrypted `pass` repository.
-- Use a PGP-capable mail client; there is no webmail.
-- Your account has no interactive shell. Access is confined to IMAP and SMTP for mail, SFTP for web and Gemini uploads, and `git-shell` for your repositories.
+- Use an OpenPGP-capable mail client. There is no webmail.
+- Your account has no interactive shell. Use IMAP and SMTP for mail, SFTP to upload your website and Gemini capsule, and Git over SSH for your repositories.
 
 ## 5. Enforcement
 

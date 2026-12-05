@@ -1,6 +1,6 @@
 # Terms of service
 
-These terms are the contract between you and us for a kyriakon.net account. When you apply, you accept three documents on one checkbox: these terms, the acceptable use policy, and the privacy notice. The refusal list sits next to them as a link and is not part of what you accept. It states what the platform cannot do and will not build, and a reader checks it against the published configuration rather than agreeing to it.
+These terms are the contract between you and us for a kyriakon.net account. When you apply, you accept these terms, the acceptable use policy and the privacy notice together. The refusal list is linked separately. It explains what we cannot do and what we choose not to build, and you do not have to agree to it.
 
 If anything here is unclear, write to admin@kyriakon.net before you pay and we will answer.
 
@@ -10,22 +10,25 @@ kyriakon.net is run by Oliver Brotchie, a sole trader in the United Kingdom. The
 
 We are not registered for UK VAT, so there is no VAT number to show and no VAT is added to the price.
 
-## What you are buying
+## Membership
 
-| Tier | Price | What it is |
+| Account | Price | What is included |
 | --- | --- | --- |
-| Individual | £20 a year | One `name@kyriakon.net` account: mail, a static website, a gemini capsule, git repositories, and 5 GB of storage in total |
-| Own domain | £40 a year | A domain you own, served on the same infrastructure: up to ten addresses, each mailbox with the standard 5 GB, mail, website and capsule for that domain, and git repositories for each account |
-| Managed instance | £150 a year, by enquiry | A separate server, listed with its price and ordered by hand rather than on the site |
-| Clergy, monastics and anyone who cannot pay | no charge | The same service, through the approve-without-charge path described under the free tier |
+| Standard account | £20 per year | One mailbox at `name@kyriakon.net`, your own `kyriakon.net` subdomain, a static website, a Gemini capsule and private Git repositories. |
+| Custom domain | £40 per year | Mail on a domain you own, with up to ten addresses and the standard storage allowance for each separate mailbox. We host a website and Gemini capsule for the domain, and private Git repositories for each account. |
+| Managed private instance | £150 per year, by arrangement | A separate server that you arrange directly with us. |
 
-The 5 GB is shared across mail, web and git. Every account needs an SSH key for uploads; a member who does not set one up gets mail and nothing else.
+A standard account has 5 GB shared across mail, publishing and repositories. You need an SSH upload key to publish or use your Git repositories. You do not need one if you only want mail.
+
+If you use a custom domain, you manage its DNS. We tell you which records to add.
+
+We do not charge clergy, monastics or anyone who cannot pay. See Accounts without charge below.
 
 ## Price and payment
 
-The price is stated in pounds, and the number on this page is the number you pay. If you are a consumer in the European Union, the rate of VAT that applies where you are billed is accounted for out of the price rather than added to it, so we do not add a surcharge at checkout and no page needs an asterisk. The card rail's billing country is the country we hold; a prepaid payment carries none, so no Union rate is attributed to it.
+The prices are in pounds. If you are a consumer in the European Union, any VAT due is included in the price. For card payments we use the billing country. Cash and Monero payments do not give us a billing country, so we do not attribute an EU VAT rate to those payments.
 
-You pay by card through Stripe, by cash by post, by cash in hand, or in Monero. Card payment happens on Stripe's own site and your card details never reach us. For the other rails we give you a payment token, and a postal address or a Monero subaddress. The amount owed is in pounds even when it is quoted in Monero.
+You can pay by card through Stripe, by cash by post or in hand, or in Monero. Stripe takes card payments on its own site and we never receive your card details. For cash or Monero, we give you a payment token. We also give you the postal address for cash by post or a Monero subaddress for Monero. The amount due is in pounds, even when we quote the equivalent in Monero.
 
 When we approve your application we open a fourteen-day payment window. Pay inside it and your year starts on the day we record the payment, not the day the window opened, so paying early costs you nothing. If the window closes with nothing recorded, the account lapses. A member who says the money is in the post can ask for one extension of the window, of another fourteen days.
 
@@ -88,9 +91,9 @@ Closing is what happens when you ask us to close the account, or when a refund i
 
 Deletion removes the account, the mailbox, the git repositories, and the web and gemini roots. Your username is held for ninety days and then released, so an old correspondent's mail does not land in a stranger's mailbox. A deleted account is not restored: if you come back you apply again as a new applicant, and the old mailbox, keys and settings are gone.
 
-## The free tier
+## Accounts without charge
 
-Clergy, monastics and anyone who cannot pay are not charged. You say so in the application, a person reads it, and the same person decides, with no means test and no proof asked for. We record only that the account is free. We do not record why, and we do not ask again.
+If you are clergy, a monastic or unable to pay, tell us in your application. A person reads your application and decides. We do not ask for proof or assess your means. We record that the account is free, without recording why, and we do not ask again.
 
 A free account is permanent. It has the same 5 GB, and the same acceptable use policy, suspension and deletion apply. It never lapses for payment, because there is no payment. Once a year we send a notice saying that nothing is due and that the paid path is there if your circumstances change.
 
@@ -106,9 +109,9 @@ There is one restriction on who may apply. By applying you confirm that you are 
 
 The platform holds no key that opens your mail. Your mail key is made on your own machine, and the private half never reaches us. Your recovery phrase is a passphrase-protected offline export of your private key, and that export together with its passphrase is the only way back into the mailbox. If you lose the private key and the recovery phrase, the mail is gone permanently: we cannot restore it, because no key exists here to open it. Keep the export and the passphrase in separate places.
 
-You submit your mail public key and, if you want a website, an SSH key for uploads. The private keys and the recovery phrase stay with you. Zero-access covers message content and not the addressing information mail needs to move, and the hosting page states that limit wherever the property is claimed.
+Give us your mail public key. If you want to publish or use your Git repositories, give us your SSH public key too. Keep your private keys and recovery phrase. Zero-access encryption protects the contents of your stored mail, including the subject, but not the addressing information mail needs to move.
 
-There is no webmail. You need a PGP-capable mail client, and the walkthrough shows you how to set one up.
+There is no webmail. You need an OpenPGP-capable mail client. The key walkthrough shows you how to make and back up your mail key.
 
 ## Our liability
 
@@ -120,7 +123,7 @@ Where the account is held in the course of a business, we are not liable for los
 
 In every case, we are not liable for the loss of mail, other data, keys or the account itself where the cause is that you lost a private key or the recovery phrase described under Keys and your account. No copy of the private key exists here, so nothing we hold can open the mailbox or restore the mail.
 
-We do not promise any particular uptime and we do not promise a response time. One operator runs one server. If it fails, we tell you by mail from a different machine, because if the box is down your mailbox is one of the things that is down. We do not promise that a message will be delivered, that a certificate will be issued on a particular day, or that ciphertext archived today stays unreadable. The hosting page and the refusal list state those limits beside the claims they qualify.
+We do not guarantee uptime or a response time. One operator runs one server. If the server goes down, we email you from a different machine. We cannot promise that a message will arrive, that a certificate will be issued by a particular date or that mail encrypted today will stay unreadable.
 
 ## Changes to these terms
 

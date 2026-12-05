@@ -1,36 +1,27 @@
 # Refusals
 
-What kyriakon.net will not build, and what it cannot do. This is the strongest form of assurance the
-platform can offer, because a refusal is checkable without trusting the operator: the component is
-absent from the published configuration, and anyone can look.
+This page explains what Kyriakon chooses not to build and what the service cannot do.
 
-The two kinds are kept apart deliberately. A choice is something the platform could build and does
-not, which a reader verifies by finding it missing. A limit is something it cannot do, and saying so
-is the honest form of a ceiling. Reading a choice as a limit would make a decision look impossible to
-reverse, and reading a limit as a choice would make a physical ceiling look like a policy taken
-against the user.
-
-Every item below is either something a reader can search for or something physics decides. Anything
-that is neither is not claimed at all.
+You can check our choices against the published configuration. The [threat model](threat-model.md) explains the limits that remain.
 
 ## What the platform will not build
 
-Content classification or scanning on the mail box. Classification belongs on the operator host, and
-the mail box never sees plaintext. Check: no scanner appears in `openbsd/etc/smtpd.conf` or
-`openbsd/dovecot/dovecot.conf`, and the encryptor runs at delivery.
+We do not scan or classify message content on the mail server. Ordinary mail can still be
+readable during delivery. The operator's own mail is sorted on a separate machine. To check the
+mail path, see `openbsd/etc/smtpd.conf` and `openbsd/dovecot/dovecot.conf`.
 
 Third-party inference for message content. No message text is sent to a hosted model. Check: no
 inference endpoint in the mail path.
 
-Any key that opens mail. No escrow, no account recovery that restores content, no server-side
-decryption of message bodies. Check: the keyring holds public keys only, a recipient's key resolving
-as `<localpart>.asc`, and the private key is generated client-side and never submitted.
+We do not hold a key that decrypts stored member mail. We cannot recover that mail for you if you
+lose your private key and its backup. The delivery keyring at `/etc/kyriakon/keys/` holds only
+public keys. You generate and keep the private key on your own device.
 
 Retention of message or application text past the 90-day window. Check: the window in proposal
 §5.9.1 and the retention section of `threat-model.md`.
 
-An interactive shell for a standard-tier user. Check: `scripts/add-user.sh` creates the account with
-`-s /sbin/nologin`.
+We do not give standard accounts an interactive shell. `scripts/add-user.sh` creates the account
+with `-s /sbin/nologin`.
 
 A signup refused for a key it cannot inspect. The form refuses an inspected key that advertises
 AEAD, expires, is revoked, or has no encryption-capable key or subkey, because delivery would fail after
@@ -57,8 +48,8 @@ member list.
 A global passive adversary is not defended against. The platform's link and the correspondent's link
 are both observable, and no amount of care at either end changes that.
 
-A correspondent's stored copy is not protected. What has arrived is held under their key and in their
-jurisdiction.
+We cannot protect a copy of mail a correspondent has already received. What they do with it is
+outside our control.
 
 Ciphertext archived today is not guaranteed to stay unreadable. Holding ciphertext and no key is a
 claim about the present, and a key obtained later, or a broken KEM, reads history.

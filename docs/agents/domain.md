@@ -49,7 +49,7 @@ From-header filter share `mailparse`.
 
 ## Use the glossary's vocabulary
 
-When your output names a domain concept (in an issue title, a refactor proposal, a hypothesis, a test name), use the term as defined in the two glossaries. Don't drift to synonyms they explicitly avoid.
+Use the glossary terms in engineering discussions, specs and tests. In member-facing copy, use the labels on [Hosting and membership](https://kyriakon.net/hosting.html): Standard account, Custom domain and Managed private instance. These are the public names for the glossary's individual, own-domain and managed instance tiers.
 
 ## Flag ADR conflicts
 

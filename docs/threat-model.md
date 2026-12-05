@@ -1,7 +1,7 @@
 # Threat model
 
-The "audit us" claim made concrete: what kyriakon.net protects against, what it does not, and what
-the operator can and cannot see. The founding proposal is
+This threat model explains what Kyriakon protects, where that protection ends and what the
+operator can see. The design starts with the shared project proposal in
 `../kyriakon/docs/decisions/kyriakon-net-project-proposal.md`.
 
 Two adversary classes run through the document, defined in the shared glossary
@@ -10,9 +10,8 @@ disclosure order, the compelled operator. The **suppression adversary** wants th
 unreachable, or its operators silent. Their defences are disjoint, which is why cryptography answers
 the first and jurisdiction answers the second.
 
-Companion documents, both referenced from the acceptable use policy: `refusals.md` for the full list
-of what the platform will not build and cannot do, and `transparency.md` for what an operator can be
-made to produce and what an infrastructure provider holds.
+The [refusals](refusals.md) list what we will not build and what we cannot do. The
+[transparency statement](transparency.md) explains what we and the hosting provider can disclose.
 
 ## How to read the claims here
 
@@ -81,8 +80,8 @@ in the acceptable use policy §4. Signup is not refused on the shape of a key, b
 rejection would turn a guarantee into a support ticket without changing what a determined user's
 client does.
 
-The correspondent's copy. Mail that has been delivered is held by whoever received it, under their
-key and in their jurisdiction. Deleting it here does not touch that.
+The correspondent's copy. We cannot protect mail on a recipient's server or device. Deleting your
+copy here does not delete theirs.
 
 Physical coercion of the operator. Out of scope for this class and for the suppression class alike.
 It is named so that its absence is a decision rather than an oversight.

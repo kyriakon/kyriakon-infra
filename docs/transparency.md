@@ -1,23 +1,21 @@
 # Transparency statement
 
-What an operator of kyriakon.net can be made to produce, what they cannot, and what sits with an
-infrastructure provider instead. Referenced from the acceptable use policy (`aup.md`).
+This statement explains what Kyriakon can hand over when ordered to disclose data, and what the
+hosting provider can hand over separately. You can check these claims against the published
+configuration and the [threat model](threat-model.md).
 
-This is a statement of capability rather than of intent. It describes what the system is built to
-hold, so that a reader can check the claim against the published configuration rather than deciding
-whether to believe it.
+## Stored member mail
 
-## Mail content
+Before messages enter your mailbox, we encrypt their bodies, subjects and protected headers to
+your OpenPGP public key. We do not hold your private key. If we are ordered to hand over stored
+member mail, we can provide the encrypted messages but cannot decrypt them.
 
-Message bodies, subjects and the protected headers are PGP ciphertext on the server, encrypted to
-each user's public key on ingress, and the platform holds no private key and nothing that could
-derive one. An order compelling the operator to disclose mail content produces ciphertext.
-
-That is a claim about stored content. It does not extend to a message in transit through the spool,
-to a modified delivery pipeline, or to mail already archived and later read with a key obtained by
-some other route. Those limits are named in `threat-model.md` and in `refusals.md`.
+Ordinary mail can still be readable during delivery. The separate `apply@` mailbox that receives
+application keys is outside zero-access storage.
 
 ## What an operator can produce
+
+Messages sent to the separate `apply@` mailbox while we still hold them.
 
 Envelope metadata for mail the platform handled: sender, recipient, timestamp and size. Mail cannot
 be routed without it, and it appears in SMTP logs and in the outer message wrapper.
@@ -35,10 +33,10 @@ The DKIM signing key, which signs mail on egress, and the mail queue encryption 
 
 ## What an operator cannot produce
 
-The content of any message stored on the platform, including an old one, because no key exists here.
+The contents of messages stored in a member's mailbox. Their private key is needed to read them.
 
-The plaintext of a `pass` repository, which is GPG-encrypted client-side and reaches the platform as
-ciphertext and git metadata.
+Passwords you encrypted on your device before committing them to a `pass` repository. We can see
+the encrypted files and Git metadata, including filenames and commit messages.
 
 Anything already deleted under the retention rules, or anything that was never written because the
 platform does not keep it: the log records past seven days, message text past the 90-day application
@@ -73,11 +71,10 @@ A compelled operator who modifies the delivery pipeline can capture mail in plai
 and can swap a public key to read future mail. A swap is detectable after the fact, in that the
 user's client stops being able to decrypt, but it is not prevented.
 
-Ciphertext archived before such an intervention is not made unreadable by it, and ciphertext archived
-now is not protected against a key obtained later.
+Changing the delivery system or substituting a public key does not decrypt previously stored mail.
+Someone who later obtains the original private key can read archived copies encrypted to that key.
 
-Mail already delivered to a correspondent is held by them, under their key and in their jurisdiction,
-and nothing said here reaches it.
+Mail already delivered to a correspondent is outside our control.
 
 Anything outside the platform's infrastructure, including the network path, the correspondent's
 provider and the devices at either end, is outside this statement.

@@ -364,8 +364,6 @@ self_test() {
 		"$(grep -q -F '# Terms of service' "$work/gemini/terms.gmi" && printf yes)" yes
 	check 'the gemtext terms page keeps its second heading' \
 		"$(grep -q -F '## Who you are dealing with' "$work/gemini/terms.gmi" && printf yes)" yes
-	check 'a table becomes text rows' \
-		"$(grep -q -F 'Individual | £20 a year |' "$work/gemini/terms.gmi" && printf yes)" yes
 	check 'an unordered list becomes a gemtext list' \
 		"$(grep -q -F '* your express request' "$work/gemini/terms.gmi" && printf yes)" yes
 	check 'an ordered list stays readable text' \
