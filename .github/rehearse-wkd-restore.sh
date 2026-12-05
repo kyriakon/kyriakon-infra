@@ -49,7 +49,8 @@ cleanup() {
 		jail "$root" gpgconf --kill all 2>/dev/null || true
 	done < "$jail_roots"
 	while IFS= read -r path; do
-		umount "$path" || printf 'WKD restore: could not unmount %s\n' "$path" >&2
+		umount "$path" 2>/dev/null || umount -f "$path" 2>/dev/null ||
+			printf 'WKD restore: could not unmount %s\n' "$path" >&2
 	done < "$mfs_mounts"
 	rm -rf "$work"
 }
@@ -446,6 +447,23 @@ expect 0 genuinely-empty-no-git-install env -i PATH="$PATH" KYRIAKON_ENV=/dev/nu
 [ "$(stat -f '%Su:%Lp' "$work/empty/etc/kyriakon/keys")" = root:755 ] && \
 	[ -z "$(ls -A "$work/empty/etc/kyriakon/keys")" ] || fail 'clean install did not create a valid empty keyring'
 
+# A staged binary that will not execute says nothing about delivery, so prove
+# the jail can run one as the account the LDA drops to before blaming the LDA.
+probe_jail_exec() {
+	typeset root=$1 user=$2 ok=0
+	if [ -n "$user" ]; then
+		chroot -u "$user" "$root" /usr/bin/env true || ok=1
+	else
+		chroot "$root" /usr/bin/env true || ok=1
+	fi
+	[ "$ok" -eq 0 ] && return 0
+	printf 'WKD restore: %s cannot execute /usr/bin/env in the restored tree\n' "${user:-root}" >&2
+	stat -f '%Sp %Su:%Sg %z %N' "$root/usr/bin/env" "$root/usr/libexec/ld.so" >&2 2>&1 || true
+	ls -ld "$root" "$root/usr" "$root/usr/bin" >&2 2>&1 || true
+	mount | grep -F " $root" >&2 || true
+	return 1
+}
+
 # The real LDA enters the same storage-save plugin as LMTP, but needs no inbound network listener.
 stage "$restored" "$lda"
 stage "$restored" "$(command -v doveconf)"
@@ -470,6 +488,8 @@ chmod 0644 "$restored/rehearsal/dovecot.conf"
 marker='This disposable inbound message must only be present inside the encrypted Maildir envelope.'
 printf 'From: sender@delivery.fixture\r\nTo: %s\r\nSubject: recovery rehearsal\r\n\r\n%s\r\n' \
 	"$recipient" "$marker" > "$work/message"
+probe_jail_exec "$restored" '' || fail 'the restored tree cannot execute a staged binary as root'
+probe_jail_exec "$restored" nobody || fail 'the restored tree cannot execute a staged binary as nobody'
 expected_route=$(awk -v addr="$recipient:" '$1 == addr { print $2 }' "$restored/etc/mail/virtuals")
 [ "$expected_route" = "$mailbox" ] || fail 'delivered fixture alias did not resolve from restored virtuals'
 expect 0 restored-inbound-dovecot env -i PATH="$PATH" /usr/sbin/chroot -u nobody "$restored" \
