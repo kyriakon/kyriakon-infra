@@ -180,6 +180,9 @@ stage_source() {
 	done
 	chmod 0600 "$source/etc/master.passwd"
 	pwd_mkdb -p -d "$source/etc" "$source/etc/master.passwd"
+	# /home itself must be traversable: umask 077 leaves an install -d parent
+	# 0700 and the LDA's nobody then cannot reach its own mailbox.
+	install -d -m 0755 "$source/home"
 	install -d -m 0700 -o "$(id -u nobody)" -g "$gid" "$source/home/$mailbox"
 	printf '# SMTP is not started by this fixture\n' > "$source/etc/mail/smtpd.conf"
 	openssl genrsa -out "$source/etc/mail/dkim/private.rsa.key" 2048 >/dev/null 2>&1
