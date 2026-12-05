@@ -803,6 +803,32 @@ self_test() {
 	check "and its pid is left alone" "$(cat "$tree/live.lock/pid")" "$$"
 	rm -rf "$tree/live.lock"
 
+	# Two contention paths that must not read as a failed lock. A reaper whose
+	# rename loses must return: under set -e the unset flag aborted the login,
+	# and the handler read that as a wrong password instead of a record
+	# failure. A path that exists but is not the lock must be retried, not
+	# called impossible to create.
+	mkdir "$tree/blocked.lock"
+	printf '0\n' > "$tree/blocked.lock/pid"
+	reaper_probe=$tree/reaper-probe.ksh
+	lib_dir=${0%/*}
+	[ "$lib_dir" = "$0" ] && lib_dir=.
+	cat >"$reaper_probe" <<'PROBE'
+set -euo pipefail
+. "$1"
+: >"$2.lock.reap.$$"
+gate_lock "$2" 1 0 || :
+printf 'returned\n'
+PROBE
+	check "a reaper whose rename loses returns instead of aborting" \
+		"$("${SELF_TEST_KSH:-ksh}" "$reaper_probe" "$lib_dir/lib/atomic-fs.sh" \
+			"$tree/blocked" 2>/dev/null)" returned
+	rm -rf "$tree/blocked.lock"
+	: > "$tree/not-a-lock"
+	code=0
+	lock_dir "$tree/not-a-lock" 1 0 >/dev/null 2>&1 || code=$?
+	check "a lock path that is not a directory is retried, not fatal" "$code" 1
+
 	# write_atomic refuses the two destinations whose replacement would lose
 	# somebody else's file, and shapes the candidate before its validator runs.
 	printf 'old\n' > "$tree/atomic-old"
