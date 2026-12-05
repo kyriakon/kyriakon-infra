@@ -47,9 +47,12 @@ prove_restored_mail() {
 	done
 	stage "$restored" /usr/local/lib/dovecot/libssl_iostream_openssl.so
 	stage "$restored" "$encrypt" /usr/local/sbin/kyriakon-encrypt
+	stage "$restored" /sbin/ldconfig
 	install -d -m 0755 "$restored/rehearsal/plugins" "$restored/var/run" "$restored/var/spool"
 	install -d -m 0555 "$restored/var/empty"
 	chmod 0755 "$restored/var" "$restored/etc/mail"
+	# The daemon drops LD_LIBRARY_PATH before starting its child services.
+	jail "$restored" /sbin/ldconfig /usr/local/lib /usr/local/lib/dovecot
 	install -m 0644 "$plugin" "$restored/rehearsal/plugins/libkyriakon_encrypt_plugin.so"
 	(cd "$restored/dev" && /bin/sh /dev/MAKEDEV fd)
 	# Default sockets refer to the package accounts, independently of login settings.
@@ -105,7 +108,7 @@ DOVECOT
 	# Direct startup does not inherit the packaged dovecot login class.
 	(
 		ulimit -n 1024 || fail 'cannot set the Dovecot package descriptor limit'
-		exec env -i PATH="$PATH" LC_ALL=C TZ=UTC LD_LIBRARY_PATH=/usr/local/lib:/usr/local/lib/dovecot:/usr/X11R6/lib \
+		exec env -i PATH="$PATH" LC_ALL=C TZ=UTC \
 			/usr/sbin/chroot "$restored" /usr/local/sbin/dovecot -F -c /rehearsal/dovecot.conf
 	) > "$work/restored-dovecot.log" 2>&1 &
 	restored_dovecot_pid=$!
