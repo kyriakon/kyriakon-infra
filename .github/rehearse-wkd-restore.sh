@@ -88,8 +88,8 @@ runtime() {
 	(cd "$root/dev" && /bin/sh /dev/MAKEDEV std random)
 	install -d -m 0755 "$root/usr/libexec"
 	install -m 0755 /usr/libexec/ld.so "$root/usr/libexec/ld.so"
-	for cmd in ksh sh awk cat chmod chown cksum cmp cp cut date dirname env find grep hostname id install join \
-		jq mkdir mktemp mv rm sed sha256 sort stat tr wc gpg gpgconf gpg-agent; do
+	for cmd in ksh sh awk cat chmod chown cksum cmp cp cut date dirname env find git grep head hostname id \
+		install join jq mkdir mktemp mv openssl rm sed sha256 sort stat tail tr wc gpg gpgconf gpg-agent; do
 		stage "$root" "$(command -v "$cmd")"
 	done
 	stage "$root" /usr/bin/printf
