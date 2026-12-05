@@ -780,7 +780,7 @@ full_run() {
 	done
 	if [ -n "$rehearse" ]; then
 		case "$(ps -p "$$" -o rtable= | tr -d '[:space:]')" in
-			0|'') die "the client rehearsal needs a loopback-only routing domain in a disposable VM" ;;
+			0|'') die "the client rehearsal needs an isolated routing domain in a disposable VM" ;;
 		esac
 		for prog in python3 thunderbird certutil gpgconf; do
 			command -v "$prog" >/dev/null 2>&1 || die "no $prog for the client rehearsal"

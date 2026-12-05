@@ -338,7 +338,12 @@ def main(work, drain):
     with fixture_resolver(work):
         for case in cases:
             domain = case["address"].split("@")[1]
-            addresses = {entry[4][0] for entry in socket.getaddrinfo(domain, 443, type=socket.SOCK_STREAM)}
+            # AI_ADDRCONFIG is what both clients pass, so the probe fails the
+            # same way they would when the fixture domain has no address.
+            addresses = {
+                entry[4][0] for entry in socket.getaddrinfo(
+                    domain, 443, type=socket.SOCK_STREAM, flags=socket.AI_ADDRCONFIG)
+            }
             require(addresses == {"127.0.0.1"}, f"unexpected fixture apex DNS for {domain}: {addresses}")
             result = command("curl", "-q", "--noproxy", "*", "--cacert", work / "ca.crt",
                              "--fail", "--silent", "--show-error", "--max-time", "5", case["url"])

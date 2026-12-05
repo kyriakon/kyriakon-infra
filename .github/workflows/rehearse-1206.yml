@@ -37,11 +37,17 @@ jobs:
             cargo build --locked --release --manifest-path kyriakon-encrypt/Cargo.toml
             make -C dovecot-plugin
 
-            # This routing domain has only loopback. Package installation and
+            # This routing domain has no default route. Package installation and
             # builds happen first; test processes cannot reach any external service.
             ifconfig tun66 create
             ifconfig tun66 rdomain 66
             ifconfig lo66 inet 127.0.0.1/8 up
+            # AI_ADDRCONFIG skips DNS entirely when the routing domain has no
+            # non-loopback address. This one has no route off the box, so clients
+            # still resolve only the fixture zones.
+            ifconfig vether66 create
+            ifconfig vether66 rdomain 66
+            ifconfig vether66 inet 192.0.2.66/32 up
             if route -T 66 -n get -inet default >/dev/null 2>&1 ||
                 route -T 66 -n get -inet6 default >/dev/null 2>&1; then
               printf 'Unexpected external route in the fixture domain\n' >&2

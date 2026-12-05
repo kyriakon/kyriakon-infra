@@ -35,10 +35,16 @@ for cmd in restic gpg jq python3; do command -v "$cmd" >/dev/null || fail "missi
 
 work=$(mktemp -d /var/db/wkd-restore.XXXXXX)
 static_pid=''
+device_mounts=$work/device-mounts
+: > "$device_mounts"
 export GNUPGHOME="$work/gpg"
 cleanup() {
 	[ -z "$static_pid" ] || kill "$static_pid" 2>/dev/null || true
 	gpgconf --kill all 2>/dev/null || true
+	while IFS= read -r root; do
+		jail "$root" gpgconf --kill all 2>/dev/null || true
+		umount "$root/dev" || printf 'WKD restore: could not unmount %s/dev\n' "$root" >&2
+	done < "$device_mounts"
 	rm -rf "$work"
 }
 trap 'cleanup' EXIT
@@ -75,6 +81,10 @@ runtime() {
 	install -d -m 0755 "$root" "$root/dev" "$root/root" "$root/rehearsal"
 	mkdir -m 0700 "$root/rehearsal/gpg"
 	install -d -m 1777 "$root/tmp"
+	# /var is mounted nodev in the guest, so a device node created there cannot
+	# be opened. The fixture's /dev is an in-memory filesystem instead.
+	mount_mfs -s 4m -o nosuid,noexec swap "$root/dev" || return 1
+	printf '%s\n' "$root" >> "$device_mounts"
 	(cd "$root/dev" && /bin/sh /dev/MAKEDEV std random)
 	install -d -m 0755 "$root/usr/libexec"
 	install -m 0755 /usr/libexec/ld.so "$root/usr/libexec/ld.so"
@@ -83,6 +93,7 @@ runtime() {
 		stage "$root" "$(command -v "$cmd")"
 	done
 	stage "$root" /usr/bin/printf
+	jail "$root" /bin/ksh -c 'cat /dev/null && : > /dev/null' || return 1
 	cp "$repo/scripts/backup.sh" "$repo/scripts/lib.sh" "$repo/scripts/seed-keyring.sh" \
 		"$repo/scripts/check-keyring-inventory.sh" "$root/rehearsal/"
 	cp -R "$repo/scripts/lib" "$root/rehearsal/lib"
