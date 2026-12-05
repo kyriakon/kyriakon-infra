@@ -66,9 +66,8 @@ pub fn enabled(directory: &Path) -> io::Result<bool> {
     marker(directory, "enabled")
 }
 
-/// The operator's per-domain off switch. While it exists the drain withdraws
-/// that domain's `enabled` marker and leaves its neighbours alone, so a scoped
-/// WKD rollback does not need the release switch or the site's vhost.
+/// The operator's per-domain off switch. It hides this domain's answers without
+/// changing the platform release switch or the site's vhost.
 pub fn disabled(directory: &Path) -> io::Result<bool> {
     marker(directory, "disabled")
 }

@@ -95,10 +95,10 @@ terminal and a screen reader both get the plain one.
 _Avoid_: terminal wizard (the ksh program it replaced, gone from the repository in #373)
 
 **WKD disable marker**:
-The root-owned `disabled` file under `/home/www/wkd/<domain>/`. While it exists the
-drain withdraws that domain's `enabled` marker and leaves other domains alone. Removing
-it lets the next pass re-enable the domain when readiness passes. The apex `enabled`
-marker remains the release switch for the whole platform.
+A root-owned `disabled` file under `/home/www/wkd/<domain>/` turns off that
+domain's answers without affecting its neighbours. The drain withdraws its
+active view. Removing the file and running the drain rebuilds the view if the
+scope is ready. The apex `enabled` marker still controls the whole platform.
 _Avoid_: kill switch (it does not say whether one domain or the platform is meant)
 
 **Line-ending rule**:

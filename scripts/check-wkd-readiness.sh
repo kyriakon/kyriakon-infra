@@ -28,10 +28,8 @@
 #              group vhost carry the two location blocks unconditionally, so a
 #              marker withdrawal (a scoped or global WKD rollback) returns the
 #              namespace to 404 and leaves it reserved. This check verifies
-#              those blocks are present and that the live answer is the
-#              responder's: 404 while disabled, or 200 with the responder's
-#              content type while enabled. A redirect or an HTML 200 is a
-#              collision.
+#              those blocks are present and that the live answer is an empty
+#              binary policy or an empty miss, with Cache-Control: no-store.
 #
 # Env (defaults are the box's own):
 #   STORE_ROOT              group records (default /var/db/onboard)
@@ -91,17 +89,25 @@ valid_domain() {
 		[ "${#1}" -le 253 ]
 }
 
-# lookup <type> <name>: the addresses a query answers with, one per line. A
-# resolver that cannot run is a failure to check, never an empty answer.
+# DNS errors are not evidence that an advanced name has no address.
 lookup() {
-	typeset out
-	if ! out=$("$resolver" +short "$1" "$2" +time=2 +tries=1); then
-		die "the $1 lookup for $2 did not run"
+	typeset out status
+	if ! out=$("$resolver" +noall "$1" "$2" +comments +answer +time=2 +tries=1); then
+		printf '  dns: the %s lookup for %s failed\n' "$1" "$2" >&2
+		return 1
 	fi
-	printf '%s\n' "$out" | awk 'NF'
+	status=$(printf '%s\n' "$out" | awk '/^;; ->>HEADER<<-/ { sub(/,$/, "", $6); print $6; exit }')
+	case "$status" in
+	NOERROR|NXDOMAIN) ;;
+	*)
+		printf '  dns: the %s lookup for %s returned %s\n' "$1" "$2" "${status:-no status}" >&2
+		return 1
+		;;
+	esac
+	printf '%s\n' "$out" | awk -v type="$1" '$3 == "IN" && $4 == type { print $5 }'
 }
 
-# reserved_blocks <file> <label>: the two location blocks the namespace needs are
+# reserved_blocks <file>: the two location blocks the namespace needs are
 # present. httpd uses the first matching location, so their absence is the site's
 # catch-all answering instead.
 reserved_blocks() {
@@ -114,18 +120,21 @@ reserved_blocks() {
 # ready_domain <domain>: 0 when every applicable fact holds. Prints one line per
 # failure so the operator sees all of them, not the first.
 ready_domain() {
-	typeset domain="$1" rc=0 url body headers code http_rc type enabled_dir
-	typeset advanced conf
+	typeset domain="$1" rc=0 url body headers code http_rc enabled_dir expected
+	typeset apex advanced conf
 
-	if [ -z "$(lookup A "$domain")$(lookup AAAA "$domain")" ]; then
+	if ! apex=$(lookup A "$domain" && lookup AAAA "$domain"); then
+		rc=1
+	elif [ -z "$apex" ]; then
 		printf '  dns: %s has no A or AAAA record\n' "$domain"
 		rc=1
 	fi
 
-	advanced="$(lookup A "openpgpkey.$domain")$(lookup AAAA "openpgpkey.$domain")"
-	if [ -n "$advanced" ]; then
+	if ! advanced=$(lookup A "openpgpkey.$domain" && lookup AAAA "openpgpkey.$domain"); then
+		rc=1
+	elif [ -n "$advanced" ]; then
 		printf '  advanced: openpgpkey.%s resolves (%s), and direct WKD needs it absent\n' \
-			"$domain" "$(printf '%s' "$advanced" | paste -sd ' ' -)"
+			"$domain" "$(printf '%s\n' "$advanced" | paste -sd ' ' -)"
 		if [ "$domain" = "$platform" ]; then
 			# shellcheck disable=SC2016 # the TXT value is literal text
 			printf '    the apex zone excludes it with `openpgpkey IN TXT ""`; keep that node and remove any wildcard that answers the name\n'
@@ -154,10 +163,16 @@ ready_domain() {
 		rc=1
 	fi
 
+	enabled_dir="$public_root/wkd/$domain"
+	expected=404
+	if [ -f "$public_root/wkd/$platform/enabled" ] && [ -f "$enabled_dir/enabled" ] &&
+		[ ! -f "$enabled_dir/disabled" ]; then
+		expected=200
+	fi
 	url="https://$domain$namespace/policy"
 	body="$tmp/$domain.body"
 	headers="$tmp/$domain.headers"
-	if code=$("$curl_bin" -sS -o "$body" -D "$headers" -w '%{http_code}' \
+	if code=$("$curl_bin" -q -sS --noproxy '*' -o "$body" -D "$headers" -w '%{http_code}' \
 		--max-time "$timeout_s" "$url" 2>"$tmp/$domain.err"); then
 		http_rc=0
 	else
@@ -167,33 +182,13 @@ ready_domain() {
 		printf '  tls: %s did not answer over HTTPS (curl exit %s): %s\n' \
 			"$domain" "$http_rc" "$(tr -d '\n' <"$tmp/$domain.err")"
 		rc=1
-	else
-		case "$code" in
-		404)
-			# Disabled is the released state, and the responder's miss.
-			;;
-		200)
-			type=$(awk 'BEGIN { IGNORECASE = 1 } /^content-type:/ { sub(/\r$/, ""); print $2; exit }' "$headers")
-			case "$type" in
-			application/octet-stream) ;;
-			*)
-				printf '  reserved: %s answered %s with content type %s, which is the site and not the responder\n' \
-					"$namespace" "$code" "${type:-none}"
-				rc=1
-				;;
-			esac
-			;;
-		*)
-			printf '  reserved: %s answered HTTP %s, which is neither the disabled 404 nor the responder\n' \
-				"$namespace" "$code"
-			rc=1
-			;;
-		esac
-	fi
-
-	enabled_dir="$public_root/wkd/$domain"
-	if [ -f "$enabled_dir/enabled" ] && [ ! -f "$enabled_dir/active" ]; then
-		printf '  active: %s names no active view; the next drain pass must build one\n' "$enabled_dir/enabled"
+	elif [ "$code" != "$expected" ] || [ -s "$body" ] || ! awk '
+		tolower($1) == "content-type:" && tolower($2) ~ /^application\/octet-stream\r?$/ { binary = 1 }
+		tolower($1) == "cache-control:" && tolower($2) ~ /^no-store\r?$/ { uncached = 1 }
+		END { exit !(binary && uncached) }
+	' "$headers"; then
+		printf '  reserved: %s returned HTTP %s; expected an empty binary %s with Cache-Control: no-store\n' \
+			"$namespace" "$code" "$expected"
 		rc=1
 	fi
 	return "$rc"
@@ -210,15 +205,17 @@ check() {
 		domain=${domain##*/}
 		[ "$domain" = "$platform" ] && continue
 		valid_domain "$domain" || continue
-		[ "$(jq -r '.domain // empty' "$dir")" = "$domain" ] || continue
+		if ! out=$(jq -er '.domain' "$dir") || [ "$out" != "$domain" ]; then
+			printf 'NOT READY %s\n  group record does not name this domain: %s\n' "$domain" "$dir"
+			failures=$((failures + 1))
+			continue
+		fi
 		printf '%s\n' "$domain" >>"$domains"
 	done
 	while read -r domain; do
-		if [ "$domain" != "$platform" ] && [ -f "$public_root/wkd/$domain/disabled" ]; then
-			# The operator's scoped rollback. It is a deliberate state, not a
-			# readiness failure, and the drain withdraws the marker each pass.
+		if [ -f "$public_root/wkd/$domain/disabled" ]; then
+			# Still check it so the operator can tell when it is safe to re-enable.
 			printf 'disabled %s\n' "$domain"
-			continue
 		fi
 		if out=$(ready_domain "$domain" 2>&1); then
 			printf 'ready %s\n' "$domain"
@@ -236,13 +233,18 @@ self_test() {
 	typeset fix="$tmp/self"
 	mkdir -p "$fix/bin" "$fix/dig" "$fix/curl" "$fix/store/groups" "$fix/host" "$fix/public/wkd"
 
-	# dig answers from a file per type and name; absent means an empty answer.
+	# Each fixture query reports a DNS status and any answer records.
 	cat >"$fix/bin/dig" <<'EOF'
 #!/bin/ksh
-# +short <type> <name> +time=2 +tries=1
+# +noall <type> <name> +comments +answer +time=2 +tries=1
 type=$2
 name=$3
-[ -f "$SELFTEST_DIG/$type.$name" ] && cat "$SELFTEST_DIG/$type.$name"
+status=NOERROR
+[ ! -f "$SELFTEST_DIG/status.$name" ] || status=$(cat "$SELFTEST_DIG/status.$name")
+printf ';; ->>HEADER<<- opcode: QUERY, status: %s, id: 1\n' "$status"
+if [ -f "$SELFTEST_DIG/$type.$name" ]; then
+	printf '%s. 60 IN %s %s\n' "$name" "$type" "$(cat "$SELFTEST_DIG/$type.$name")"
+fi
 exit 0
 EOF
 	# curl answers from a file per domain: code, exit status, headers and body.
@@ -265,7 +267,8 @@ done
 host=${url#https://}
 host=${host%%/*}
 cp "$SELFTEST_CURL/$host.body" "$out" 2>/dev/null || : >"$out"
-cp "$SELFTEST_CURL/$host.headers" "$headers" 2>/dev/null || : >"$headers"
+cp "$SELFTEST_CURL/$host.headers" "$headers" 2>/dev/null ||
+	printf 'Content-Type: application/octet-stream\r\nCache-Control: no-store\r\n' >"$headers"
 [ -f "$SELFTEST_CURL/$host.rc" ] && exit "$(cat "$SELFTEST_CURL/$host.rc")"
 cat "$SELFTEST_CURL/$host.code" 2>/dev/null || printf '404'
 exit 0
@@ -303,6 +306,7 @@ EOF
 	done
 	rm -f "$fix/host/pending.example.conf"
 	printf '203.0.113.9' >"$fix/dig/A.openpgpkey.other.example"
+	printf '2001:db8::9' >"$fix/dig/AAAA.openpgpkey.other.example"
 	printf '%s' '203.0.113.10' >"$fix/dig/A.kyriakon.net"
 	printf '200' >"$fix/curl/site.example.code"
 	printf 'Content-Type: text/html\r\n' >"$fix/curl/site.example.headers"
@@ -349,6 +353,7 @@ EOF
 	assert_has 'the ready group is still reported ready' 'ready parish.example' "$out"
 	assert_has 'the colliding group is named' 'NOT READY other.example' "$out"
 	assert_has 'and the exclusion the owner must publish' 'openpgpkey TXT ""' "$out"
+	assert_has 'A and AAAA records print separately' '203.0.113.9 2001:db8::9' "$out"
 	assert_has 'a missing vhost is named' 'NOT READY pending.example' "$out"
 	assert_hasnt 'the colliding group does not gate the ready one' \
 		'NOT READY parish.example' "$out"
@@ -362,14 +367,43 @@ EOF
 	assert_eq 'the apex alone is ready' 0 "$rc"
 	assert_has 'and is reported' 'ready kyriakon.net' "$out"
 
-	# A domain the operator has switched off is reported as that, not as a
-	# readiness failure, even though its DNS and vhost are absent.
-	mkdir -p "$fix/store/groups/quiet.example" "$fix/public/wkd/quiet.example"
-	printf '{"domain":"quiet.example"}\n' >"$fix/store/groups/quiet.example/group.json"
-	: >"$fix/public/wkd/quiet.example/disabled"
+	# A working enabled policy uses mixed-case HTTP headers on base awk.
+	mkdir -p "$fix/public/wkd/kyriakon.net"
+	: >"$fix/public/wkd/kyriakon.net/enabled"
+	printf '200' >"$fix/curl/kyriakon.net.code"
 	run
-	assert_eq 'a disabled scope is not a failure' 0 "$rc"
-	assert_has 'and is reported as disabled' 'disabled quiet.example' "$out"
+	assert_eq 'an enabled scope with a valid policy is ready' 0 "$rc"
+	assert_has 'an enabled scope is named' 'ready kyriakon.net' "$out"
+
+	printf '404' >"$fix/curl/kyriakon.net.code"
+	run
+	assert_eq 'an enabled scope cannot pass with a policy miss' 1 "$rc"
+	printf '200' >"$fix/curl/kyriakon.net.code"
+
+	printf 'SERVFAIL' >"$fix/dig/status.openpgpkey.kyriakon.net"
+	run
+	assert_eq 'a DNS error does not prove the advanced name is absent' 1 "$rc"
+	assert_has 'and names the resolver failure' 'returned SERVFAIL' "$out"
+	rm "$fix/dig/status.openpgpkey.kyriakon.net"
+
+	: >"$fix/public/wkd/kyriakon.net/disabled"
+	printf '404' >"$fix/curl/kyriakon.net.code"
+	run
+	assert_eq 'a disabled apex can be checked before re-enable' 0 "$rc"
+	assert_has 'and is reported as disabled' 'disabled kyriakon.net' "$out"
+
+	# A 404 from a catch-all is not evidence that the responder owns the path.
+	printf 'Content-Type: text/html\r\n' >"$fix/curl/kyriakon.net.headers"
+	run
+	assert_eq 'a bare site 404 is not a passing disabled policy' 1 "$rc"
+	rm "$fix/curl/kyriakon.net.headers"
+
+	mkdir "$fix/store/groups/broken.example"
+	printf 'broken json\n' >"$fix/store/groups/broken.example/group.json"
+	run
+	assert_eq 'a malformed group record is not silently ignored' 1 "$rc"
+	assert_has 'the malformed group is named' 'NOT READY broken.example' "$out"
+	rm -r "$fix/store/groups/broken.example"
 
 	# A namespace answered by the site is a collision, not a ready scope.
 	mkdir -p "$fix/store/groups/site.example"
@@ -377,7 +411,7 @@ EOF
 	printf '203.0.113.11' >"$fix/dig/A.site.example"
 	run
 	assert_eq 'an HTML answer is a failure' 1 "$rc"
-	assert_has 'and names the namespace collision' 'which is the site and not the responder' "$out"
+	assert_has 'and names the namespace collision' 'expected an empty binary 404' "$out"
 
 	# A TLS failure is named from curl's own status and stderr.
 	printf '1' >"$fix/curl/site.example.rc"

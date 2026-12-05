@@ -26,7 +26,7 @@
 #      records
 #   5. builds and installs the Dovecot plugin and the kyriakon-encrypt binary
 #      it runs per save
-#   6. syncs the published keyring, starts every service, creates oliver
+#   6. ensures the keyring directory, starts every service, creates oliver
 #
 # The queue-encryption key is generated once and persisted in
 # /etc/mail/queue.key (0600 root). It must stay stable: changing it makes
@@ -34,7 +34,7 @@
 
 set -euo pipefail
 
-key_seed=production
+deploy_mode=production
 
 # Everything this installs lives under /usr/local, and doas, cron and rcctl all
 # hand over a minimal PATH, so set it explicitly instead of trusting the caller.
@@ -381,13 +381,6 @@ verify_deploy_delivery() {
 		rm -rf \"\$d\"
 		exit \$rc"
 	if id oliver >/dev/null 2>&1; then
-		if [ ! -r "$probe_key" ]; then
-			printf 'encryptor probe skipped: no %s yet, so every save would fail closed.\n' \
-				"$probe_key" >&2
-			printf 'The first approved mailbox installs its key; see the clean-install\n' >&2
-			printf 'step in docs/runbook.md.\n' >&2
-			return 0
-		fi
 		if su oliver -c "$probe_cmd"; then
 			printf 'encryptor: runs as oliver and encrypted a probe message\n'
 		else
@@ -1031,7 +1024,7 @@ case "${1:-}" in
 	self_test
 	;;
 --no-git-seed=empty|--no-git-seed=restore)
-	key_seed=${1#*=}
+	deploy_mode=${1#*=}
 	shift
 	;;
 esac
@@ -1054,7 +1047,7 @@ for f in openbsd/etc/smtpd.conf openbsd/etc/httpd.conf openbsd/etc/gmid.conf \
 	scripts/setup-env.sh; do
 	[ -e "$repo_dir/$f" ] || { printf 'missing from repo_dir: %s\n' "$f" >&2; exit 1; }
 done
-case "$key_seed" in
+case "$deploy_mode" in
 production) ;;
 *) [ -f "$repo_dir/scripts/seed-keyring.sh" ] || die "missing from repo_dir: scripts/seed-keyring.sh" ;;
 esac
@@ -1068,7 +1061,7 @@ need_packages "$repo_dir/openbsd/packages.tsv" deploy-mail.sh
 
 # Check restored authority before any mail or web service starts. An isolated
 # rebuild must already have run rehearsal.sh before the control deploy.
-case "$key_seed" in
+case "$deploy_mode" in
 empty)
 	KYRIAKON_ENV=/dev/null STORE_ROOT="$store_root" KEYRING_DIR="$keyring_dir" \
 		KYRIAKON_PASSWD=/etc/passwd RECOVERY_OWNER=root \
@@ -1236,7 +1229,7 @@ install -m 0644 "$repo_dir/openbsd/etc/acme-client.conf" /etc/acme-client.conf
 install -m 0644 "$repo_dir/openbsd/etc/newsyslog.conf" /etc/newsyslog.conf
 start_service httpd
 
-if [ "$key_seed" = production ]; then
+if [ "$deploy_mode" = production ]; then
 # acme-client exits 0 on change, 2 when the certificate is already current.
 # The mail certificate is fatal: smtpd and Dovecot do not start without it.
 acme_rc=0
@@ -1253,7 +1246,7 @@ for f in /etc/ssl/mail.kyriakon.net.fullchain.pem /etc/ssl/private/mail.kyriakon
 	[ -s "$f" ] || { printf 'missing certificate file: %s\n' "$f" >&2; exit 1; }
 done
 
-if [ "$key_seed" = production ]; then
+if [ "$deploy_mode" = production ]; then
 
 # The landing site's certificate is issued here because this script is what
 # installs httpd.conf, and the site's vhosts reference it. A failure warns
@@ -1505,7 +1498,7 @@ queue_key_ensure "$queue_key_file" || exit 1
 platform_domain=kyriakon.net
 mail_domains_table=/etc/mail/mail_domains
 virtuals_table=/etc/mail/virtuals
-if [ "$key_seed" != restore ]; then
+if [ "$deploy_mode" != restore ]; then
 if [ -s "$mail_domains_table" ]; then
 	require_mail_domains "$mail_domains_table" "$platform_domain" || exit 1
 	printf 'kept existing %s\n' "$mail_domains_table"
@@ -1590,7 +1583,7 @@ abuse: oliver
 dmarc: oliver
 admin: oliver+Admin
 hello: oliver"
-if [ "$key_seed" = production ]; then
+if [ "$deploy_mode" = production ]; then
 # Fed to each loop through a here-document rather than a here-string. OpenBSD's
 # /bin/ksh is pdksh-derived and has no `<<<`, which fails at parse time with
 # "syntax error: `< ' unexpected" and takes the whole deploy down with it. The
@@ -1651,7 +1644,7 @@ EOF
 mail_from_table=/etc/mail/mail_from
 mail_table regenerate "$mail_from_table" /etc/passwd "$virtuals_table" "$platform_domain" || exit 1
 printf 'mail_from: %s entries\n' "$(grep -c . "$mail_from_table" || true)"
-elif [ "$key_seed" = empty ]; then
+elif [ "$deploy_mode" = empty ]; then
 	[ -e /etc/mail/mail_from ] || install -m 0644 /dev/null /etc/mail/mail_from
 fi
 
@@ -1734,7 +1727,7 @@ if [ ! -s "$dkim_key" ]; then
 	chmod 0600 "$dkim_key"
 	printf 'generated %s\n' "$dkim_key"
 fi
-if [ "$key_seed" = production ]; then
+if [ "$deploy_mode" = production ]; then
 dkim_pub=$(openssl rsa -in "$dkim_key" -pubout -outform DER | openssl base64 -A)
 # The selector comes from the filter line, not a literal: after a rotation -s
 # names the new selector and the old one is published only until its messages
@@ -1870,7 +1863,7 @@ printf 'installed /etc/mail/nospamd (%s networks)\n' "$(grep -c . /etc/mail/nosp
 # add-user.sh, which forces /sbin/nologin because standard-tier accounts must
 # not have one. The Maildir is what the mail stack needs, and it is created
 # either way.
-if [ "$key_seed" = production ]; then
+if [ "$deploy_mode" = production ]; then
 say "account oliver"
 if id oliver >/dev/null 2>&1; then
 	printf 'account exists: oliver\n'
@@ -1990,7 +1983,7 @@ for s in dovecot smtpd httpd spamd inetd; do
 	printf '%-18s %s\n' "$s" "$(rcctl check "$s" 2>&1 || true)"
 done
 
-verify_deploy_delivery "$key_seed" /etc/passwd
+verify_deploy_delivery "$deploy_mode" /etc/passwd
 
 # The daemon being up says nothing about whether greylisting is on: the switch is
 # the pf divert, which this script must not apply. Report which state the box is
@@ -2028,7 +2021,7 @@ else
 	printf 'greylist exemption: OFF - senders that rotate their IP will be deferred until they give up.\n'
 	printf '                    Apply it with: doas ksh scripts/pf-apply.sh\n'
 fi
-if [ "$key_seed" = production ]; then
+if [ "$deploy_mode" = production ]; then
 printf 'MX:   %s\n' "$(dig +short @ns1.he.net kyriakon.net MX)"
 printf 'mail: %s %s\n' "$(dig +short @ns1.he.net mail.kyriakon.net A)" \
 	"$(dig +short @ns1.he.net mail.kyriakon.net AAAA)"
@@ -2046,7 +2039,7 @@ fi
 
 
 # The operator setup instructions below belong to the production deploy only.
-if [ "$key_seed" != production ]; then
+if [ "$deploy_mode" != production ]; then
 	printf 'isolated mail stack is up; see the recovery runbook for fixture checks\n'
 	exit 0
 fi

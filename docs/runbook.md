@@ -223,7 +223,7 @@ These procedures name the pieces that exist at this commit, and mark the ones th
   `/home` carries user quotas only, since every account has its own group of the same name. The boot-time check in `/etc/rc` runs `quotaon -a` without that restriction, so it prints one line about the missing `/home/quota.group` on every boot before it reports user quotas turned on. That line is expected, and it is the only place it appears, because `--enable` passes `-u` and stays quiet.
 - Per-member certificates and the queue that holds them against the Let's Encrypt refill rate are decided in #166 and not built. A member's own vhost has no certificate to serve yet.
 - The offline copy of the backup repository is #109 and #116, both open.
-- The keyring drift check, the drain health signal, the snapshot-recency signal and the root filesystem signal are built and deployed by `scripts/deploy-mail.sh` with the cron lines from `scripts/cron-apply.sh`.
+- `scripts/deploy-mail.sh` installs `check-keyring-inventory.sh`. `scripts/cron-apply.sh` schedules it and removes the retired Git drift job. The off-box collector is `scripts/collect-key-inventory.sh`.
 
 ## Provision a member
 
@@ -455,15 +455,15 @@ The release also deletes the tracked `keys/` files and `.github/workflows/auto-m
 
 The platform serves direct WKD under `https://<domain>/.well-known/openpgpkey`. Two kinds of scope answer there: the apex `kyriakon.net`, which covers eligible individual mailboxes and their approved aliases, and each hosted group domain, which covers the addresses that route into its mailboxes. `kyriakon-control-static` is the responder, httpd hands it the reserved path, and `scripts/provision-group-web.sh` writes the same two location blocks into every generated group vhost.
 
-A scope is off until a root-owned marker exists at `/home/www/wkd/<domain>/enabled`. The apex marker is the release switch for the whole platform: while it is absent every hosted domain is off and the namespace answers 404. When it is present the drain publishes the apex and each hosted domain whose own readiness passes. A per-domain `disabled` marker at `/home/www/wkd/<domain>/disabled` withdraws that domain's `enabled` marker on the next pass and leaves its neighbours alone. Removing the apex `enabled` marker disables everything. `/.well-known/openpgpkey` stays reserved in every state, so a rollback returns a known miss rather than member content.
+The apex `enabled` marker at `/home/www/wkd/kyriakon.net/enabled` is the release switch: without it, every scope answers 404. When it is present, the drain publishes the apex and each hosted domain whose own readiness passes. A root-owned `disabled` file at `/home/www/wkd/<domain>/disabled` makes only that domain answer 404, including the apex. The drain removes the scope's active view and leaves the release switch in place. The WKD namespace stays reserved in every state.
 
 The drain rebuilds a domain from the delivery keyring, the exact `/etc/mail/virtuals` routes and the applied account or group records. It writes a new generation, then moves the `active` pointer. The responder refuses an answer whose key or route changed during the lookup, so an interrupted pass cannot serve a stale view. A signed identity refresh batch adds addresses to one mailbox; a batch that no longer matches the delivery key or the mailbox instance is withheld.
 
-The support boundary is narrow. Direct WKD answers an eligible `@kyriakon.net` address, or an address that routes into a hosted mailbox and appears in that key's User IDs. It does not answer arbitrary aliases, forwarding targets, a suspended or lapsed mailbox, or a domain with no generated vhost. It serves the current delivery key only, never an old one. GnuPG and Thunderbird are the tested clients. A client that implements only advanced WKD will not use these answers, because the platform keeps `openpgpkey.<domain>` out of DNS.
+Direct WKD answers an eligible `@kyriakon.net` address or a hosted address that routes into an approved mailbox and appears in the key's User IDs. Suspension and lapse do not withhold an otherwise eligible key while inbound mail continues. Bare SMTP fallback routes, aliases without an approved matching User ID, and domains hosted elsewhere do not qualify. WKD serves only the current key. Clients that use only advanced WKD will not use these answers.
 
 `scripts/check-wkd-readiness.sh` reports the facts that decide one domain: apex DNS, TLS, the generated vhost and the reserved namespace. A group that fails is reported and the others are still checked. Run it before enabling a scope:
 
-	doas ksh /root/bin/check-wkd-readiness.sh
+	doas ksh /usr/local/src/kyriakon-infra/scripts/check-wkd-readiness.sh
 
 The apex zone excludes the advanced name with `openpgpkey IN TXT ""` in `openbsd/etc/nsd/kyriakon.net.zone`. A hosted domain belongs to the customer. If its zone carries a wildcard, `openpgpkey.<domain>` resolves to the box, the readiness check reports the collision, and the owner must publish an explicit `openpgpkey TXT ""` node or remove the wildcard before that scope is enabled.
 
@@ -474,26 +474,26 @@ This is the operator's order for the release that turns on ready apex routes and
 1. Confirm the pre-release evidence and a fresh backup. The isolated OpenBSD record must name the candidate revision, fixture domains, GnuPG and Thunderbird versions, expected fingerprints, the restore snapshot and the failure and rollback results. Then record a new successful production snapshot from `scripts/backup.sh` and keep its id.
 
 		doas ksh /root/bin/backup.sh
-		doas restic snapshots --latest 1
+		doas ksh /root/bin/backup.sh --retention-inventory
 
-2. Confirm the monitoring jobs are ready. `scripts/check-keyring-inventory.sh` must have run at 04:15 and written `/var/db/kyriakon/key-inventory.json`; `scripts/collect-key-inventory.sh` must have accepted a complete report; the dead-man's-switch URLs are set. A missing report is a reason to stop, not to continue.
-
-		doas ksh /root/bin/check-keyring-inventory.sh
-		doas tail -n 1 /home/operator/.kyriakon-key-inventory/history.jsonl
+2. Confirm the monitoring jobs are ready. On the mail host, run `/root/bin/check-keyring-inventory.sh` and check that `/var/db/kyriakon/key-inventory.json` is complete and current. On the operator host, check that the collector's `last-good.json` has the same `observed_at` and `complete: true`. Check that both jobs have their own liveness checks. A missing or stale report blocks the release. `history.jsonl` records changes only, so its last row does not prove collection ran today.
 
 3. Run the readiness check for every domain and act on it.
 
-		doas ksh /root/bin/check-wkd-readiness.sh
+		doas ksh /usr/local/src/kyriakon-infra/scripts/check-wkd-readiness.sh
 
-   A domain marked `NOT READY` stays off. Fix its DNS, certificate or vhost, or leave it out of this release. One failing group does not block the others.
+   If the apex is not ready, stop. If an advanced name resolves, record the collision on the release tracker and resolve it before enabling that domain. For each group marked `NOT READY`, create its `disabled` marker using the scoped rollback command below before turning on the release switch. One failing group does not block the others.
 
 4. Deploy the reviewed release through the normal path. This installs the control plane, ensures the keyring directory, installs the readiness check and removes the retired publisher and drift check from the box.
 
-		doas ksh /usr/local/src/kyriakon-infra/scripts/deploy-control.sh
-		doas ksh /usr/local/src/kyriakon-infra/scripts/deploy-mail.sh
-		doas ksh /usr/local/src/kyriakon-infra/scripts/cron-apply.sh
+		cd /usr/local/src/kyriakon-infra
+		doas ksh scripts/deploy.sh --check
+		doas ksh scripts/deploy.sh
+		doas ksh scripts/cron-apply.sh
 
-5. Enable the apex scope, and only the groups the readiness check called ready. The apex marker is the release switch; the drain writes a ready group's marker itself. Re-run the drain and watch for a journal failure.
+   Apply the reviewed manual steps printed by `deploy.sh` before recording the deploy.
+
+5. Re-run readiness from `/root/bin/check-wkd-readiness.sh` against the installed routes. Keep unready scopes disabled. Turn on the release switch only if the apex is ready, then run the drain and check its journal.
 
 		doas install -d -o root -g wheel -m 0755 /home/www/wkd/kyriakon.net
 		doas install -o root -g wheel -m 0644 /dev/null /home/www/wkd/kyriakon.net/enabled
@@ -504,6 +504,7 @@ This is the operator's order for the release that turns on ready apex routes and
 
 		dig +short kyriakon.net A
 		dig +short kyriakon.net AAAA
+		openssl s_client -connect kyriakon.net:443 -servername kyriakon.net -verify_hostname kyriakon.net -verify_return_error </dev/null
 		dig +short openpgpkey.kyriakon.net A
 		dig +short openpgpkey.kyriakon.net AAAA
 		curl -sS -o /dev/null -w '%{http_code}\n' https://kyriakon.net/.well-known/openpgpkey/policy
@@ -512,21 +513,19 @@ This is the operator's order for the release that turns on ready apex routes and
 
    Expect an apex address, no advanced-name address, `200` on the empty policy, `404` for the known miss, and the ordinary landing page unchanged. For an eligible address that already exists, fetch its hash and confirm the served primary fingerprint against the account record without changing the mailbox.
 
-7. Confirm the scheduled jobs are on their normal clock: the backup at 02:30, the local inventory at 04:15, and the off-box collector at 04:20. Both drift jobs are the local inventory and the off-box collector; there is no Git comparison any more.
-
-		doas crontab -l | grep -E 'backup|key-inventory|check-keyring'
-		crontab -l | grep -E 'collect-key-inventory'
+7. Check root's crontab on the mail host and the collector's crontab on the operator host. After the next scheduled run, verify the 02:30 snapshot, the 04:15 on-box report, and the collector's 04:20 acceptance in `last-good.json`. The schedule alone does not prove the jobs ran.
 
 8. Retire the publisher credentials using "Retiring the Git key publisher at cutover" above, and remove the box's old token. Do not do this before the checks above pass.
 
-Scoped rollback. To turn off one domain, create its marker and run the drain. Its `enabled` marker and `active` view go; the site, mail and every other domain keep running.
+Scoped rollback. Create a disable marker for the affected domain, then run the drain to remove its active view. This also works for the apex without disabling hosted groups. Remove the disable marker only after the drain has cleared the old view and readiness passes, then run the drain again.
 
+		doas install -d -o root -g wheel -m 0755 /home/www/wkd/<domain>
 		doas install -o root -g wheel -m 0644 /dev/null /home/www/wkd/<domain>/disabled
 		doas /usr/local/sbin/kyriakon-control-drain --config /etc/kyriakon/onboard/drain.toml
 
 Global rollback. If stale answers could belong to more than one domain, remove the apex marker. That turns every scope off. Keep the generated vhosts and the httpd location blocks in place, so `/.well-known/openpgpkey` stays reserved and answers 404 until the fault is understood.
 
-		doas rm /home/www/wkd/kyriakon.net/enabled
+		doas rm -f /home/www/wkd/kyriakon.net/enabled /home/www/wkd/kyriakon.net/active
 		doas /usr/local/sbin/kyriakon-control-drain --config /etc/kyriakon/onboard/drain.toml
 
 Rollback never restores Git publication or seeding. A key already imported by a correspondent cannot be withdrawn. Delivery keys come from the encrypted backup and the local keyring only. The old wording in the shared project proposal, in `docs/planning/specs/phase-1-foundations.md`, `own-domain-tier.md`, `signup-and-account-page.md` and `data-subject-requests.md`, and in the research notes `government-threat-actor.md`, `organisation-accounts.md` and `per-account-enforcement.md` still describes the Git-published set; align that wording at cutover rather than rewriting proposal history in this release.
@@ -877,7 +876,7 @@ For a rebuild, pin the full restic snapshot ID. Keep mail and web daemons stoppe
 1. Copy the collector's current `last-good.json` as `/root/last-good.json`. Check that the collection is current. This is a fingerprint observation, not approval and not evidence of address ownership.
 2. Obtain a separate `/root/recovery-manifest.json` from an operator who checked current routes, account and group instances, key approvals, accepted refreshes and pending intents against independent records. Run `doas env RESTORE_SNAPSHOT_ID=<id> ksh scripts/seed-keyring.sh --attest /root/recovery-manifest.json` on that checked authority, then transfer the manifest securely. An attestation expires after 24 hours. Do not attest from the snapshot under test or from the collector report. The manifest holds digests, not certificates or account payloads. If current authority cannot be established, stop.
 
-A clean install has no delivery key for the operator mailbox yet, so `deploy-mail.sh` skips its encryptor probe and reports that saves fail closed. The operator account's normal approval installs the key before mail is accepted; do not take one from Git history or another box.
+The isolated empty mode does not configure an operator mailbox. For a new production operator mailbox, the reserved login `oliver` cannot use member approval. Before the normal mail deploy, stage its independently verified public key as `/etc/kyriakon/keys/oliver.asc` and its independently verified primary fingerprint as `/etc/kyriakon/operator-key.fingerprint`, both root-owned and mode `0644`. Do not obtain either from Git history. On an upgrade, keep the existing verified key and pin; a missing or unusable key fails the deploy's encryption probe.
 
 Stop and disable the affected services on the isolated box before restoring. With read-only restic credentials, run:
 

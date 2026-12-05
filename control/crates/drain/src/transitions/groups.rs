@@ -434,9 +434,7 @@ pub async fn provision_group(
     )
     .await?;
 
-    // Every account and its keyring entry first. The public publish is a network
-    // call to the forge, and it runs in a second loop so a forge outage cannot
-    // stand between a mailbox and the account that delivers to it.
+    // Install the delivery key before creating its mailbox.
     for mailbox in &intent.mailboxes {
         if let Some(mine) = keys.get(mailbox) {
             publish_mail_keys(cfg, mailbox, mine).await?;
@@ -857,11 +855,8 @@ pub(super) async fn hold_name(store: &Store, username: &str) -> Result<(), Trans
         .map_err(Transitions::from)
 }
 
-/// Close one mailbox through the same five steps `delete_account` takes, so a
-/// name reused after the hold can publish again and the two paths cannot
-/// disagree about what a closed account is. Shared by a mailbox leaving a group
-/// and a whole group going. The caller removes the virtual entry first, because
-/// it is the one that knows which table line belongs to the account.
+/// Close one mailbox through the same steps as `delete_account`. The caller
+/// drops the virtual route first: it knows which line belongs to the account.
 async fn close_mailbox(
     cfg: &DrainConfig,
     store: &Store,
@@ -1283,9 +1278,7 @@ pub async fn group_address(
             // What this pass actually closes. A mistyped name that is neither in
             // the group nor on the box closes nothing, so it must not start a
             // ninety-day hold either. A hold is what a retry has left after a
-            // pass removed the record and the account but failed the unpublish,
-            // so the close steps run again rather than settling over a key still
-            // published.
+            // pass removed the account but could not remove its delivery key.
             let closing = in_group(&intent.mailbox)
                 || store.account(&intent.mailbox).await?.is_some()
                 || account_on_box(cfg, &intent.mailbox)?

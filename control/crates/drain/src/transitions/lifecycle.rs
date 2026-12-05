@@ -2175,10 +2175,8 @@ pub async fn delete_account(
     // lifecycle's journal line. Without it a second account with the same name
     // would read as already deleted.
     let Some(account) = account else {
-        // The record has gone: a retry after a partial pass, or a name that is
-        // not here. Only the publication cleanup can be left, and every step is
-        // safe over an already-absent path. A pending journal line is the one
-        // retry that can also record completion.
+        // A partial pass can leave local cleanup after the record is gone.
+        // Only a pending journal entry can record completion.
         let id = journal.pending_delete_for(username);
         // Boxed for the same reason the sweep's call is: `delete_account` is
         // awaited from the drain's own future.

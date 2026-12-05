@@ -260,6 +260,51 @@ fn the_page_close_and_the_console_delete_end_in_the_same_transition() {
     assert!(again.status.success(), "{}", body(&again));
 }
 
+#[test]
+fn a_failed_local_key_removal_is_finished_by_a_later_pass() {
+    let fix = Fix::new("erasure-key-retry");
+    approved_paid(&fix, "secretary", "cash");
+    fake_delete_user(&fix);
+    fix.mail_key("secretary", "the box's copy of the mail key");
+    fix.file_close("secretary");
+    assert!(fix.drain().status.success());
+    let mut account = fix.account("secretary");
+    account["closing_until"] = json!(kyriakon_control_core::util::date_after_days(-1));
+    fix.write_account("secretary", &account);
+
+    let key = fix.dir.join("keyring/secretary.asc");
+    let saved = fix.dir.join("saved-key");
+    std::fs::rename(&key, &saved).unwrap();
+    // A directory makes unlink fail even when the fixture runs as root.
+    std::fs::create_dir(&key).unwrap();
+    let out = fix.drain();
+    assert!(out.status.success(), "{}", body(&out));
+    assert!(!fix.dir.join("store/accounts/secretary").exists());
+    assert!(!fix.passwd_file().contains("secretary:"));
+    let erasure_recorded = |outcome: &str| {
+        fix.journal().lines().any(|line| {
+            let line: Value = serde_json::from_str(line).unwrap();
+            line["kind"] == "delete" && line["outcome"] == outcome
+        })
+    };
+    assert!(erasure_recorded("applying"));
+    assert!(!erasure_recorded("applied"));
+
+    std::fs::remove_dir(&key).unwrap();
+    std::fs::rename(&saved, &key).unwrap();
+    fix.age_failures();
+    let out = fix.drain();
+    assert!(out.status.success(), "{}", body(&out));
+    assert!(!key.exists());
+    assert!(erasure_recorded("applied"));
+    assert_eq!(
+        fix.scripts_log()
+            .matches("delete-user.sh secretary")
+            .count(),
+        1
+    );
+}
+
 /// Closing a card-paying account stops the subscription when the closure is
 /// filed, and the deletion that follows sends no second cancel.
 #[test]
