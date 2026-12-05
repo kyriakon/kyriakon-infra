@@ -102,6 +102,11 @@ runtime() {
 		stage "$root" "$(command -v "$cmd")"
 	done
 	stage "$root" /usr/bin/printf
+	# install -d sets the mode of the leaf only, so with umask 077 the
+	# intermediate /usr and /usr/local are 0700. Root can still traverse them
+	# and the LDA's nobody cannot, which reads as an exec denial on a file that
+	# is 0755.
+	chmod 0755 "$root/usr" "$root/usr/local" 2>/dev/null || true
 	jail "$root" /bin/ksh -c 'cat /dev/null && : > /dev/null' || return 1
 	cp "$repo/scripts/backup.sh" "$repo/scripts/lib.sh" "$repo/scripts/seed-keyring.sh" \
 		"$repo/scripts/check-keyring-inventory.sh" "$root/rehearsal/"
