@@ -23,4 +23,4 @@ jobs:
           run: |
             set -eu
             uname -a
-            ksh docs/planning/research/publishing-vm-1243/quota.sh
+            ksh docs/planning/research/publishing-vm-1243/receive.sh
