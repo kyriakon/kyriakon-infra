@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
-      WKD_CANDIDATE_REVISION: 91c790e923c097f03642765ef4e23a926f75e40e
+      WKD_CANDIDATE_REVISION: 380ab0cd9454898ddedc4bfd797ed0329244a721
       # This action pins AnyVM 0.7.4, whose slirp subnet is 192.168.122.0/24.
       WKD_COLLECTOR_HOST: 192.168.122.2
     steps:
@@ -47,7 +47,7 @@ jobs:
           nat: '41667:41667'
           run: |
             set -eu
-            printf 'Release source: %s; harness: %s\n' "$WKD_CANDIDATE_REVISION" "$(git rev-parse HEAD)"
+            printf 'Release source: %s; harness: %s\n' "$WKD_CANDIDATE_REVISION" "$GITHUB_SHA"
             printf 'Guest: OpenBSD %s\n' "$(uname -r)"
             test ! -d keys
             ksh scripts/install-packages.sh --ci
@@ -82,7 +82,7 @@ jobs:
               exit 1
             fi
             failed=0
-            route -T 66 exec ksh scripts/verify-hosting.sh --rehearse-wkd || failed=1
+            route -T 66 exec ksh scripts/verify-hosting.sh --rehearse-wkd
             route -T 66 exec env RUST_MIN_STACK=16777216 cargo test --offline --locked --release \
               --manifest-path control/Cargo.toml -p kyriakon-control-core -p kyriakon-control-drain \
               -p kyriakon-control-handler -p kyriakon-control-static --lib wkd || failed=1
