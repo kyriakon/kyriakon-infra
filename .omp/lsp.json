@@ -6,7 +6,9 @@
         "rust-analyzer": {
           "linkedProjects": [
             "control/Cargo.toml",
-            "kyriakon-encrypt/Cargo.toml"
+            "keygen/Cargo.toml",
+            "kyriakon-encrypt/Cargo.toml",
+            "mailparse/Cargo.toml"
           ]
         }
       }
