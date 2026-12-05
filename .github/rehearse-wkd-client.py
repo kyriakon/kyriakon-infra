@@ -127,12 +127,18 @@ def decrypt_both(drain, address, client, ciphertext, plaintext):
 def prove_gnupg(work, drain, cases):
     home = work / "gpg"
     home.mkdir(mode=0o700)
-    (home / "dirmngr.conf").write_text("no-use-tor\nstandard-resolver\nresolver-timeout 5\nconnect-timeout 5\n")
+    log = home / "dirmngr.log"
+    (home / "dirmngr.conf").write_text(
+        f"no-use-tor\nstandard-resolver\nresolver-timeout 5\nconnect-timeout 5\nverbose\nlog-file {log}\n")
     for case in cases:
         address = case["address"]
         mail = f"<{address}>"
         locate = ("--auto-key-locate", "clear,wkd", "--locate-external-keys")
-        gpg(home, *locate, address)
+        try:
+            gpg(home, *locate, address)
+        except RuntimeError as error:
+            detail = "\n".join(log.read_text(errors="replace").splitlines()[-16:]) if log.exists() else "no dirmngr log"
+            raise RuntimeError(f"{error}\n{detail}") from error
         listing = gpg(home, "--with-colons", "--fingerprint", "--list-keys", mail).stdout.decode()
         rows = [row.split(":") for row in listing.splitlines()]
         require([r[4] for r in rows if r[0] == "pub"] == [case["fpr"][-16:]] and
@@ -203,8 +209,17 @@ const [cases, done] = arguments;
   await waitFor(() => id("keyAssistant").open && issues().length === cases.length,
     "Key Assistant did not show missing recipients");
   doc.querySelector('#mainView [data-l10n-id="openpgp-key-assistant-discover-online-button"]').click();
-  await waitFor(() => !id("mainView").hidden && issues().filter(r => r.querySelector("button")).length === cases.length,
-    "Key Assistant online discovery did not find both recipients");
+  try {
+    await waitFor(() => !id("mainView").hidden && issues().filter(r => r.querySelector("button")).length === cases.length,
+      "Key Assistant online discovery did not find both recipients");
+  } catch (error) {
+    const { EnigmailWkdLookup } = pgp("wkdLookup");
+    const direct = await Promise.all(cases.map(async ({address, url}) => ({
+      address, bytes: (await EnigmailWkdLookup.downloadKey(url))?.length ?? 0,
+      candidates: (await EnigmailKeyRing.getEncryptionKeyMeta(address)).map(key => key.readiness)
+    })));
+    throw new Error(`${error.message}: ${JSON.stringify(direct)}`);
+  }
 
   const encrypted = [];
   for (const {address, fpr, url, plaintext} of cases) {
@@ -321,6 +336,14 @@ def main(work, drain):
     require(len({case["fpr"] for case in cases}) == len(DOMAINS), "fixture fingerprints are not distinct")
     errors = []
     with fixture_resolver(work):
+        for case in cases:
+            domain = case["address"].split("@")[1]
+            addresses = {entry[4][0] for entry in socket.getaddrinfo(domain, 443, type=socket.SOCK_STREAM)}
+            require(addresses == {"127.0.0.1"}, f"unexpected fixture apex DNS for {domain}: {addresses}")
+            result = command("curl", "-q", "--noproxy", "*", "--cacert", work / "ca.crt",
+                             "--fail", "--silent", "--show-error", "--max-time", "5", case["url"])
+            require(result.stdout, f"trusted HTTPS returned an empty key for {case['address']}")
+            print(f"Trusted direct HTTPS {case['address']}: {len(result.stdout)} bytes; expect {case['fpr']}", flush=True)
         for prove in (prove_gnupg, prove_thunderbird):
             try:
                 prove(work, drain, cases)

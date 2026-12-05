@@ -75,13 +75,14 @@ runtime() {
 	install -d -m 0755 "$root" "$root/dev" "$root/root" "$root/rehearsal"
 	mkdir -m 0700 "$root/rehearsal/gpg"
 	install -d -m 1777 "$root/tmp"
-	(cd "$root/dev" && /bin/sh /dev/MAKEDEV null random)
+	(cd "$root/dev" && /bin/sh /dev/MAKEDEV std random)
 	install -d -m 0755 "$root/usr/libexec"
 	install -m 0755 /usr/libexec/ld.so "$root/usr/libexec/ld.so"
-	for cmd in ksh sh awk cat chmod chown cksum cmp cut date dirname env find grep hostname id install join \
-		jq mkdir mktemp mv rm sed sha256 sort stat gpg gpgconf gpg-agent; do
+	for cmd in ksh sh awk cat chmod chown cksum cmp cp cut date dirname env find grep hostname id install join \
+		jq mkdir mktemp mv rm sed sha256 sort stat tr wc gpg gpgconf gpg-agent; do
 		stage "$root" "$(command -v "$cmd")"
 	done
+	stage "$root" /usr/bin/printf
 	cp "$repo/scripts/backup.sh" "$repo/scripts/lib.sh" "$repo/scripts/seed-keyring.sh" \
 		"$repo/scripts/check-keyring-inventory.sh" "$root/rehearsal/"
 	cp -R "$repo/scripts/lib" "$root/rehearsal/lib"

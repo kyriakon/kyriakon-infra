@@ -377,7 +377,7 @@ group_record() {
 }
 
 group_http_answer() {
-	typeset domain=$1 hash=$2 status=$3 label=$4 expect=${5:-} actual
+	typeset domain=$1 hash=$2 status=$3 label="$4" expect="${5:-}" actual
 	typeset port=${WKD_REHEARSAL_GROUP_PORT:-}
 	[ -n "$port" ] || return 0
 	actual=$(curl --noproxy '*' -ksS --max-time 5 \
@@ -402,7 +402,7 @@ group_http_answer() {
 # marker, active pointer and entry must agree with the answer the responder
 # would give.
 group_answer() {
-	typeset domain=$1 hash=$2 want=$3 expected=${4:-} where=${5:-} got=no
+	typeset domain=$1 hash=$2 want=$3 expected="${4:-}" where="${5:-}" got=no
 	typeset dir="$group_public/wkd/$domain" gen='' actual
 	if [ -f "$dir/enabled" ] && [ -f "$dir/active" ]; then
 		gen=$(jq -er '.generation' "$dir/active" 2>/dev/null) || gen=''
