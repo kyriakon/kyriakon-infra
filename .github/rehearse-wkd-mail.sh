@@ -39,8 +39,11 @@ prove_restored_mail() {
 	stage "$restored" /usr/libexec/mail.lmtp
 	stage "$restored" /usr/local/sbin/dovecot
 	stage "$restored" /usr/local/bin/doveconf
-	for bin in anvil auth config dns-client imap imap-login indexer indexer-worker ipc lmtp log stats; do
-		stage "$restored" "/usr/local/libexec/dovecot/$bin"
+	# Dovecot validates helpers for its default services at startup,
+	# including the health-check script even with only IMAP and LMTP enabled.
+	for bin in /usr/local/libexec/dovecot/*; do
+		[ -f "$bin" ] || continue
+		stage "$restored" "$bin"
 	done
 	stage "$restored" /usr/local/lib/dovecot/libssl_iostream_openssl.so
 	stage "$restored" "$encrypt" /usr/local/sbin/kyriakon-encrypt

@@ -54,10 +54,11 @@ cleanup() {
 	while IFS= read -r root; do
 		jail "$root" gpgconf --kill all 2>/dev/null || true
 	done < "$jail_roots"
-	while IFS= read -r path; do
+	# A restored tree can have its own /dev mount. Unmount children first.
+	tail -r "$mfs_mounts" | while IFS= read -r path; do
 		umount "$path" 2>/dev/null || umount -f "$path" 2>/dev/null ||
 			printf 'WKD restore: could not unmount %s\n' "$path" >&2
-	done < "$mfs_mounts"
+	done
 	rm -rf "$work"
 }
 trap 'cleanup' EXIT
