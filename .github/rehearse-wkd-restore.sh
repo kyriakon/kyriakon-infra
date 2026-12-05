@@ -148,6 +148,10 @@ stage_source() {
 	install -d -m 0755 "$source/home/www/wkd" "$source/etc/kyriakon/keys" "$source/etc/onboard" \
 		"$source/etc/ssh/authorized_keys" "$source/etc/gmid.d" "$source/etc/acme-client.d" \
 		"$source/etc/mail/dkim" "$source/var/db/kyriakon-acme-queue" "$store"
+	# install -d fixes the leaf only; umask 077 leaves /etc and /etc/kyriakon
+	# 0700. unveil reports a path it cannot traverse as ENOENT, so the member
+	# encryptor would fail to find its keyring inside the restored jail.
+	chmod 0755 "$source/etc" "$source/etc/kyriakon"
 	install -d -m 0755 "$store/accounts" "$store/groups" "$store/intents" "$store/sessions" \
 		"$store/wkd-refresh" "$store/rates" "$store/mail/new" "$store/bounce/new"
 	cp -R "$fixture/group-tree/httpd.d" "$source/etc/httpd.d"
@@ -515,6 +519,12 @@ printf 'From: sender@delivery.fixture\r\nTo: %s\r\nSubject: recovery rehearsal\r
 	"$recipient" "$marker" > "$work/message"
 probe_jail_exec "$restored" '' || fail 'the restored tree cannot execute a staged binary as root'
 probe_jail_exec "$restored" nobody || fail 'the restored tree cannot execute a staged binary as nobody'
+printf 'WKD probe: restored keyring on the host:\n' >&2
+ls -ld "$restored/etc/kyriakon" "$restored/etc/kyriakon/keys" >&2 2>&1 || true
+ls -l "$restored"/etc/kyriakon/keys/*.asc >&2 2>&1 || true
+printf 'WKD probe: restored keyring inside the jail as nobody:\n' >&2
+chroot -u nobody "$restored" /bin/ksh -c \
+	'ls -ld /etc /etc/kyriakon /etc/kyriakon/keys; ls -l /etc/kyriakon/keys' >&2 2>&1 || true
 expected_route=$(awk -v addr="$recipient:" '$1 == addr { print $2 }' "$restored/etc/mail/virtuals")
 [ "$expected_route" = "$mailbox" ] || fail 'delivered fixture alias did not resolve from restored virtuals'
 expect 0 restored-inbound-dovecot env -i PATH="$PATH" /usr/sbin/chroot -u nobody "$restored" \
