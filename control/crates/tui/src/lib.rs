@@ -2164,13 +2164,12 @@ mod tests {
         let text = prompt(&mail, 0, 1);
         for expected in [
             "MAKING A KEY",
-            "a step for anyone who wants a website",
             "THE RECOVERY PHRASE",
             "THUNDERBIRD ON A DESKTOP",
             "A KEY AT A TERMINAL",
             "gpg --default-preference-list",
-            "sftp on port 22",
-            "git on port 2222",
+            "SFTP on port 22",
+            "Git over SSH on port 2222",
             "THE UPLOAD KEY",
             "ssh-keygen -t ed25519",
         ] {
@@ -2183,8 +2182,7 @@ mod tests {
         );
     }
 
-    /// The upload-key page prints its own section, because the walkthrough
-    /// presents the upload key as a step for anyone who wants a website.
+    /// The upload-key page carries the upload instructions without the mail walkthrough.
     #[test]
     fn the_upload_key_page_prints_its_own_step() {
         let list = question_list();
@@ -2200,7 +2198,7 @@ mod tests {
         assert!(!text.contains("THUNDERBIRD ON A DESKTOP"), "{text}");
         assert!(!text.contains("Android"), "{text}");
         assert!(
-            !text.contains("# Making a key") && !text.contains("Your account has two keys"),
+            !text.contains("MAKING A KEY") && !text.contains("THE RECOVERY PHRASE"),
             "the upload page carries only its own section: {text}"
         );
     }

@@ -1,6 +1,6 @@
 # Privacy notice
 
-This notice says what personal data kyriakon.net holds, why it holds it, how long it keeps it, and what you can ask it to do. It covers both a free account and a paid one.
+This notice explains what personal data we hold, why we hold it, how long we keep it and what you can ask us to do. It applies whether you pay for your account or use it without charge.
 
 ## Who is responsible for your data
 
@@ -18,28 +18,30 @@ Article 6 of the UK GDPR requires a lawful basis for each purpose, and the same 
 
 | Purpose | What we hold | Lawful basis |
 | --- | --- | --- |
-| Reviewing your application and deciding it | The username you ask for, the contact address you give if you give one, your mail public key, any SSH key, your payment preference, and a free-text reason if you give one | Performance of a contract, or steps at your request before one, Article 6(1)(b) |
-| Running your account: provisioning, mail delivery, web and gemini hosting, git hosting, quota | Account data, keys, and quota usage | Contract, Article 6(1)(b) |
-| Billing, renewal and receipts | The paid-until date, the rail, and the payment ledger keyed by your token | Contract, Article 6(1)(b) |
+| Reviewing your application | The username you request, your mail public key and your payment preference, plus any contact address, SSH public key or reason you give us | Performance of a contract, or steps at your request before one, Article 6(1)(b) |
+| Running your account, delivering mail, hosting your site and repositories, and enforcing your storage allowance | Account data, public keys and storage usage | Contract, Article 6(1)(b) |
+| Billing, renewal and receipts | The date you have paid through, your payment method and the payment ledger keyed by your token | Contract, Article 6(1)(b) |
 | Abuse detection, outbound-mail spike watching, authentication-failure counting, rate limiting and blocklist checks | Log lines and aggregate counts | Legitimate interests, Article 6(1)(f), including the recognised interest in the security of network and information systems |
 | Security logging that identifies you by address or timestamp | The raw per-user record | Legitimate interests, Article 6(1)(f). The seven-day window is what makes the balance defensible |
-| The triage model | The message text and application text it reads on the operator host, and the decisions and scores it makes | Contract, Article 6(1)(b). Classification belongs on the operator host and never on the mail box, and no text it reads is sent to a third-party inference service |
+| Sorting the operator's mail and account applications | The message and application text the triage model reads, and the classifications and scores it produces | Contract, Article 6(1)(b). The model runs on the operator's own machine, separate from the mail server. It does not send text to a third-party service. |
 
-We rely on consent for nothing. Membership and delivery rest on the contract, and security logging rests on legitimate interests, so there is no consent to withdraw.
+We do not rely on consent. We rely on the contract to provide the service and on legitimate interests for security logging, so there is no consent to withdraw.
 
-The classifier files messages. It does not make a decision with a legal or similarly significant effect, so Article 22 does not apply.
+The triage model sorts messages and applications. A person decides whether to approve an application. The model does not make decisions with a legal or similarly significant effect, so Article 22 does not apply.
 
-Two other things are worth saying plainly. If you ask not to be charged, we hold only that your account is free, never why, so the free-text reason you gave does not survive the application window. And where we keep a record because tax law requires it, we keep it for that reason, which the retention table below states.
+If you ask not to be charged, we record that the account is free, without recording why. Any reason you give does not survive the application window. We keep billing records for the period tax law requires, as shown below.
 
 ## What we do not hold
 
 We collect no postal address at signup or at approval, and no legal name for an individual applicant. We hold no card details: card payment happens on Stripe's site and the card data never reaches us. We hold no country on your account. For a card payment the billing country in Stripe's record is the evidence we use where VAT or India's OIDAR rules need to know where a consumer is. Cash by post, cash in hand and Monero carry no country, so a prepaid payment supplies no country evidence; the signup form asks for none. We serve no third-party scripts, fonts or beacons on the pages we publish, and we use no analytics.
 
-## Zero-access mail, and its limit
+## What mail encryption protects
 
-Your message bodies, subjects and protected headers are PGP ciphertext on our server, encrypted to your public key when they arrive. We hold no private key and nothing that could derive one, so no key exists here that opens your mail, and an order to disclose its content produces ciphertext.
+We encrypt message bodies, subjects and protected headers to your OpenPGP public key before they enter your mailbox. We do not hold your private key. If we are ordered to disclose the contents of your stored mail, we can provide only the encrypted messages.
 
-That covers stored content, not the addressing information mail needs to move. Sender, recipient, timestamp and size appear in the SMTP logs and in the outer message wrapper, and the seven-day window is what bounds how long the raw record exists. It is also a claim about mail at rest: it does not cover a message in transit through the spool, it does not hold against a delivery pipeline modified to capture mail in plaintext as it relays, and it does not reach a copy that was already delivered to someone else.
+That protection starts at the mailbox. Ordinary mail can be readable during delivery, and the separate mailbox that receives application keys is outside zero-access storage. Encryption does not prevent someone from changing the delivery software to read future mail. It does not protect a copy someone else has received.
+
+Mail metadata includes the sender, recipient, timestamp and size. We can see it in the SMTP logs and the outer message wrapper. The seven-day limit applies to the raw logs.
 
 ## How long we keep things
 
@@ -58,9 +60,9 @@ That covers stored content, not the addressing information mail needs to move. S
 | Billing and accounting records | 5 years after the 31 January filing deadline for the tax year, and 6 years once we are registered for VAT |
 | Card data | never held by us; held by Stripe |
 
-Deleting an account removes the account and the live data: the mailbox, the git repositories, and the web and gemini roots. It does not remove the copies instantly. The backup repository is content-addressed, so its only deletion mechanism is snapshot expiry, and a copy of a deleted account can survive in it as ciphertext for up to about seven months. This is why we do not say that deletion is immediate, and why the window is stated here rather than shortened in the wording. Your username is held for 90 days after deletion so nobody else can take it in that time, then released. The transition journal lines for the account are released with it. A journal line written before the hold recorded the application token may remain.
+Deleting your account removes your live mailbox, website, Gemini capsule and Git repositories. Copies may remain in encrypted backups for up to about seven months, until the snapshots expire. We hold your username for 90 days before someone else can take it. We keep the transition journal lines for the same period. A journal line written before the hold recorded the application token may remain.
 
-The billing record outlives the backup repository, because tax law requires it. Its amounts, dates and rails are keyed by your payment token, not by your username. When an account is deleted, the token that joined its payments to it is deleted too, so the surviving record is a dated amount that no longer resolves to a person.
+Tax law requires us to keep billing records longer. We record the amount, date and payment method against your payment token, rather than your username. When we delete the account, we also delete the link to the token. The remaining ledger entry no longer identifies you.
 
 ## Who else sees your data
 

@@ -1,12 +1,8 @@
 # Making a key
 
-Your account has two keys, and they do different jobs.
+To read your mail, you need an OpenPGP key. To publish a website or a Gemini capsule or use your Git repositories, you also need an SSH upload key.
 
-The mail key is how you read your mail. Your messages are PGP ciphertext on our server, encrypted to its public half when they arrive, so the private half never leaves the machine that made it. Without it your mailbox cannot be opened.
-
-The upload key is how you publish a website and use your git repositories. Both are reached by ssh with a key, and neither accepts a password. This key is a step for anyone who wants a website, not an extra: a member who skips it gets mail and nothing else.
-
-Make both keys on your own machine. Make the mail key in Thunderbird's OpenPGP Key Manager on a desktop, or with gpg at a terminal. Make the upload key with `ssh-keygen -t ed25519` at a terminal. This site only ever receives the public half.
+Generate each key on your own device and give us only the public key. We encrypt incoming mail to your mail public key. You keep the private key that opens it.
 
 ## The recovery phrase
 
@@ -14,7 +10,7 @@ Your recovery phrase is a passphrase-protected offline export of your mail priva
 
 Do not send the recovery phrase to yourself by email, and do not store it in a password manager that lives on the same machine as the private key.
 
-The platform holds no key that opens your mailbox. Zero-access covers message content and not the addressing information mail needs to move: sender, recipient, timestamp and size appear in the server's logs and in the outer message wrapper, and the seven-day window bounds how long the raw record exists. If you lose the private key and the recovery phrase, the mail is gone permanently. We cannot restore it, because no key exists here to open it.
+We cannot restore your stored mail if you lose both your private key and your recovery phrase. Zero-access encryption protects stored content, including the subject. Mail metadata, including the sender, recipient, timestamp and size, stays visible. Ordinary mail can be readable during delivery.
 
 ## Thunderbird on a desktop
 
@@ -27,9 +23,9 @@ Thunderbird on a desktop is the primary path. It has OpenPGP built in, so you do
 5. Export the public key to a file. This is the half you paste into the application.
 6. Export the secret key from the Key Manager. The passphrase-protected export it writes is your recovery phrase, so keep it apart from the machine.
 
-When the account is approved, the mail address starts accepting mail. Mail that arrives before your client is set up waits on the server, encrypted, and becomes readable once the key is in place.
+Once your mailbox starts accepting mail, messages wait there encrypted. Set up your mail client with the private key to read them.
 
-Thunderbird for Android is not covered by this page. The prototype has not tested it end to end, so describing it here would be a claim we cannot stand behind. Use the desktop path until that changes.
+Thunderbird for Android is not covered here. Use Thunderbird on a desktop for these steps.
 
 ## A key at a terminal
 
@@ -44,21 +40,18 @@ Thunderbird for Android is not covered by this page. The prototype has not teste
 
 ## The upload key
 
-An upload key is an Ed25519 key pair. It is separate from the mail key, and its private file is the only copy.
+An upload key is an Ed25519 key pair, separate from your mail key.
 
-1. Run `ssh-keygen -t ed25519`. It asks where to save the key, and it offers a passphrase. A passphrase is optional; without one, any file copied to the machine can use the key.
+1. Run `ssh-keygen -t ed25519`. Choose where to save the key. Set a passphrase if you want to protect the private key in case someone copies the file.
 2. Keep the private file on the machine you will upload from.
 3. Print the public half, which starts `ssh-ed25519`, with `cat ~/.ssh/id_ed25519.pub`, and give it to the application.
 
-The two ports are these, and they are the only two you need:
+Use SFTP on port 22 to upload your website and Gemini capsule. Use Git over SSH on port 2222 for your `pass` repositories.
 
-- sftp on port 22, for uploading your website;
-- git on port 2222, for your `pass` repositories.
-
-There is no interactive shell on the account. The sftp session is confined to your own website directory, and the git session can only reach the repositories you own. If a client asks for a shell, that is a client setting to change, not a missing permission to request.
+SFTP is confined to your publishing directory, and Git can reach only your own repositories. Your account has no interactive shell.
 
 ## Where the key goes
 
 Paste the mail public key when the application asks for it. The contact-address page comes first; once that page is answered, a key mailed to apply@kyriakon.net with your application's token as the subject is filed, with the mailbox named in the message.
 
-Paste the upload public key on the upload key page. It is optional in the form and not optional in practice: without it you get mail and nothing else.
+If you want to publish or use your repositories, paste the upload public key when the application asks for it. If you only want mail, you can skip it.

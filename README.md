@@ -1,10 +1,10 @@
 # kyriakon-infra
 
-The public infrastructure for [kyriakon.net](https://kyriakon.net): zero-access mail, static web hosting, gemini capsules, and `pass`-compatible git repositories. Principled hosting, run by Orthodox Christians.
+[Kyriakon.net](https://kyriakon.net/) offers private email and a place to publish for individuals, parishes and ministries. We are Orthodox Christians and run the service on OpenBSD. We host static websites, Gemini capsules and private Git repositories for `pass` password stores.
 
-Every non-secret piece of infrastructure config is published here on GitHub. Audit us.
+This repository contains every non-secret part of our infrastructure configuration. You can read the [threat model](docs/threat-model.md) to see what the service protects and where that protection ends.
 
-Built on OpenBSD via Hetzner, with Terraform describing the box.
+For account options and pricing, see [Hosting and membership](https://kyriakon.net/hosting.html). For what we can disclose and what we will not build, see the [transparency statement](docs/transparency.md) and [refusals](docs/refusals.md).
 
 ## Stack
 
