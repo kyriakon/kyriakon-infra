@@ -23,4 +23,4 @@ jobs:
           run: |
             set -eu
             uname -a
-            ksh docs/planning/research/publishing-vm-1243/auth.sh
+            ksh docs/planning/research/publishing-vm-1243/race.sh
