@@ -413,7 +413,7 @@ the text in the operator's mailbox, and that is only true while this is done.
 
 An approval installs the member's public key at `/etc/kyriakon/keys/<localpart>.asc`, and an applied rotation replaces it. The encryptor reads that file on every delivery. A normal deploy leaves it alone. Verified recovery is the only source for a restored key, and no approval or rotation opens a repository change.
 
-The key's shape is checked before it is installed, matching the application form. An inspected key that advertises AEAD, expires, is revoked, or has no encryption-capable key or subkey is refused, while a well-framed block the parser cannot inspect proceeds with its warning. Repair a key on the workstation that holds the secret with `scripts/rekey-mail-key.sh`.
+The application refuses a key it can inspect if the key advertises AEAD, expires, is revoked, or has no encryption-capable key or subkey. A well-framed block the parser cannot inspect proceeds with a warning. To remove AEAD preferences before submitting a key, run `scripts/rekey-mail-key.sh` on the workstation that holds the secret.
 
 `scripts/check-keyring-inventory.sh` compares the keyring with the applied account records every day at 04:15 and alerts on a missing, unexpected or replaced delivery key. `scripts/collect-key-inventory.sh` runs off the box, fetches that report over the read-only ssh path, and keeps the comparison point and history where the box cannot write them. Both jobs are independent of GitHub and WKD, so neither outage hides a key change. Delivery does not change when a check alerts, because the box keyring is what encrypts.
 
@@ -476,15 +476,9 @@ This is the operator's order for the release that turns on ready apex routes and
 		doas ksh /root/bin/backup.sh
 		doas ksh /root/bin/backup.sh --retention-inventory
 
-2. Confirm the monitoring jobs are ready. On the mail host, run `/root/bin/check-keyring-inventory.sh` and check that `/var/db/kyriakon/key-inventory.json` is complete and current. On the operator host, check that the collector's `last-good.json` has the same `observed_at` and `complete: true`. Check that both jobs have their own liveness checks. A missing or stale report blocks the release. `history.jsonl` records changes only, so its last row does not prove collection ran today.
+2. Confirm the monitoring jobs are ready. On the mail host, run `/root/bin/check-keyring-inventory.sh`. Require exit 0 and a complete, current `/var/db/kyriakon/key-inventory.json`. A complete report can still contain drift. On the operator host, check that the collector's `last-good.json` has the same `observed_at` and `complete: true`. Check that both jobs have their own liveness checks. Drift or a missing or stale report blocks the release. `history.jsonl` records changes only, so its last row does not prove collection ran today.
 
-3. Run the readiness check for every domain and act on it.
-
-		doas ksh /usr/local/src/kyriakon-infra/scripts/check-wkd-readiness.sh
-
-   If the apex is not ready, stop. If an advanced name resolves, record the collision on the release tracker and resolve it before enabling that domain. For each group marked `NOT READY`, create its `disabled` marker using the scoped rollback command below before turning on the release switch. One failing group does not block the others.
-
-4. Deploy the reviewed release through the normal path. This installs the control plane, ensures the keyring directory, installs the readiness check and removes the retired publisher and drift check from the box.
+3. Deploy the reviewed release without creating the apex `enabled` marker. This installs the control plane, the NSD zone and the readiness check, preserves existing delivery keys, and removes the retired publisher and drift check from the box.
 
 		cd /usr/local/src/kyriakon-infra
 		doas ksh scripts/deploy.sh --check
@@ -493,7 +487,18 @@ This is the operator's order for the release that turns on ready apex routes and
 
    Apply the reviewed manual steps printed by `deploy.sh` before recording the deploy.
 
-5. Re-run readiness from `/root/bin/check-wkd-readiness.sh` against the installed routes. Keep unready scopes disabled. Turn on the release switch only if the apex is ready, then run the drain and check its journal.
+4. From off the box, check both `A` and `AAAA` at the apex and the advanced name. Run these queries against each of `ns1.he.net` through `ns5.he.net`, then against a recursive resolver by omitting the server and `+norecurse`.
+
+		dig @ns1.he.net +norecurse kyriakon.net A
+		dig @ns1.he.net +norecurse openpgpkey.kyriakon.net A
+
+   Repeat with `AAAA`. Require each secondary to show authoritative answers and require at least one address family at the apex from each server. The advanced name must return no address in either family, including through aliases. A timeout, refusal or `SERVFAIL` is not proof of absence. Leave WKD off if the zone has not transferred or the recursive resolver still returns an old wildcard answer.
+
+5. Run readiness against the installed routes. Stop if the apex is not ready or if the check could not run. For each group marked `NOT READY`, create its `disabled` marker using the scoped rollback command below. Record DNS collisions on the release tracker and resolve them before enabling the affected scope.
+
+		doas ksh /root/bin/check-wkd-readiness.sh
+
+   Turn on the release switch, then run the drain and check its journal.
 
 		doas install -d -o root -g wheel -m 0755 /home/www/wkd/kyriakon.net
 		doas install -o root -g wheel -m 0644 /dev/null /home/www/wkd/kyriakon.net/enabled
@@ -515,7 +520,7 @@ This is the operator's order for the release that turns on ready apex routes and
 
 7. Check root's crontab on the mail host and the collector's crontab on the operator host. After the next scheduled run, verify the 02:30 snapshot, the 04:15 on-box report, and the collector's 04:20 acceptance in `last-good.json`. The schedule alone does not prove the jobs ran.
 
-8. Retire the publisher credentials using "Retiring the Git key publisher at cutover" above, and remove the box's old token. Do not do this before the checks above pass.
+8. Retire the publisher credentials using "Retiring the Git key publisher at cutover" above. Do not do this before the checks above pass.
 
 Scoped rollback. Create a disable marker for the affected domain, then run the drain to remove its active view. This also works for the apex without disabling hosted groups. Remove the disable marker only after the drain has cleared the old view and readiness passes, then run the drain again.
 
@@ -555,7 +560,7 @@ Check the installed key after the rotation:
 
 3. Send a message from an address outside the platform and ask the member to open it. Their client failing to decrypt is the signal that the key on the box is not the key they hold, and it arrives within a day.
 
-`scripts/rekey-mail-key.sh` is not a replacement. It re-signs the same key so GnuPG stops advertising AEAD and leaves the fingerprint unchanged, so it replaces no key material on the box and reaches no member's key.
+`scripts/rekey-mail-key.sh` re-signs a public key without changing its fingerprint. It writes a local export for submission before approval. It does not install keys on the box.
 
 Do not edit the keyring on the box by hand. A hand edit replaces the key the member holds, and the next rotation or restore reports the mismatch. Use the rotation path. If the member cannot use the account page, set a new password as described under "A member who has lost their key", then let them rotate.
 
@@ -812,7 +817,7 @@ A card payer's subscription is stopped first, before the token and the record th
 
 		doas rm /etc/kyriakon/keys/<localpart>.asc
 
-   The drain does this itself after `delete-user.sh`. The member's WKD answer disappears on the next pass because the account record and the route are gone, and the off-box inventory records the removal on its next run. There is no repository copy to update and no publication to merge.
+   The drain does this after `delete-user.sh`. WKD refuses the old answer once the route or key changes, and the next drain pass rebuilds the view. The off-box inventory records the removal on its next run. There is no repository copy to update.
 
 5. Remove the per-member vhost files and their include lines, then reload.
 

@@ -1211,6 +1211,9 @@ mod tests {
         };
         fs::create_dir_all(&dir).unwrap();
         write_marker(&dir).unwrap();
+        let platform = wkd::directory(root_web, DOMAIN);
+        fs::create_dir_all(&platform).unwrap();
+        write_marker(&platform).unwrap();
         let active_payload = |local: &str| {
             let active: Active = wkd::read_json(&dir.join("active")).unwrap();
             fs::read(
@@ -1380,6 +1383,15 @@ mod tests {
             .await
             .unwrap()
             .is_empty());
+        assert!(served());
+        let disabled = dir.join("disabled");
+        fs::write(&disabled, []).unwrap();
+        assert!(!served(), "a scoped disable hides an already active batch");
+        fs::remove_file(&disabled).unwrap();
+        assert!(served());
+        fs::remove_file(platform.join("enabled")).unwrap();
+        assert!(!served(), "a global disable hides an already active batch");
+        write_marker(&platform).unwrap();
         assert!(served());
         assert_eq!(
             active_payload("alice").unwrap(),

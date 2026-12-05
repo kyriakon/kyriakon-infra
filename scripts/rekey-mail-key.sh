@@ -1,9 +1,8 @@
 #!/bin/ksh
-# rekey-mail-key.sh — re-sign a mail key without the AEAD adverts RNP cannot read.
+# rekey-mail-key.sh: re-sign a mail key without the AEAD adverts RNP cannot read.
 #
-# Runs on the WORKSTATION that holds the secret key. It writes a repaired public
-# key file; the operator copies that file to the box's delivery keyring, because
-# no deploy seeds the keyring from Git any more.
+# Runs on the workstation that holds the secret key and writes a repaired
+# public export for submission before approval.
 #
 # Why: gpg 2.4+ encrypts with AEAD (packet tag 20) whenever the recipient key
 # advertises a pref-aead subpacket, and nothing on the encrypt side overrides
@@ -33,8 +32,7 @@
 # prompt) and only rewrites the output file when its bytes differ. The change is
 # reversible with setpref and AEAD:OCB.
 #
-# It writes one local file, then prints the copy to the box and the client steps
-# that follow. Installing on the box stays a human step.
+# It writes one local file and never installs anything on the mail host.
 
 set -euo pipefail
 
@@ -162,31 +160,7 @@ fi
 
 # --- 4. what is left ----------------------------------------------------
 
-printf '\nremaining manual steps:\n'
-printf '  1. copy the repaired public key to the box and install it as root, for the\n'
-printf '     mailbox whose key this is (the fingerprint stays the same):\n'
-printf '       doas install -o root -g wheel -m 0644 %s /etc/kyriakon/keys/<localpart>.asc\n' "$output"
-printf '  2. on the box, encrypt the way a delivery does and check the packet shape:\n'
-# shellcheck disable=SC2016 # the printed command expands on the box, not here
-printf '       d=$(mktemp -d); echo test | doas gpg --batch --no-tty --no-options \\\n'
-# shellcheck disable=SC2016 # as above
-printf '         --encrypt --armor --no-encrypt-to \\\n'
-# shellcheck disable=SC2016 # as above
-printf '         --recipient-file /etc/kyriakon/keys/<localpart>.asc --homedir "$d" \\\n'
-# shellcheck disable=SC2016 # as above
-printf '         | gpg --list-packets | grep -E "tag=|mdc_method"; rm -rf "$d"\n'
-printf '     kyriakon-encrypt encrypts with --recipient-file and imports no key, so this is\n'
-printf '     the same path a delivery takes, with the installed file as its only input.\n'
-printf '     tag=18 with mdc_method: 2 is the pass. tag=20 or an aead line means the old\n'
-printf '     key is still deployed: doas gpg --list-packets /etc/kyriakon/keys/<localpart>.asc\n'
-printf '     must show features: 05 and no pref-aead-algos.\n'
-printf '  3. the drain rebuilds the WKD view from that keyring file on its next pass, so\n'
-printf '     new correspondents fetch the repaired key without another step.\n'
-printf '  4. in Thunderbird: Account Settings -> End-To-End Encryption -> OpenPGP Key\n'
-printf '     Manager -> File -> Import Public Key(s) From File -> %s\n' "$output"
-printf '     same fingerprint, so it updates in place.\n'
-printf '  5. round trip: deliver from an external mailbox and confirm the Maildir file is\n'
-printf '     RFC 3156 PGP/MIME that Thunderbird opens, then send out and confirm the\n'
-printf '     DKIM-Signature and Authentication-Results on the receiving side.\n'
-printf '\nanything the box encrypted before this change is AEAD, which Thunderbird cannot\n'
-printf 'open; gpg itself still reads it (gpg --decrypt <file>)\n'
+printf '\nSubmit %s as the public key before approval.\n' "$output"
+printf 'For an existing member mailbox, use the account page to rotate to a new key.\n'
+printf 'Do not overwrite the delivery keyring by hand.\n'
+printf 'Existing AEAD ciphertext does not change; gpg can still decrypt it.\n'
