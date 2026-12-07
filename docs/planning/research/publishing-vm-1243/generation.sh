@@ -101,3 +101,49 @@ switch_to "$b"
 readgen read > "$r/out"
 cmp "$r/out" "$r/new"
 echo 'PASS restored publication pointer'
+
+# Real loopback SFTP regression: same root-owned chroot, no interactive shell.
+usermod -s /sbin/nologin -d /www pubmember
+mkdir -m 755 "$r/authorized"
+ssh-keygen -q -t ed25519 -N '' -f "$r/host"
+ssh-keygen -q -t ed25519 -N '' -f "$r/client"
+cp "$r/client.pub" "$r/authorized/pubmember"
+printf '[127.0.0.1]:22222 %s\n' "$(cat "$r/host.pub")" > "$r/known"
+cat > "$r/sshd.conf" <<END
+Port 22222
+ListenAddress 127.0.0.1
+HostKey $r/host
+PidFile $r/sshd.pid
+AuthorizedKeysFile $r/authorized/%u
+AllowUsers pubmember
+PermitRootLogin no
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+AuthenticationMethods publickey
+ChrootDirectory $base
+ForceCommand internal-sftp -u 0022
+DisableForwarding yes
+PermitTTY no
+Subsystem sftp internal-sftp
+END
+cleanup() {
+    if [ -f "$r/sshd.pid" ]; then kill "$(cat "$r/sshd.pid")" || :; fi
+    rm -rf "$r"
+}
+trap cleanup EXIT
+/usr/sbin/sshd -t -f "$r/sshd.conf"
+/usr/sbin/sshd -f "$r/sshd.conf"
+sftp_run() {
+    sftp -q -b - -P 22222 -i "$r/client" \
+        -o IdentitiesOnly=yes -o UserKnownHostsFile="$r/known" \
+        -o StrictHostKeyChecking=yes pubmember@127.0.0.1
+}
+printf 'uploaded\n' > "$r/upload"
+printf 'put %s /www/index.html\nput %s /gemini/index.gmi\n' "$r/upload" "$r/upload" | sftp_run
+cmp "$r/upload" "$base/www/index.html"
+cmp "$r/upload" "$base/gemini/index.gmi"
+if printf 'put %s /.published/current\n' "$r/upload" | sftp_run; then exit 1; fi
+if printf 'put %s /.published/%s/www/index.html\n' "$r/upload" "$b" | sftp_run; then exit 1; fi
+readgen read > "$r/out"
+cmp "$r/out" "$r/new"
+echo 'PASS actual SFTP writes both legacy trees but cannot mutate generation'
