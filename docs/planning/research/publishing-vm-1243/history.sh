@@ -1,6 +1,7 @@
 #!/bin/ksh
 # Single-file transaction/recovery model, not a deployable publisher.
 set -eu
+set -o pipefail
 [ "$(uname -s)" = OpenBSD ]
 [ "$(hostname)" = openbsd.my.domain ]
 [ "$(id -u)" = 0 ]
@@ -40,7 +41,8 @@ published() { g rev-parse "$ref"; }
 head() { g rev-parse "$main"; }
 content() { g cat-file blob "$1:index.gmi"; }
 write_live() {
-    content "$1" | su -m pubhist -c "umask 022; cat > $r/www/.stage && mv $r/www/.stage $r/www/index.gmi"
+    content "$1" > "$r/control/bytes" || return 75
+    su -m pubhist -c "umask 022; cat > $r/www/.stage && mv $r/www/.stage $r/www/index.gmi" < "$r/control/bytes"
 }
 initial=$(make_commit initial none)
 g update-ref "$main" "$initial"
@@ -110,8 +112,9 @@ recover() {
     [ -f "$journal" ] || return 0
     read -r old new kind < "$journal"
     current=$(published)
-    live=$(cat "$r/www/index.gmi")
-    if [ "$current" = "$new" ] && [ "$live" = "$(content "$new")" ]; then
+    content "$old" > "$r/control/old" || return 75
+    content "$new" > "$r/control/new" || return 75
+    if [ "$current" = "$new" ] && cmp -s "$r/www/index.gmi" "$r/control/new"; then
         rm "$journal"
         return 0
     fi
@@ -121,12 +124,12 @@ recover() {
     else
         [ "$(head)" = "$new" ] || return 75
     fi
-    if [ "$live" = "$(content "$old")" ]; then
-        write_live "$new"
-    elif [ "$live" != "$(content "$new")" ]; then
+    if cmp -s "$r/www/index.gmi" "$r/control/old"; then
+        write_live "$new" || return 75
+    elif ! cmp -s "$r/www/index.gmi" "$r/control/new"; then
         return 75
     fi
-    update_refs "$old" "$new" "$kind"
+    update_refs "$old" "$new" "$kind" || return 75
     rm "$journal"
 }
 intent "$initial" "$native" git
