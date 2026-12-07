@@ -96,12 +96,58 @@ recover_fixture() {
 }
 commit first
 a=$(git rev-parse HEAD)
-refuse "$wrong" "$a"
+# Sourced by the disposable coordinator test after first Git receipt.
+deny_auth() {
+    if printf '%s\n%s\n%s\n%s\n%s\n' "$1" "$2" "$3" "$4" "$a" |
+        su -m pubcaller -c "doas -n $r/coordinator"; then
+        echo 'FAIL authentication accepted'; exit 1
+    fi
+    [ ! -e "$r/work/reservation" ]
+}
+deny_auth "$wrong" W 1 1
+deny_auth "$token" R 1 1
+deny_auth "$token" W 2 1
+deny_auth "$token" W 1 2
+deny_auth invalid W 1 1
+for fields in 'N W 1 1 N 0' 'Y R 1 1 N 0' 'Y W 1 1 T 1' 'Y W 1 1 N 1' 'Y W 1 1 X 0'; do
+    printf '%s %s\n' "$digest" "$fields" > "$r/grant"
+    deny_auth "$token" W 1 1
+done
+printf '%s Y W 1 1 N 0\n' "$digest" > "$r/grant"
+for life in S D L; do
+    printf '%s 1 1\n' "$life" > "$r/state"
+    deny_auth "$token" W 1 1
+done
+printf 'A 2 1\n' > "$r/state"
+deny_auth "$token" W 2 1
+printf 'A 1 2\n' > "$r/state"
+deny_auth "$token" W 1 2
+printf 'A 1 1\n' > "$r/state"
+mv "$r/grant" "$r/grant.saved"
+ln -s grant.saved "$r/grant"
+deny_auth "$token" W 1 1
+rm "$r/grant"
+mkfifo "$r/grant"
+deny_auth "$token" W 1 1
+rm "$r/grant"
+mv "$r/grant.saved" "$r/grant"
+chmod 666 "$r/grant"
+deny_auth "$token" W 1 1
+chmod 600 "$r/grant"
+if su -m pubcaller -c "doas -n $r/coordinator extra"; then exit 1; fi
+if su -m pubcaller -c "echo forged > $r/grant"; then exit 1; fi
+if printf '%s\nW\n1\n1\n%s\nx' "$token" "$a" |
+    su -m pubcaller -c "doas -n $r/coordinator"; then exit 1; fi
 [ ! -e "$r/work/reservation" ]
+[ ! -e "$r/site/.published/current" ]
+# First successful publication uses finite expiry; later requests use never.
+printf '%s Y W 1 1 T 4102444800\n' "$digest" > "$r/grant"
+echo 'PASS Rust authorization matrix, trusted file checks and fixed invocation'
 request "$token" "$a"
 assert_gen "$a" first
 [ ! -e "$r/work/reservation" ]
 echo 'PASS real Git commit to protected generation, exact bytes and history'
+printf '%s Y W 1 1 N 0\n' "$digest" > "$r/grant"
 commit second
 b=$(git rev-parse HEAD)
 assert_gen "$a" first
