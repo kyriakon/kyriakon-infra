@@ -69,3 +69,6 @@ run b normal || rc=$?
 [ "$rc" -eq 78 ]
 [ ! -e "$r/slot1" ]
 echo 'PASS malformed record fails closed'
+
+cc -Wall -Wextra -Werror -o "$r/track" docs/planning/research/publishing-vm-1243/track.c
+"$r/track"
