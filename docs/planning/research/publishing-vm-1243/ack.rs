@@ -15,7 +15,7 @@ fn git()->Command{
     c.env_clear().env("PATH","/usr/local/bin:/usr/bin:/bin")
         .env("HOME","/nonexistent").env("GIT_CONFIG_NOSYSTEM","1")
         .env("GIT_CONFIG_GLOBAL","/dev/null").env("GIT_NO_REPLACE_OBJECTS","1")
-        .uid(UID).gid(UID).arg(format!("--git-dir={REPO}"));
+        .uid(UID).gid(UID).arg("-c").arg(format!("safe.directory={REPO}")).arg(format!("--git-dir={REPO}"));
     c
 }
 fn output(args:&[&str],max:usize)->io::Result<Vec<u8>>{
