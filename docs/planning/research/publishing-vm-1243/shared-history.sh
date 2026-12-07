@@ -51,6 +51,11 @@ printf 'OBSERVED late failure client status %s\n' "$rc"
 [ "$(active)" = "$a" ]
 [ ! -e "$r/control/$intermediate/event" ]
 echo 'PASS received ref and published state distinguishable'
+[ "$rc" -eq 1 ]
+git push --receive-pack="$r/helper receive" "$r/repo.git" main
+[ "$(active)" = "$a" ]
+[ "$(head_ref)" = "$b" ]
+echo 'PASS reproduced false success on no-op retry'
 printf 'stale draft\n' > "$r/control/sealed"
 if "$r/helper" sftp "$a"; then exit 1; fi
 [ "$(active)" = "$a" ]

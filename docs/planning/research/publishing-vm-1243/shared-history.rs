@@ -76,8 +76,10 @@ fn publish(kind:&str,base:&str)->io::Result<()> {
 fn run()->io::Result<()> {
     let a:Vec<_>=std::env::args().collect();
     if a.len()==3 && a[1]=="receive" && a[2]==REPO {
+        let before=head()?;
         let status=git().arg("receive-pack").arg(REPO).status()?;
         check(status.success(),"receive failed")?;
+        if head()?==before { return Ok(()); }
         // Deliberate late failure, after Git has sent ref status.
         return Err(io::Error::other("fixture late activation failure"));
     }
