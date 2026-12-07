@@ -89,17 +89,17 @@ fn publish() -> io::Result<()> {
     }
     let web = blob(&format!("{stage}/www/index.html"))?;
     let gem = blob(&format!("{stage}/gemini/index.gmi"))?;
-    let gen = format!("{PUB}/{oid}");
-    directory(&gen, 0, 20003, 0o750)?;
+    let generation = format!("{PUB}/{oid}");
+    directory(&generation, 0, 20003, 0o750)?;
     for part in ["www", "gemini"] {
-        directory(&format!("{gen}/{part}"), 0, 20003, 0o750)?;
+        directory(&format!("{generation}/{part}"), 0, 20003, 0o750)?;
     }
-    new_file(&format!("{gen}/www/index.html"), &web, 0o444, 20001, 20001)?;
-    new_file(&format!("{gen}/gemini/index.gmi"), &gem, 0o444, 20001, 20001)?;
-    new_file(&format!("{gen}/commit"), format!("{oid}\n").as_bytes(), 0o444, 0, 0)?;
-    sync_dir(&format!("{gen}/www"))?;
-    sync_dir(&format!("{gen}/gemini"))?;
-    sync_dir(&gen)?;
+    new_file(&format!("{generation}/www/index.html"), &web, 0o444, 20001, 20001)?;
+    new_file(&format!("{generation}/gemini/index.gmi"), &gem, 0o444, 20001, 20001)?;
+    new_file(&format!("{generation}/commit"), format!("{oid}\n").as_bytes(), 0o444, 0, 0)?;
+    sync_dir(&format!("{generation}/www"))?;
+    sync_dir(&format!("{generation}/gemini"))?;
+    sync_dir(&generation)?;
     sync_dir(PUB)?;
     crash("before")?;
     new_file(&format!("{PUB}/next"), format!("{oid}\n").as_bytes(), 0o644, 0, 0)?;
