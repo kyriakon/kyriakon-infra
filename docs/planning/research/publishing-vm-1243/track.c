@@ -28,7 +28,7 @@ int main(void) {
         OK(child>=0);
         if(!child) {
             alarm(8);
-            OK(setsid()==getpid());
+            OK(setsid()==getpid() && getsid(0)==getpid());
             pid_t me=getpid();
             OK(write(report[1],&me,sizeof(me))==sizeof(me));
             for(;;) pause();
@@ -46,7 +46,7 @@ int main(void) {
     OK(write(start[1],"x",1)==1);
     pid_t child;
     OK(read(report[0],&child,sizeof(child))==sizeof(child));
-    OK(child>0 && getpgid(child)==child && getsid(child)==child);
+    OK(child>0);
     struct timespec timeout={2,0};
     int tracked=0;
     for(int i=0;i<4 && !tracked;i++) {
