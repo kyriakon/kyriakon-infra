@@ -11,6 +11,8 @@ mkdir -m 755 "$r"
 saved=no
 if [ -e /etc/doas.conf ]; then cp -p /etc/doas.conf "$r/original"; saved=yes; fi
 cleanup() {
+    if [ -f "$r/sshd.log" ]; then tail -80 "$r/sshd.log"; fi
+    if [ -f "$r/sftp.log" ]; then cat "$r/sftp.log"; fi
     if [ -f "$r/sshd.pid" ]; then kill "$(cat "$r/sshd.pid")" || :; fi
     if [ "$saved" = yes ]; then mv "$r/original" /etc/doas.conf; else rm -f /etc/doas.conf; fi
     rm -f /etc/login.conf.d/pubdraft
@@ -62,6 +64,7 @@ KbdInteractiveAuthentication no
 AuthenticationMethods publickey
 DisableForwarding yes
 PermitTTY no
+LogLevel DEBUG2
 Subsystem sftp /usr/libexec/sftp-server
 Match LocalPort 22222
     ForceCommand draft-sftp
@@ -69,9 +72,9 @@ Match LocalPort 22223
     ForceCommand draft-publish
 END
 /usr/sbin/sshd -t -f "$r/sshd.conf"
-/usr/sbin/sshd -f "$r/sshd.conf"
+/usr/sbin/sshd -E "$r/sshd.log" -f "$r/sshd.conf"
 sftp_run() {
-    sftp -q -b - -P 22222 -i "$r/client" -o IdentitiesOnly=yes \
+    sftp -v -b - -P 22222 -i "$r/client" -o IdentitiesOnly=yes \
         -o UserKnownHostsFile="$r/known" -o StrictHostKeyChecking=yes pubdraft@127.0.0.1
 }
 ssh_run() {
