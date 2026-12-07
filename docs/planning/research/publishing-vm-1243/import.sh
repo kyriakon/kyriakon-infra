@@ -117,3 +117,49 @@ printf '1 link\nxEND\n' > "$r/raw"
 if "$r/import" "$r/custom.example" < "$r/raw"; then exit 1; fi
 [ "$(cat "$r/custom.example/live")" = original ]
 echo 'PASS independent consumer refused staged symlink'
+
+# Real second account and host filesystem boundaries.
+printf private > "$r/custom.example/stage/tenant"
+chown 20001:20001 "$r/custom.example/stage/tenant"
+chmod 600 "$r/custom.example/stage/tenant"
+if su -m pubother -c "cat $r/custom.example/stage/tenant"; then exit 1; fi
+if su -m pubimport -c "cat $r/other.example/private/sentinel"; then exit 1; fi
+echo 'PASS distinct fixture UIDs cannot access one another private directories'
+# Deterministic cancellation after a real file was staged.
+start_partial() {
+    reset_stage
+    rm -f "$r/feed"
+    mkfifo "$r/feed"
+    exec 9<> "$r/feed"
+    "$r/import" "$r/custom.example" < "$r/feed" &
+    worker=$!
+    printf '4 partial\npart' >&9
+    n=0
+    while [ "$(cat "$r/custom.example/stage/partial" 2>/dev/null || :)" != part ]; do
+        kill -0 "$worker"
+        n=$((n+1))
+        [ "$n" -lt 5 ]
+        sleep 1
+    done
+}
+check_partial() {
+    [ "$(cat "$r/custom.example/stage/partial")" = part ]
+    [ "$(cat "$r/custom.example/live")" = original ]
+    reset_stage
+    [ -z "$(ls -A "$r/custom.example/stage")" ]
+}
+start_partial
+kill -KILL "$worker"
+rc=0
+wait "$worker" || rc=$?
+exec 9>&-
+[ "$rc" -eq 137 ]
+check_partial
+echo 'PASS killed worker left only removable staging; live intact'
+start_partial
+rc=0
+wait "$worker" || rc=$?
+exec 9>&-
+[ "$rc" -eq 142 ]
+check_partial
+echo 'PASS stalled worker hit wall-clock alarm; staging cleanup; live intact'
