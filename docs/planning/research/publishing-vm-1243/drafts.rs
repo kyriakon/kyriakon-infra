@@ -49,6 +49,7 @@ fn sftp() -> io::Result<()> {
     ok(fd==3,"fixture guard descriptor")?;
     unsafe { closefrom(4); }
     ok(unsafe { fcntl(fd,F_SETFD,0) }==0,"inherit lock")?;
+    enter()?;
     let err=Command::new("/bin/sftp-server").args(["-d","/drafts","-u","0077"])
         .env_clear().env("PATH","/bin").exec();
     Err(err)
