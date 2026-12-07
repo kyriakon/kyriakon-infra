@@ -25,7 +25,7 @@ int main(int argc,char **argv) {
     if(strcmp(argv[2],"inode")==0) {
         q.dqb_ihardlimit=q.dqb_curinodes+4;
         CHECK(quotactl(argv[1],QCMD(Q_SETQUOTA,USRQUOTA),UID,(char *)&q)==0);
-        CHECK(quotactl(argv[1],QCMD(Q_G        CHECK(quotactl(arar *)&q)==0);
+        CHECK(quotactl(argv[1],QCMD(Q_GETQUOTA,USRQUOTA),UID,(char *)&q)==0);
     }
     printf("%u %u %u %u\n",q.dqb_curblocks,q.dqb_curinodes,q.dqb_bhardlimit,q.dqb_ihardlimit);
     return 0;
