@@ -55,3 +55,22 @@ case "$state" in ''|Z*) ;; *) echo "FAIL surviving descendant $state"; exit 1;; 
 run a lifecycle
 run a fds
 echo 'PASS group timeout and subsequent admission'
+
+# Deliberately kill the admission owner while its group is active.
+"$r/probe" "$r" a timeout > "$r/orphan" &
+supervisor=$!
+n=0
+while ! grep -q '^DESCENDANT ' "$r/orphan"; do
+    kill -0 "$supervisor"
+    n=$((n+1)); [ "$n" -lt 5 ]; sleep 1
+done
+leader=$(awk '/^LEADER / {print $2}' "$r/orphan")
+[ -n "$leader" ]
+kill -KILL "$supervisor"
+rc=0
+wait "$supervisor" || rc=$?
+[ "$rc" -eq 137 ]
+kill -0 "$leader"
+run a lifecycle
+kill -KILL -- "-$leader"
+echo 'OBSERVED supervisor death released admission while worker remained alive'

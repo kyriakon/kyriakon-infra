@@ -82,7 +82,7 @@ static void worker(uid_t uid,const char *mode,int jail) {
         pid_t p=fork();
         OK(p>=0);
         if(p==0) { for(;;) pause(); }
-        printf("DESCENDANT %d\n",p);
+        printf("LEADER %d\nDESCENDANT %d\n",getpid(),p);
         fflush(stdout);
         for(;;) pause();
     } else exit(78);
