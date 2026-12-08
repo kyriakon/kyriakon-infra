@@ -1,0 +1,23 @@
+# Explicit legal-assurance config overlay, not OMP's provider registry.
+# Use .omp/omp-legal.sh; never store credentials here.
+modelRoles:
+  legal-openai: "openai-codex/gpt-6.2-sol:high"
+  legal-specialist: "deepseek/deepseek-flash:max"
+  legal-evidence: "deepseek/deepseek-flash:high"
+  legal-gemini: "google/gemini-3.8-flash:high"
+  mock-defence: "openai-codex/gpt-6.2-sol:high"
+  mock-opposition: "deepseek/deepseek-flash:max"
+  mock-judge: "google/gemini-4-neon:high"
+  mock-auditor: "deepseek/deepseek-flash:high"
+  mock-clerk: "deepseek/deepseek-flash:low"
+
+# Explicit per-call selectors fail closed on unavailable models.
+# Coordinator must pass the concrete selector on every review/hearing spawn.
+# Ordinary role-only dispatch may still fall back; do not count that as independent.
+task:
+  perCallModel: "on"
+  perCallModelAllow:
+    - "openai-codex/gpt-6.2-sol"
+    - "deepseek/deepseek-flash"
+    - "google/gemini-3.8-flash"
+    - "google/gemini-4-neon"
