@@ -1,0 +1,21 @@
+{
+  "revision": "LA-2026-12-08-consumer-03",
+  "baseline_id": "LA-2026-12-08-01",
+  "baseline_commit": "ac394dc99cdbc851f6172da8429dbe82b40bcfcb",
+  "baseline_manifest_sha256": "44a952cb8eb93e1e7d5de4c9213200ba2214b9af21932984c7909223816a532f",
+  "predecessor": "b2fe08708e069c4af864ad6446d03a004a7ea09c",
+  "predecessor_manifests": {
+    "specialist02": "8be64a5b1a010054bbfafd75d6f61a25ccddea1e08430679b8b7fe4f8191084f",
+    "original_review": "b5494b83af04561225da3ac423395f28c063d7e0a1de9ac90b018d7f63c79e11",
+    "privacy05": "0ae8626b26fe39319affff36cf0068e886774f1ef0ac19ad2d91bef252c75ec8"
+  },
+  "as_of": "2026-12-08",
+  "mode": "generate_continuation",
+  "scope": "Completed public consumer and public-content research with independent law-scope confirmation; no service classification or effective terms approved.",
+  "files": {
+    "README.md": "88eb91bc466ce65aec2ba73010e537b32bc7a3431ad576e2410b50eba5ee8ef7",
+    "1289-D.md": "de7af73cb8e1d7c3a26909fb9e20af9bdbc0a70d0f18f9bf753a2fd546c7909a",
+    "1289-E.md": "30f013de4e7f10572dfba9f38db4a775162831f3f1314a732bf5e317ae6bdc36",
+    "runs.jsonl": "34b474fc12f98e765ec2c6e485d7ddb8f664243a5bf7ab81a998e8e85ae189f0"
+  }
+}
