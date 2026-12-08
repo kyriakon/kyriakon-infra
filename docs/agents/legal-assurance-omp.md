@@ -52,3 +52,7 @@ Coordinator uses legal-cauldron Simulate and mock-proceedings ten-stage procedur
 ## 5. Consolidate (#1261)
 
 Use Iterate for targeted proposed redlines only after explicit operator approval of substantive changes. Deliver the portable bundle and unresolved professional questions. No simulated verdict, AI agreement or merged planning PR constitutes compliance. Follow Wayfinder resolution criteria. Keep this work on planning branches until reviewed; do not close the research tickets just because this configuration exists.
+
+## Bounded hearing dispatch (mandatory)
+
+Follow the [stage contract](../../.agents/skills/mock-proceedings/references/bounded-execution.md). Admit only one-stage named worker assignments with exact routes, reserved stage allowance and approved concurrency; workers return to coordinator, not each other. Record actual grants and enforceable versus soft request caps. No automatic retry, restore or direct debate. Rebuttal may branch once on a judge-approved request, with equal opportunity to reply. Checkpoint every stage. Pin [St Andrew's supplement](../planning/research/legal-assurance/pre-hearing-st-andrews-2026-12-08.md) for #1296; preserve existing baseline and obtain separate scenario/dispatch clearance.
