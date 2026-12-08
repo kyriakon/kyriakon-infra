@@ -1,0 +1,20 @@
+{
+  "revision": "LA-2026-12-08-governance-03",
+  "baseline_id": "LA-2026-12-08-01",
+  "baseline_commit": "ac394dc99cdbc851f6172da8429dbe82b40bcfcb",
+  "baseline_manifest_sha256": "44a952cb8eb93e1e7d5de4c9213200ba2214b9af21932984c7909223816a532f",
+  "predecessor": "a3bf7f8eb0144cbb1570b686ea41e12f3f882cf5",
+  "predecessor_manifests": {
+    "specialist02": "8be64a5b1a010054bbfafd75d6f61a25ccddea1e08430679b8b7fe4f8191084f",
+    "original_review": "b5494b83af04561225da3ac423395f28c063d7e0a1de9ac90b018d7f63c79e11"
+  },
+  "as_of": "2026-12-08",
+  "mode": "generate_continuation",
+  "scope": "Completed bounded Scottish charity research; material governance alternatives retained for counsel and operator.",
+  "files": {
+    "README.md": "6167271589e298018cb8f415f41eb85db4e3995c703e372a96afc0db0f3c2202",
+    "1291-D.md": "6fad888e9f4137ee7c808f2a83bc17fe24abc2639dceb6c8a7e4b85b6660a504",
+    "1291-E.md": "f54f95534cdff92557692f2b4792e292321a1d4cd8cdfed9e6718dcfd9f11d5c",
+    "runs.jsonl": "f6e9abfe6162f3c9a20cc0b804630cca349a93dd5ca188e8bc42c005fa8ec25f"
+  }
+}
