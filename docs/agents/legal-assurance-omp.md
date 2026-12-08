@@ -13,17 +13,17 @@ Copy the example below into your own `~/.omp/agent/config.yml` (merge existing k
 ```yaml
 modelRoles:
   legal-openai: "openai-codex/gpt-6.2-sol:high"
-  legal-specialist: "deepseek/deepseek-v4-pro:high"
+  legal-specialist: "deepseek/deepseek-flash:max"
   legal-evidence: "deepseek/deepseek-flash:high"
   legal-gemini: "google/gemini-3.8-flash:high"
   mock-defence: "openai-codex/gpt-6.2-sol:high"
-  mock-opposition: "deepseek/deepseek-v4-pro:high"
+  mock-opposition: "deepseek/deepseek-flash:max"
   mock-judge: "google/gemini-4-neon:high"
   mock-auditor: "deepseek/deepseek-flash:high"
   mock-clerk: "deepseek/deepseek-flash:low"
 ```
 
-Sol is the default proposed coordinator and OpenAI specialist; Astra (openai-codex/gpt-6.2-astra:high) is an optional upgrade if entitled. Gemini 3.8 Flash is the economical third-family reviewer; Neon is reserved for difficult conclusions or a neutral hearing. Use DeepSeek Flash for mechanical evidence work and Pro for interpretation. Set exact selectors based on approved budget. Switch hearing roles without rewriting agent prompts: remap mock-defence, mock-opposition and mock-judge independently. The mock-auditor must independently check the actual claims, not merely agree with a same-family advocate; use a different family/second reader for consequential findings. Clerk is a recorder, not a deciding role.
+Sol is the default proposed coordinator and OpenAI specialist; Astra (openai-codex/gpt-6.2-astra:high) is an optional upgrade if entitled. Gemini 3.8 Flash is the economical third-family reviewer; Neon is reserved for difficult conclusions or a neutral hearing. Use DeepSeek V4.1 Flash at high effort for evidence work, max effort for substantive specialist interpretation and opposing counsel, and low effort for recording. DeepSeek's current API documentation identifies deepseek-flash as V4.1-Flash-1017; the September 2026 release announcement and subsequently amended changelog differ on continued V4 Pro service. Do not depend on the legacy Pro selector or count it as a separate model family. Check the live provider documentation and catalogue before each run; if a new flagship becomes available, explicitly approve its model identity, pricing and role mapping before use. Sources: https://api-docs.deepseek.com/ and https://api-docs.deepseek.com/updates/ (checked 2026-12-08). Set exact selectors based on approved budget. Switch hearing roles without rewriting agent prompts: remap mock-defence, mock-opposition and mock-judge independently. The mock-auditor must independently check the actual claims, not merely agree with a same-family advocate; use a different family/second reader for consequential findings. Clerk is a recorder, not a deciding role.
 
 ## 2. Dispatch safely
 
