@@ -37,3 +37,7 @@ Record scenario manifest, both independently written openings, submissions/rebut
 ## Judicial posture variants
 
 Record the assumed posture in the scenario manifest. Run a neutral baseline and a mildly adverse stress-test variant for material Kyriakon scenarios, within the agreed budget. In the adverse variant the reviewer is initially sceptical of religious-freedom, pastoral-confidence and charitable-purpose claims and gives the opposing case modest initial benefit of the doubt on ambiguity; require rigorous defence evidence without changing legal burdens, inventing evidence or prejudging outcomes. This is a hypothetical assumption, not an assertion about actual Scottish judges or government. The independent auditor distinguishes valid adverse legal reasoning from hypothetical unfairness, identifies affected questions/conclusions, and compares both versions. Preserve dissent and do not average verdicts into a probability.
+
+## Mandatory bounded execution
+
+Read and apply [bounded execution](references/bounded-execution.md) before any dispatch. This controls the ten-stage procedure above, including the single optional additional rebuttal, novelty checks, finite stage ledger, termination and resumption. For Kyriakon #1296, pin [St Andrew's supplement](../../../docs/planning/research/legal-assurance/pre-hearing-st-andrews-2026-12-08.md) with its counterevidence; #1297 must reflect the recorded withdrawn proposals once the revised scenario is approved.

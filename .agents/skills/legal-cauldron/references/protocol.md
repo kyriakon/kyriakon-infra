@@ -42,3 +42,7 @@ A folder per baseline/run revision (plain Markdown and JSON/JSONL; no special ru
 - brief.md: summary, limitations, priority findings, unresolved professional questions and gates.
 
 Use verified identifiers, relative paths and plain text. If output must be a ZIP, include only authorised sanitised files and manifest; no hidden secrets or raw private evidence. No automatic external delivery. Re-import an existing bundle only after checking version, hashes and input trust boundaries. No fabricated completeness.
+
+## Hearing stage ledger
+
+Apply the [bounded execution contract](../../mock-proceedings/references/bounded-execution.md). Persist the ordered finite plan, per-variant and stage limits, actual usage, attempts, permitted successor, artefact hashes, material deltas and optional rebuttal ruling. Resume from this ledger after quota/context failure; no counter reset or automatic retry. After closing no further debate; one determination, audit and at most one targeted correction. Unknowns and dissent may remain.

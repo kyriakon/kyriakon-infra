@@ -43,3 +43,7 @@ Verify approved scenario scope and baseline (including specialist findings). Inv
 Use protocol bundle layout. Provide concise executive brief, unverified claims, disagreements, recommended corrections, material questions for solicitor/accountant and affected launch gates. Optional ZIP of sanitised bundle only if requested/authorised; no privileged or sensitive raw inputs. Preserve legal authority and actual human decision boundaries. No model can grant professional, regulatory, trustee or release approval.
 
 Kyriakon OMP launcher: .omp/omp-legal.sh loads .omp/legal/models.yml. Read docs/agents/legal-assurance-omp.md; pass exact approved per-call model selectors for every reviewer and hearing role, verify observed identity, and stop on mismatch or unavailable exact routing. The launcher does not authorise spending or auto-dispatch. Kyriakon: #1284 Generate specialist review; #1285 Simulate and reconcile; #1261 final human decisions/professional package. Do not close these merely for writing the skill or generating a plan. Wayfinder controls claims and closure. Record real artifacts and limits.
+
+## Simulate execution guard
+
+[Bounded execution](../mock-proceedings/references/bounded-execution.md) is mandatory before any hearing dispatch. The coordinator controls the stage ledger and admits only the next allowed stage; one optional additional rebuttal round is permitted. Preserve dissent and terminate without requiring agreement.
