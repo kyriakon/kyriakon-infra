@@ -1,0 +1,119 @@
+{
+  "schema_version": 1,
+  "baseline_id": "LA-2026-12-08-01",
+  "captured_on": "2026-12-08",
+  "stage": "generate_preflight",
+  "approval": "pending_operator",
+  "scope": "Public/synthetic legal assurance planning. No case, prod, paid dispatch or professional outreach.",
+  "jurisdictions": [
+    "Scotland",
+    "United Kingdom where applicable",
+    "overseas only where evidenced"
+  ],
+  "files": [
+    {
+      "path": "tracker-snapshots.jsonl",
+      "sha256": "3a74f1f1175386ba8697cb302b93e8e5e6adc5f51c932a34352c2088d81fa126"
+    },
+    {
+      "path": "sources.jsonl",
+      "sha256": "7a9dc16234492f67821437882615275fb37907864abbea8b4ee53ae23b571328"
+    },
+    {
+      "path": "coverage.jsonl",
+      "sha256": "deb908bdcc87cbb4c9bcb09206864d092192d0b05840f788e72b7ece756540ee"
+    }
+  ],
+  "source_count": 404,
+  "closed_decisions": [
+    {
+      "issue_source": "S-0002",
+      "document_source": "S-0018"
+    },
+    {
+      "issue_source": "S-0003",
+      "document_source": "S-0019"
+    },
+    {
+      "issue_source": "S-0004",
+      "document_source": "S-0020"
+    },
+    {
+      "issue_source": "S-0005",
+      "document_source": "S-0021"
+    },
+    {
+      "issue_source": "S-0006",
+      "document_source": "S-0022"
+    },
+    {
+      "issue_source": "S-0007",
+      "document_source": "S-0023"
+    },
+    {
+      "issue_source": "S-0008",
+      "document_source": "S-0024"
+    },
+    {
+      "issue_source": "S-0009",
+      "document_source": "S-0025"
+    },
+    {
+      "issue_source": "S-0010",
+      "document_source": "S-0026"
+    },
+    {
+      "issue_source": "S-0011",
+      "document_source": "S-0027"
+    },
+    {
+      "issue_source": "S-0012",
+      "document_source": "S-0028"
+    },
+    {
+      "issue_source": "S-0013",
+      "document_source": "S-0029"
+    },
+    {
+      "issue_source": "S-0014",
+      "document_source": "S-0030"
+    },
+    {
+      "issue_source": "S-0015",
+      "document_source": "S-0031"
+    },
+    {
+      "issue_source": "S-0016",
+      "document_source": "S-0032"
+    }
+  ],
+  "coverage": {
+    "approved_decisions": 101,
+    "audit_rows": 58,
+    "initial_status": "unreviewed"
+  },
+  "supersession": [
+    {
+      "prior": "Early sole-trader-first and offline-ledger-only working assumptions",
+      "applies": "Approved SCIO before beta with fallback only; confined server general ledger and offline review",
+      "source": "S-0016"
+    },
+    {
+      "prior": "Continuity resolution head before equipment refinement",
+      "applies": "Latest continuity PR head plus later SCIO/Press decision and professional gates",
+      "source": "S-0015"
+    },
+    {
+      "prior": "Earlier intake draft, broad Orthodox connection and suggested wording",
+      "applies": "Later optional context refinements in signup ticket; wording and implementation not final; unlawful or unjustified religious collection omitted",
+      "source": "S-0017"
+    }
+  ],
+  "gaps": [
+    "Independent legal, applicability and adverse-authority verification deferred to approved specialist/source tickets.",
+    "No live state, production access or fresh OpenBSD tests.",
+    "Unmerged PR Git objects must be retained or recovered by exact SHA; never substitute current PR head.",
+    "Provider metadata succeeded; no inference, tool-use or billing guard proven.",
+    "Current tracker map has a malformed Decisions-so-far heading; captured as observed."
+  ]
+}
