@@ -1,0 +1,19 @@
+{
+  "revision": "LA-2026-12-08-privacy-03",
+  "baseline_id": "LA-2026-12-08-01",
+  "parent_commit": "de7fb82d4b2e5b68fc18f773cf799bb80a41541e",
+  "baseline_manifest_sha256": "44a952cb8eb93e1e7d5de4c9213200ba2214b9af21932984c7909223816a532f",
+  "prior_manifest_sha256": "44d3ed6447a6eff3d12e8f776a9e8cb2baaf0354f2e451cb37027924c01ba03a",
+  "coverage_allocation_sha256": "d480f3a1ab7993a86c2440af43a4541f9a72eec25dea0a1e68f270ede3ec687d",
+  "retrieved_on": "2026-12-08",
+  "ticket": "https://github.com/kyriakon/kyriakon-infra/issues/1288",
+  "status": "item_dispositions_recorded_specialist_scope_open",
+  "scope": "Public primary law, pinned approved direction and audit dispositions; no applicability or release sign-off.",
+  "files": {
+    "README.md": "cd3ea426b389e6579b6ebd3400df2c03419b9020bacc36e75c7124d220642164",
+    "coverage.md": "07dff5ef37131a8e2cdba0c0d1ae4fd0d74840e75e5ae94b7b55b72743128f78",
+    "1288-F.md": "a2dac8dc04b05691e46c983ad678875661bde9c5e4c1479ce8b1b38316d83998",
+    "1288-G.md": "203be3b94fc6329f3de5f54fd03e900cdc80e4fb9d7ba98639942c38c6a3681f",
+    "runs.jsonl": "8716e4b89547cada659a7fa49957e7bcf09bad0dad21408a2a751a440e275689"
+  }
+}

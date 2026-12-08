@@ -1,0 +1,20 @@
+{
+  "revision": "LA-2026-12-08-privacy-05",
+  "baseline_id": "LA-2026-12-08-01",
+  "baseline_commit": "ac394dc99cdbc851f6172da8429dbe82b40bcfcb",
+  "baseline_manifest_sha256": "44a952cb8eb93e1e7d5de4c9213200ba2214b9af21932984c7909223816a532f",
+  "predecessor": "5156caeff4e31f37471ad42bd3d00ccb57cc5743",
+  "predecessor_manifests": {
+    "privacy04": "dfd37c44bd724c0834232d05f8760fe21006a9fa0813546d2670454e2f012430",
+    "privacy03": "5f2a9f5f0f027f40ad6b68ecbef662df2a32c48aebc45ade4a48b7cf4944010e",
+    "original_review": "b5494b83af04561225da3ac423395f28c063d7e0a1de9ac90b018d7f63c79e11"
+  },
+  "as_of": "2026-12-08",
+  "mode": "generate_continuation",
+  "scope": "Closure of assigned public research only, with independent confirmation, corrected pinpoints and explicitly retained professional and release gates.",
+  "files": {
+    "README.md": "d07a8d9c4f7bb79622b793b383c926f127a4db490713713eab570094685e11fa",
+    "1288-K.md": "d3862ee54f817aa1cc85ee21be4ac6459672b71c7fbe511b9b9da106f2ecdafc",
+    "runs.jsonl": "ebd2e0f2fda26af097823874525063a48afc91ee39c8c05d41b08383bd4f2983"
+  }
+}
