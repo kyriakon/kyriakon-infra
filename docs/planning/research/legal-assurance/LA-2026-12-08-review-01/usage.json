@@ -1,0 +1,36 @@
+{
+  "timestamp_ms": 1796744910706,
+  "scope": "OMP session/model aggregates; includes probes and other activity in the same session, not invoice or per-ticket totals",
+  "subagent_api_equivalent": [
+    {
+      "totalRequests": 150,
+      "totalCost": 3.135515836,
+      "totalInputTokens": 858981,
+      "totalOutputTokens": 284730,
+      "totalCacheReadTokens": 4538066
+    }
+  ],
+  "metered_route_estimate": [
+    {
+      "provider": "deepseek",
+      "model": "deepseek-flash",
+      "totalRequests": 129,
+      "totalCost": 0.173259744,
+      "unpricedRequests": 0
+    },
+    {
+      "provider": "google",
+      "model": "gemini-4-neon",
+      "totalRequests": 29,
+      "totalCost": 2.2914399,
+      "unpricedRequests": 0
+    },
+    {
+      "provider": "google",
+      "model": "gemini-3.8-flash",
+      "totalRequests": 2,
+      "totalCost": 0.01519905,
+      "unpricedRequests": 0
+    }
+  ]
+}

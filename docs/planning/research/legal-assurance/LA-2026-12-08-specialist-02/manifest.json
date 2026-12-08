@@ -1,0 +1,18 @@
+{
+  "revision": "LA-2026-12-08-specialist-02",
+  "baseline_id": "LA-2026-12-08-01",
+  "baseline_commit": "ac394dc99cdbc851f6172da8429dbe82b40bcfcb",
+  "baseline_manifest_sha256": "44a952cb8eb93e1e7d5de4c9213200ba2214b9af21932984c7909223816a532f",
+  "parent_commit": "c1114d2ba052519c8ce5da135ef63902d27bc643",
+  "review_manifest_sha256": "b5494b83af04561225da3ac423395f28c063d7e0a1de9ac90b018d7f63c79e11",
+  "as_of": "2026-12-08",
+  "mode": "generate_continuation",
+  "scope": "Coordinator reconciliation of existing independent reports only, individual allocations by lens, and prior worker usage. No new implementation or legal approval.",
+  "worker_dispatches": 0,
+  "files": {
+    "README.md": "a37ade09a3e35973b424d23c220c014a822714ea21e98533097c14d90a2e80ec",
+    "coverage.jsonl": "4ef135a5b5c294c8cf65c46c8ce4d134a0569707592834f53ccc85e9ed208209",
+    "claims.md": "d42301e392a3ee0a8cc855e4a00a6ad6ab3daaea16dc7cf2356b94955d067f08",
+    "usage.json": "a8dde9bcc82ab432e08bcf9f3f0c89ff996b181b85829540451433b72913d2e4"
+  }
+}
