@@ -1,6 +1,6 @@
 # Revised application and signup design — 9 December 2026
 
-Status: Operator-approved direction with draft copy and explicitly open questions. Supersedes incompatible signup-and-account-page.md tier and question assumptions; not implemented. Canonical tickets #1282, #1332, #1322, #1331. Preserve legal gates #1251/#1261, actual registration #1312, pooled donations #1313.
+Status: Operator-approved design direction and eligibility; refined copy for review and implementation dependencies still open. Supersedes incompatible signup-and-account-page.md tier and question assumptions; not implemented. Canonical tickets #1282, #1332, #1322, #1331. Preserve legal gates #1251/#1261, actual registration #1312, pooled donations #1313.
 
 ## Agreed direction
 
@@ -12,21 +12,29 @@ Confidentiality undertaking and informational privacy notice before input; appli
 
 ## Draft account copy
 
-Who are you applying on behalf of? Myself; My family or household; A parish; A monastery or religious community; A business; An organisation or institution. Which account would you like? Standard / Organisation. Preferred username: show username@kyriakon.net and username.kyriakon.net. Organisation: Preferred organisation username and Preferred administrator username; show organisation.kyriakon.net and proposed administrator@organisation.kyriakon.net (namespace pending #1323). No domain ownership question.
+Who is this application for? Individual; Family or household; A parish; A monastery or religious community; An organisation or institution; A business. Which account would you like? Standard / Organisation. Preferred username: show username@kyriakon.net and username.kyriakon.net. Organisation: Preferred organisation username and Preferred administrator username; show organisation.kyriakon.net and proposed administrator@organisation.kyriakon.net (namespace pending #1323). No domain ownership question. All username fields initially blank (no autofilled values or implied availability). Show derived address previews only when the relevant input is entered; empty fields may have neutral format hints. Standard email remains username@kyriakon.net. Organisation email namespace is undecided: compare globally unique administrator@kyriakon.net with organisation-scoped administrator@organisation.kyriakon.net in #1323; do not promise either until resolved.
 
 ## Supported access and optional context
 
-Operator intends free membership for priests and monks/nuns. Existing clergy/monastic eligibility regardless of means remains subject to lawful criteria and resources. Proposal: after optional Orthodox standing Yes, ask optional 'Are you a member of the clergy or a tonsured monastic?' No; Minor order clergy; Deacon; Priest; Bishop; Tonsured monastic; Prefer not to say (blank allowed). Open: free access for minor orders/deacons/bishops and scope of personal entitlement versus Organisation. Positive answers may invite support; never silently change tier/payment choice. Preserve optional referral, intended use, broad jurisdiction/location and other context; no required justification. Gifts separate.
+Operator confirmed free personal Standard membership for deacons, priests, bishops and tonsured monastics regardless of means, subject to human approval, lawful criteria and resources. Minor clergy do not qualify on ecclesiastical status alone, but may request support under other approved criteria. Organisation accounts are assessed on their own purpose and circumstances; a representative's clerical status does not confer free access. After optional Orthodox standing Yes, ask optional 'Are you a member of the clergy or a tonsured monastic?' No; Minor clergy; Deacon; Priest; Bishop; Tonsured monastic; Prefer not to say (blank allowed). Positive answers may invite support; never silently change tier/payment choice. Preserve optional referral, intended use, broad jurisdiction/location and other context; no required justification. Gifts separate.
 
 ## Shared contract and verification
 
-Stable language-independent question/answer IDs; localised prompts, labels, instructions and errors; reviewed contract language/version; no external translation of answers. Shared Rust/TOML HTTP/Gemini/SSH validation, accessible no-JS paths, back/edit and clearing inapplicable answers. Existing drafts migrate or explicitly reconfirm; never reinterpret silently. Synthetic individual, household, parish without external domain, small business Standard, supported clergy, blank context, unsafe contact, name collision and key checks. #1335 already blocks on #1282; #1331 blocks #148. Review wording and eligibility/namespace before closure. Planning only.
+Stable language-independent question/answer IDs; localised prompts, labels, instructions and errors; reviewed contract language/version; no external translation of answers. Shared Rust/TOML HTTP/Gemini/SSH validation, accessible no-JS paths, back/edit and clearing inapplicable answers. Existing drafts migrate or explicitly reconfirm; never reinterpret silently. Synthetic individual, household, parish without external domain, small business Standard, supported clergy, blank context, unsafe contact, name collision and key checks. #1335 already blocks on #1282; #1331 blocks #148. Review refined wording and resolve or explicitly hand off namespace and technical/legal gates before closure. Planning only.
 
-## Proposed visible application copy (not yet approved)
+## Visible application copy (refined wording for review)
 
-A little about you. — These questions help us get to know you and understand why you would like to join Kyriakon. Providing relevant information may help us approve your application. All of these questions are optional, and you need not be Orthodox to apply. Please share only what you feel comfortable sharing.
+### A little about you.
 
-Place this visible section after account selection, before membership. For faith No, propose 'What draws you to Kyriakon?' For Yes, broad jurisdiction/location and optional clerical rank. Hieromonks/hierodeacons can select clerical rank; do not collect a second status. For clergy/monastics show explanatory supported-access note, not an automatic decision.
+These questions help us get to know you and understand why you would like to join Kyriakon. Providing relevant information may help us approve your application.
 
-Membership choices (proposed public labels): Paid membership; Supported membership — reduced cost; Supported membership — free. Do not request means evidence from clergy/monastics based on ecclesiastical eligibility. Optional support explanation, no adverse inference solely from blank answers. Applicant may choose paid access voluntarily.
+All of these questions are optional, and you need not be Orthodox to apply. If any information is difficult or unsafe to disclose, simply leave it out.
+
+Place this visible section after account selection, before membership. For faith No, propose 'What draws you to Kyriakon?' For Yes, broad jurisdiction/location and optional clerical rank. Hieromonks/hierodeacons can select clerical rank; do not collect a second status. Only for eligible clerical/monastic answers and personal Standard applications, show: 'As part of our charitable work, we offer free personal membership to deacons, priests, bishops and tonsured monastics, regardless of their financial circumstances.' Do not show the personal offer as an Organisation or business entitlement; do not automatically select free access.
+
+Membership choices: Paid membership; Supported membership — *reduced cost*; Supported membership — *free*. Italicise the support type, not the entire label. Do not request means evidence from clergy/monastics based on ecclesiastical eligibility. Optional support explanation, no adverse inference solely from blank answers. Applicant may choose paid access voluntarily.
+
+## Approved section order
+
+Confidentiality introduction; Your account; A little about you (visible, optional); Membership; Contact; Review application. Payment and technical setup follow provisional approval.
 
