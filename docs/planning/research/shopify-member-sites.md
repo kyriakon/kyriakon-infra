@@ -1,0 +1,39 @@
+# External commerce links: Shopify research
+
+9 December 2026. #1309 / #1228 / #1332. Planning evidence, not approved design or deployed capability.
+
+## Official evidence
+
+- [UK pricing](https://www.shopify.com/uk/pricing): Basic £19/mo annual (£228/yr) or £25 monthly (£300/yr); card rates from 2% + 25p. Grow £49/£65, Advanced £259/£344 (annual/monthly). Country, tax, card and extras vary. [Starter](https://help.shopify.com/en/manual/intro-to-shopify/pricing-plans/plans-features/shopify-starter-plan) unavailable to new stores; [Agentic](https://help.shopify.com/en/manual/online-store/setting-up/agentic-plan) cannot publish ordinary online store without paid plan. Member owns merchant account and pays separately; [UK Payments requirements](https://help.shopify.com/en/manual/payments/shopify-payments/supported-countries/united-kingdom/requirements) include verification and bank requirements.
+- Hosted shop, product/collection links are normal HTTPS anchors; myshopify.com address included. [Subdomain](https://help.shopify.com/en/manual/domains/add-a-domain/connecting-domains/connect-subdomain): member-owned shop.example.org CNAME shops.myshopify.com, connect in Shopify admin, possible TXT verification. No Kyriakon DNS credentials/changes required.
+- [Cart permalinks](https://help.shopify.com/en/manual/checkout-settings/cart-permalink): install Buy Button channel, Products > More actions > Create checkout link, select variant and copy. Synthetic https://example.myshopify.com/cart/123456789:1. Reusable, may create checkout when visited; no JS on member page, not proof checkout works without JS. No buyer data, secrets or generated tracking parameters.
+- [Buy Button](https://help.shopify.com/en/manual/online-sales-channels/buy-button/create-buy-button): generated JS product/collection embed, replacement needed for changes. [Shopify source](https://github.com/Shopify/buy-button-js/blob/main/test-manual/README.md) explicitly identifies tracking/analytics in merchant CDN wrapper. iframe rendering does not isolate the parent script.
+- [Storefront Web Components](https://shopify.dev/docs/api/storefront-web-components/getting-started): CDN script and browser requests; basic use tokenless, public token optional for inventory/custom data, Headless channel setup. Richer cart/catalogue but more CSP/consent/support complexity. No headless API/backend needed.
+- [Stripe Payment Links](https://stripe.com/gb/checkout/payment-links) hosted checkout for few fixed products/services, [UK pricing](https://stripe.com/gb/pricing) standard UK cards 1.5% + 20p, no standard monthly fee. [SumUp store](https://www.sumup.com/en-gb/online-store/) free to open, transaction fees; useful small catalogue. Provider independence recommended.
+
+## Privacy and responsibility
+
+Current docs/privacy.md promises no third-party scripts/fonts/beacons on published pages. #1259 Covenant and #1251 legal review protect confidentiality/no behavioural tracking. [Shopify cookies](https://www.shopify.com/uk/legal/cookies), [merchant settings](https://help.shopify.com/en/manual/privacy-and-security/privacy/customer-privacy-settings/privacy-settings), [ICO 2026 guidance](https://ico.org.uk/for-organisations/direct-marketing-and-privacy-and-electronic-communications/guidance-on-the-use-of-storage-and-access-technologies/) establish tracking/consent risk; click-to-load alone is not informed consent to marketing. No claim external shop is private. Merchant/provider responsible for prices, stock, orders, payments, delivery and refunds; Kyriakon remains responsible for hosting and its own duties. No commission, proxy, API, webhooks or credentials. Coordinate representations/charitable trading with #1251, do not amend frozen legal record.
+
+## Proposed publishing contract (unapproved)
+
+Ordinary Gemtext link remains canonical, no custom syntax or product database. Generic insert-link helper and optional Shop nav setting; locally uploaded photo and optional manual price (final price at checkout). Standard/Organisation, supported/paid, own/provider domain all equivalent. Apply #1229/#1230/#1236/#1237/#1238/#1239/#1241: shared scoped publishing, SFTP drafts, direct Git publish, history/export, local asset rendering, inert private previews. Browser, Gemini and SSH (#1350) plus MCP use same source and semantic permissions. MCP only inserts links, never Shopify credentials or commerce tools. Delegated publishers edit within existing site authority, not merchant authority; leave account security/lifecycle #1349 untouched. Removal/replacement is ordinary publish; restoration restores URL only, not shop state. Export absolute links and local assets; no platform dependency. Provider failure does not break rendering. Member handles checkout/support/stock/merchant account, Kyriakon handles publishing faults.
+
+Propose same-tab descriptive external links, referrer-policy no-referrer and rel=noreferrer on export, no ping, automatic redirects, tracking additions, speculative hints or background URL fetches; browser speculative behavior outside site control is not guaranteed. Validate helper URLs locally with real parser, HTTPS, no userinfo/control characters/private network targets or personal/secret checkout URLs; syntax is not ownership verification. No remote thumbnails. No JS needed to navigate, Gemini uses ordinary HTTPS link. Managed default needs no CSP exception: synthetic test with script-src none, connect-src none, frame-src none (reconcile actual header and ALTCHA policy; not universal independent-site CSP). If later richer mode considered, isolate public origin and host-only cookies, scoped CSP, inert private preview, informed consent and rejection, accessible link fallback and measured request/storage evidence; independent HTML policy remains separate. No automatic consent exception.
+
+Recommend no platform-owned shop.member.kyriakon.net delegation at launch: shared registrable-domain cookie boundary, DNS scale, ownership/reclamation and dangling CNAME risks. Member-owned domain DNS instructions only. No change to root website/mail/capsule. Later delegation requires explicit approval and separate lifecycle/security proof.
+
+## Evidence limits and acceptance
+
+No merchant fixture or authorization to create one, no real account, purchase or browser trace of generated embed/checkout. Documentation and source show tracking risks but do not establish exact request/cookie list. No observed provider behavior claimed. Use synthetic local HTTP/Gemini/export fixtures, compare source and rendered anchors, fresh/returning browser HAR/storage with JS disabled and third-party blocked; check keyboard labels, no pre-action provider fetches by page, no private preview execution, scoped delegated/Git/MCP actions, history/remove/export. Authorized merchant test fixture needed for actual embed/checkout compatibility before any supported richer feature; no real orders. Recheck pricing. No new release gates inferred.
+
+## HITL frontier
+
+1. Provider-neutral external commerce link, Shopify first guide, equal member entitlements.
+2. Shop/product/collection/reusable cart links v1; no built-in embed/headless integration.
+3. Member-owned DNS only; no platform-owned shop subdomain delegation.
+4. Generic insert-link helper plus optional Shop nav, not dedicated commerce settings.
+5. Merchant/provider owns commerce, no credentials, revenue share, tracking or automated URL checks.
+6. Explicit external destination, same-tab no-referrer links, no passive requests; independent HTML policy requires separate clarification, no weakening Covenant.
+
+Proposed term External commerce link: public navigation destination independently operated by member merchant/provider. No glossary/ADR change until approved. #1309 stays open pending decisions and evidence disposition; feed #1240/#1350/final publishing spec after approval. #1310 independent mailing-list research; #1349 concurrent account work untouched.
