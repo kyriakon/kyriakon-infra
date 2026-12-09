@@ -22,3 +22,11 @@ Operator intends free membership for priests and monks/nuns. Existing clergy/mon
 
 Stable language-independent question/answer IDs; localised prompts, labels, instructions and errors; reviewed contract language/version; no external translation of answers. Shared Rust/TOML HTTP/Gemini/SSH validation, accessible no-JS paths, back/edit and clearing inapplicable answers. Existing drafts migrate or explicitly reconfirm; never reinterpret silently. Synthetic individual, household, parish without external domain, small business Standard, supported clergy, blank context, unsafe contact, name collision and key checks. #1335 already blocks on #1282; #1331 blocks #148. Review wording and eligibility/namespace before closure. Planning only.
 
+## Proposed visible application copy (not yet approved)
+
+A little about you. — These questions help us get to know you and understand why you would like to join Kyriakon. Providing relevant information may help us approve your application. All of these questions are optional, and you need not be Orthodox to apply. Please share only what you feel comfortable sharing.
+
+Place this visible section after account selection, before membership. For faith No, propose 'What draws you to Kyriakon?' For Yes, broad jurisdiction/location and optional clerical rank. Hieromonks/hierodeacons can select clerical rank; do not collect a second status. For clergy/monastics show explanatory supported-access note, not an automatic decision.
+
+Membership choices (proposed public labels): Paid membership; Supported membership — reduced cost; Supported membership — free. Do not request means evidence from clergy/monastics based on ecclesiastical eligibility. Optional support explanation, no adverse inference solely from blank answers. Applicant may choose paid access voluntarily.
+
