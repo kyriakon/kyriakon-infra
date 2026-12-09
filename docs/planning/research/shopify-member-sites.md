@@ -37,3 +37,13 @@ No merchant fixture or authorization to create one, no real account, purchase or
 6. Explicit external destination, same-tab no-referrer links, no passive requests; independent HTML policy requires separate clarification, no weakening Covenant.
 
 Proposed term External commerce link: public navigation destination independently operated by member merchant/provider. No glossary/ADR change until approved. #1309 stays open pending decisions and evidence disposition; feed #1240/#1350/final publishing spec after approval. #1310 independent mailing-list research; #1349 concurrent account work untouched.
+
+## Operator-approved refinement (9 December 2026)
+
+Round one accepted with amendments: native static catalogue, provider-agnostic reusable checkout links; explicitly support Stripe and SumUp and document affordable alternatives. No embeds, passive provider requests, referrer disclosure, commerce backend, merchant credentials, orders, payments or commissions. No builder custom shop-domain workflow or third-party delegation of Kyriakon addresses; custom pages may link to independently owned shop domains. Same Standard/Organisation entitlements. Q4 catalogue UX/page-type specifics remain open.
+
+SumUp explicitly offers reusable links: https://help.sumup.com/en-GB/articles/1bTBfAoe7SiaKiUxCo2uzP-payment-links-faq (2.5% online UK). Square checkout UK cards 1.4% + 25p: https://squareup.com/gb/en/legal/general/fees . PayPal has no required monthly fee for payment links: https://www.paypal.com/uk/business/accept-payments/payment-links . Verify delivery address/fulfilment capabilities before recommending physical-goods workflows.
+
+### Round two proposals (not approved)
+
+Shop page type over ordinary Gemtext with explicit presentation setting: compare single document, per-product files, and structured manifest; prefer single catalogue for small shops. H2 product sections, local images, description, optional display price, public reusable checkout links; form-based add/edit/duplicate/reorder/remove and draft/publish. No new Gemtext syntax, database, stock sync, cart or customer data. Need lossless source round trip: if arbitrary edits cannot be parsed, preserve source and offer document mode rather than overwrite. Manual unavailable state; no stock guarantee. Checkout link determines actual price, quantities, shipping and variants. No universal multi-product cart; use provider-hosted bundles or separate purchases. Merchant must verify actual checkout and fulfilment. Decide whether multiple checkout links/options, currency, contact-only products and grid/list layouts are needed. Feed approved design to #1240/#1350. #1349 remains untouched.
