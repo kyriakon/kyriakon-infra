@@ -1,7 +1,7 @@
 ---
 name: legal-adversary
 description: Adversarial critic and cross-document second reader
-model: "@legal-gemini"
+model: "@legal-deepseek"
 tools: [read, find, grep, glob, web_search]
 mcp: none
 spawns: []
