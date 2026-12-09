@@ -1,0 +1,26 @@
+# Merge this provider into the operator's OMP agent models.yml only if absent.
+# No credentials are stored here. Standard list pricing, not promotional rates.
+providers:
+  meta:
+    baseUrl: https://api.meta.ai/v1
+    api: openai-responses
+    apiKey: META_API_KEY
+    models:
+      - id: muse-ember-1.1
+        name: Muse Ember 1.1
+        reasoning: true
+        thinking:
+          mode: effort
+          efforts: [minimal, low, medium, high, xhigh, max]
+          defaultLevel: max
+          requiresEffort: true
+        input: [text]
+        cost:
+          input: 0.07
+          output: 0.35
+          cacheRead: 0.002
+          cacheWrite: 0.07
+        contextWindow: 1000000
+        maxTokens: 512000
+        compat:
+          supportsReasoningSummary: false

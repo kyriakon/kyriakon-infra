@@ -1,7 +1,7 @@
 ---
 name: legal-editor
 description: Independent reconciliation and dissent editor
-model: "@legal-openai"
+model: "@legal-ember"
 tools: [read, find, grep, glob, web_search]
 mcp: none
 spawns: []

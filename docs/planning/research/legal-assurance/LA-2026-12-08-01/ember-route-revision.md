@@ -1,0 +1,23 @@
+# Route revision — 9 December 2026
+
+Baseline LA-2026-12-08-01 remains immutable; preserve the previous execution plan, preflight, runs and checkpoints as historical evidence. This revision supersedes their model, quota and spending assumptions. It records the operator's requested allocation, not proof of provider authentication or permission to purchase credits or submit sensitive data. All evidence, scope, isolation, procedural, source and human approval requirements remain in force.
+
+## Routing
+
+- Muse Ember 1.1 Max drives Generate, Iterate and Simulate and handles every routine legal role: lead and second reader, defence, opposition, adversarial review, evidence verification, auditor, reconciliation and routine judge. Ember Medium records hearings. Use exact selectors `meta/muse-ember-1.1:max` and `meta/muse-ember-1.1:medium`.
+- Gemini 4 Neon (`google/gemini-4-neon:high`) judges only the operator-designated principal trial and its separately approved variants or appeal. Record the principal trial ticket and exact judge before freezing the stage plan. All other proceedings use Ember. Additional rehearsals are not automatic retries or attempts to obtain a preferred result.
+- DeepSeek, Codex, Gemini Flash and automatic substitutions are excluded from the active legal stack, including auxiliary routes. No provider substitution on failure. Historical results from other models remain unchanged but are not new evidence.
+- Use separately spawned, fresh, blinded contexts for leads, opposing counsel, auditors and second readers. Same-model separation provides procedural independence only, not cross-family validation. Record this explicitly for routine findings; leave any required cross-family assurance gate unfulfilled rather than claiming consensus as proof. The principal judge provides a second family for adjudication, not an independent validation of every citation. Check material claims against primary sources and preserve adverse authorities, dissent and qualified professional review.
+- Resume only unfinished approved stages. If the route changed, create a linked new run, preserve earlier independent submissions and re-establish blindness when necessary.
+
+## Spend warning, not an aggregate cap
+
+The operator has removed the previous USD 20 overall stop threshold and replaced it with a **USD 20 advisory warning**. The launcher passes only --warn-cost by default. Exceeding $20 does not itself halt the proceeding; record and surface spend, including subagents and coordinator calls. The warning is per OMP session; additionally track aggregate observed spend across checkpoints in the ledger and warn once when it reaches $20. No automatic billing purchases, reloads or fallback.
+
+The old per-ticket USD allocations, $19.25 admission stop, $15 warning and revised $15.30 estimate are historical, not active aggregate spending limits. Use the original token ceilings as initial planning estimates; freeze explicit bounded stage/request/turn/output allowances and agreed scope before dispatch, and checkpoint and reconcile actual usage. Additional stages or repeats still require separate scope approval. Estimate uncached USD per million input/output using Meta $0.07/$0.35 and Neon $3/$15; verify current pricing and billing terms, do not rely on promotional rates. Stop on exhausted stage allowance, route mismatch, quota, unobservable spend, unavailable evidence or unapproved scope, not merely because aggregate spend reaches $20. No unbounded loops or automatic retries. Keep at most two global workers, one worker per provider and one hearing at a time.
+
+## Preflight and resume
+
+OMP 19.4.9 did not list Ember after a catalogue refresh. A custom direct Responses API entry was accepted by an isolated catalogue with all six configured reasoning efforts; no inference was performed. The terminal had no META_API_KEY. Register the project template in the active registry if needed and authenticate with an approved key; never commit credentials. Confirm standard (non-Contributor) processing, billing, account, retention, quota and actual model/effort, tool round-trip and usage via approved one-at-a-time synthetic probes. Check actual tool grants and disable unapproved auxiliary calls, including hosted search, compaction or automatic retries. No production data, privileged advice, or secret access. Do not claim live connectivity or tool behaviour from the catalogue.
+
+For #1284, #1285, #1287–#1304, #1261 and map #1251, use this revision alongside the frozen baseline. Preserve earlier run evidence and do not close research tickets merely because configuration changed. Legal output remains provisional research for qualified professional review.
