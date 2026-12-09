@@ -38,3 +38,21 @@ Membership choices: Paid membership; Supported membership — *reduced cost*; Su
 
 Confidentiality introduction; Your account; A little about you (visible, optional); Membership; Contact; Review application. Payment and technical setup follow provisional approval.
 
+## Consolidated application preview — final review
+
+Before fields: We understand that in some parts of the world, disclosing your religious beliefs or connection to the Orthodox Church may put you at risk. For this reason, most questions in this application are optional. Please share only what you feel safe sharing. You do not need to be Orthodox to apply, and you may leave any optional question unanswered. Your application will be treated in confidence.
+
+Before applying, please read our applicant confidentiality undertaking and privacy notice. Present both before input; confidentiality is bounded by the reviewed undertaking and lawful compulsion. Do not combine privacy notice with consent. All question inputs start unselected/blank; examples are hints only. Required category, tier, applicable preferred names and membership choice; conditional safe-contact acknowledgement. Other context optional. Clarify religious questions refer to the representative personally.
+
+### Membership and contact copy (proposed for final review)
+
+As part of our charitable work, we offer free and reduced-cost membership. Supported places are considered individually, according to our charitable purposes and available resources. Link to Mission/supported membership information. Display annual price only for paid choice, italicise reduced cost/free. Optional support explanation; ordinarily no evidence of circumstances.
+
+Email address (optional). If you provide an email address, we can use it to contact you about your application. You may leave this blank if you prefer not to be contacted by email. If omitted: After submitting your application, you will receive a private link through which you can follow its progress. Keep this link somewhere safe. Acknowledge: I understand that if I lose my private application link, I may be unable to recover access to my application.
+
+Your application will be reviewed personally. No payment is required at this stage. Review answers before submission, permit edits, do not display hidden/inapplicable answers; preserve no-JS and shared protocol paths. Prototype only; status link creation/expiry/recovery and existing draft/key migration require implementation evidence.
+
+## Abuse protection coordination (#1342)
+
+Operator notified signup workstream of ALTCHA planning on 9 December. #1342 is already a native blocker of #1335; do not duplicate release gate. ALTCHA is a candidate subject to evaluation; no library choice or production integration here. Ordinary low-risk public GET remains static and challenge-free; follow #1342 selective first-party proof-of-work and server-side checks before costly submission/draft persistence, bounded challenge expiry/replay and rate limiting. No third-party calls, tracking, applicant content in challenge or claims of proof of humanness. Preserve low-power/no-JS accessible alternatives, SSH/Gemini parity of questions, safe private-link path and drafts; avoid mandatory external contact. CAPTCHA is not a question, and not an approval criterion. Keep manual review and legal/privacy/security gates. Test expiry/retry/back/edit, direct POST, alternative route, no external requests and absence of silent data loss during challenge. Challenge timing/UI and legal notice determined by #1342; prototype shows no real challenge.
+
