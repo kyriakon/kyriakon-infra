@@ -12,7 +12,7 @@ Confidentiality undertaking and informational privacy notice before input; appli
 
 ## Draft account copy
 
-Who is this application for? Individual; Family or household; A parish; A monastery or religious community; An organisation or institution; A business. Which account would you like? Standard / Organisation. Preferred username: show username@kyriakon.net and username.kyriakon.net. Organisation: Preferred organisation username and Preferred administrator username; show organisation.kyriakon.net and proposed administrator@organisation.kyriakon.net (namespace pending #1323). No domain ownership question. All username fields initially blank (no autofilled values or implied availability). Show derived address previews only when the relevant input is entered; empty fields may have neutral format hints. Standard email remains username@kyriakon.net. Organisation email namespace is undecided: compare globally unique administrator@kyriakon.net with organisation-scoped administrator@organisation.kyriakon.net in #1323; do not promise either until resolved.
+Who is this application for? An individual; A family or household; A parish; A monastery or religious community; An organisation or institution; A business. Which account would you like? Standard / Organisation. Preferred username: show username@kyriakon.net and username.kyriakon.net. Organisation: Preferred organisation username and Preferred administrator username; show organisation.kyriakon.net and proposed administrator@organisation.kyriakon.net (namespace pending #1323). No domain ownership question. All username fields initially blank (no autofilled values or implied availability). Show derived address previews only when the relevant input is entered; empty fields may have neutral format hints. Standard email remains username@kyriakon.net. Organisation email namespace is undecided: compare globally unique administrator@kyriakon.net with organisation-scoped administrator@organisation.kyriakon.net in #1323; do not promise either until resolved.
 
 ## Supported access and optional context
 
@@ -24,15 +24,15 @@ Stable language-independent question/answer IDs; localised prompts, labels, inst
 
 ## Visible application copy (refined wording for review)
 
-### A little about you.
+### A little about you. *(optional)*
 
 These questions help us get to know you and understand why you would like to join Kyriakon. Providing relevant information may help us approve your application.
 
 All of these questions are optional, and you need not be Orthodox to apply. If any information is difficult or unsafe to disclose, simply leave it out.
 
-Place this visible section after account selection, before membership. For faith No, propose 'What draws you to Kyriakon?' For Yes, broad jurisdiction/location and optional clerical rank. Hieromonks/hierodeacons can select clerical rank; do not collect a second status. Only for eligible clerical/monastic answers and personal Standard applications, show: 'As part of our charitable work, we offer free personal membership to deacons, priests, bishops and tonsured monastics, regardless of their financial circumstances.' Do not show the personal offer as an Organisation or business entitlement; do not automatically select free access.
+Place this visible section after account selection, before membership. For faith No, ask 'Why would you like to be a member of Kyriakon?' For Yes, broad jurisdiction/location and optional clerical rank. Hieromonks/hierodeacons can select clerical rank; do not collect a second status. Only for eligible clerical/monastic answers and personal Standard applications, show: 'As part of our charitable work, we offer free personal membership to deacons, priests, bishops and tonsured monastics, regardless of their financial circumstances.' Do not show the personal offer as an Organisation or business entitlement; do not automatically select free access.
 
-Membership choices: Paid membership; Supported membership — *reduced cost*; Supported membership — *free*. Italicise the support type, not the entire label. Do not request means evidence from clergy/monastics based on ecclesiastical eligibility. Optional support explanation, no adverse inference solely from blank answers. Applicant may choose paid access voluntarily.
+Membership choices: Paid membership; Supported membership (*reduced cost*); Supported membership (*free*). Italicise the support type, not the entire label. Do not request means evidence from clergy/monastics based on ecclesiastical eligibility. Optional support explanation, no adverse inference solely from blank answers. Applicant may choose paid access voluntarily.
 
 ## Approved section order
 
@@ -48,11 +48,15 @@ Before applying, please read our applicant confidentiality undertaking and priva
 
 As part of our charitable work, we offer free and reduced-cost membership. Supported places are considered individually, according to our charitable purposes and available resources. Link to Mission/supported membership information. Display annual price only for paid choice, italicise reduced cost/free. Optional support explanation; ordinarily no evidence of circumstances.
 
-Email address (optional). If you provide an email address, we can use it to contact you about your application. You may leave this blank if you prefer not to be contacted by email. If omitted: After submitting your application, you will receive a private link through which you can follow its progress. Keep this link somewhere safe. Acknowledge: I understand that if I lose my private application link, I may be unable to recover access to my application.
+Email address (optional). If you provide an email address, we can use it to contact you about your application. You may leave this blank if you prefer not to be contacted by email. If omitted: After submitting your application, you will receive a private link through which you can follow its progress. Keep this link somewhere safe. Acknowledge: **I understand that if I lose my private application link, I may be unable to recover access to my application.**
 
 Your application will be reviewed personally. No payment is required at this stage. Review answers before submission, permit edits, do not display hidden/inapplicable answers; preserve no-JS and shared protocol paths. Prototype only; status link creation/expiry/recovery and existing draft/key migration require implementation evidence.
 
 ## Abuse protection coordination (#1342)
 
 Operator notified signup workstream of ALTCHA planning on 9 December. #1342 is already a native blocker of #1335; do not duplicate release gate. ALTCHA is a candidate subject to evaluation; no library choice or production integration here. Ordinary low-risk public GET remains static and challenge-free; follow #1342 selective first-party proof-of-work and server-side checks before costly submission/draft persistence, bounded challenge expiry/replay and rate limiting. No third-party calls, tracking, applicant content in challenge or claims of proof of humanness. Preserve low-power/no-JS accessible alternatives, SSH/Gemini parity of questions, safe private-link path and drafts; avoid mandatory external contact. CAPTCHA is not a question, and not an approval criterion. Keep manual review and legal/privacy/security gates. Test expiry/retry/back/edit, direct POST, alternative route, no external requests and absence of silent data loss during challenge. Challenge timing/UI and legal notice determined by #1342; prototype shows no real challenge.
+
+## Final copy refinements
+
+Use a colon after 'Your organisation’s website will be at:'; show a separate Website and Email preview for the initial administrator, not just the organisation website. Illustrative organisation-scoped email: administrator@organisation.kyriakon.net; proposed administrator website: administrator.organisation.kyriakon.net. Both administrator address conventions require #1323/#1330 validation before any public promise. Do not imply availability or prefill fields; use neutral format hints. The optional heading marker is italic and subdued (accessible contrast). Avoid em dashes in application copy: use parentheses for annual prices and supported membership types. The private-link acknowledgement is bold in full.
 
