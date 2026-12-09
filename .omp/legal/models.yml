@@ -5,15 +5,18 @@ modelRoles:
   plan: "meta/muse-ember-1.1:max"
   slow: "meta/muse-ember-1.1:max"
   smol: "meta/muse-ember-1.1:medium"
+  commit: "meta/muse-ember-1.1:medium"
+  vision: "meta/muse-ember-1.1:max"
+  web: "meta/muse-ember-1.1:max"
   legal-ember: "meta/muse-ember-1.1:max"
   legal-specialist: "meta/muse-ember-1.1:max"
-  legal-deepseek: "deepseek/deepseek-flash:max"
+  legal-second-reader: "meta/muse-ember-1.1:max"
   legal-evidence: "meta/muse-ember-1.1:max"
   mock-defence: "meta/muse-ember-1.1:max"
-  mock-opposition: "deepseek/deepseek-flash:max"
+  mock-opposition: "meta/muse-ember-1.1:max"
   mock-judge: "meta/muse-ember-1.1:max"
   mock-main-judge: "google/gemini-4-neon:high"
-  mock-auditor: "deepseek/deepseek-flash:high"
+  mock-auditor: "meta/muse-ember-1.1:max"
   mock-clerk: "meta/muse-ember-1.1:medium"
 
 # Pass the exact selector on every spawn; main trial uses mock-main-judge.
@@ -22,5 +25,4 @@ task:
   perCallModel: "on"
   perCallModelAllow:
     - "meta/muse-ember-1.1"
-    - "deepseek/deepseek-flash"
     - "google/gemini-4-neon"

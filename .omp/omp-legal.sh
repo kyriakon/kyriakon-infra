@@ -7,8 +7,7 @@ cd "$repo"
 
 config=${OMP_LEGAL_CONFIG:-"$repo/.omp/legal/models.yml"}
 model=${OMP_LEGAL_MODEL:-meta/muse-ember-1.1:max}
-warn=${OMP_LEGAL_WARN_COST:-15}
-max=${OMP_LEGAL_MAX_COST:-20}
+warn=${OMP_LEGAL_WARN_COST:-20}
 
 if ! command -v omp >/dev/null 2>&1; then
     printf '%s\n' 'omp is not installed or is not on PATH.' >&2
@@ -32,8 +31,8 @@ if [ "$model" = "meta/muse-ember-1.1:max" ]; then
     fi
 fi
 
-printf 'Legal assurance: %s; warning $%s, stop threshold $%s.\n' "$model" "$warn" "$max" >&2
-printf '%s\n' 'Agree scope, providers and budget before dispatch. Cost thresholds are not hard billing caps.' >&2
+printf 'Legal assurance: %s; warning $%s (no automatic session spend stop).\n' "$model" "$warn" >&2
+printf '%s\n' 'Agree scope, providers and budget before dispatch. Cost warning is advisory; spending can continue beyond it.' >&2
 
 exec omp --config "$config" --model "$model" \
-    --warn-cost="$warn" --max-cost="$max" "$@"
+    --warn-cost="$warn" "$@"

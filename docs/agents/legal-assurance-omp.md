@@ -10,11 +10,10 @@ OMP 19.4.9 did not list Ember even after a catalogue refresh. The checked-in [pr
 
 ```sh
 omp models find muse-ember-1.1
-omp models deepseek
 omp models google
 ```
 
-Meta docs: https://dev.meta.ai/docs/muse-ember and https://dev.meta.ai/docs/reasoning. Confirm actual standard-mode account, retention terms, billing, rate limits and exact route. No Contributor mode, proxy, fallback, credit purchase or automatic reload. Catalogue validation is not proof of API access, tool continuity, or the provider honouring requested effort. DeepSeek and Neon retain their separately authorised direct routes; Neon uses Gemini Developer API. No Codex allowance is required by the new role map.
+Meta docs: https://dev.meta.ai/docs/muse-ember and https://dev.meta.ai/docs/reasoning. Confirm actual standard-mode account, retention terms, billing, rate limits and exact route. No Contributor mode, proxy, fallback, credit purchase or automatic reload. Catalogue validation is not proof of API access, tool continuity, or the provider honouring requested effort. Neon alone retains its separately authorised direct Gemini Developer API route; do not use DeepSeek, including auxiliary services. The Ember provider is text-only in the current registry; do not route images or hosted search through unverified auxiliary tools. No Codex allowance is required by the new role map.
 
 From the repository checkout, start the coordinator:
 
@@ -22,12 +21,12 @@ From the repository checkout, start the coordinator:
 .omp/omp-legal.sh
 ```
 
-The launcher loads the checked-in [legal model overlay](../../.omp/legal/models.yml), sets Ember at max effort as coordinator, and sets a USD 15 warning and USD 20 stop threshold. It starts OMP interactively, without an automatic review prompt. Agree actual execution scope, provider and budget before dispatching any review work. The threshold is not a hard provider billing cap: in-flight requests and charges not metered by OMP can exceed it. Authenticate separately. Never store credentials in the overlay.
+The launcher loads the checked-in [legal model overlay](../../.omp/legal/models.yml), sets Ember at max effort as coordinator, and sets a USD 20 advisory warning without a session spend stop. It starts OMP interactively, without an automatic review prompt. Agree actual execution scope, provider and budget before dispatching any review work. The warning is not a cap: inference can continue above $20, and charges not metered by OMP may not trigger it. Keep scope, stage and request bounds; no automatic credit purchase. Authenticate separately. Never store credentials in the overlay.
 
-The overlay is deliberately stored in `.omp/legal/models.yml`, not OMP's provider registry `models.yml` at the ordinary discovery location. It changes no global settings and is only loaded explicitly by the launcher. Edit the checked-in role mappings to change the approved default, or use a separate overlay for personal model preferences. Set `OMP_LEGAL_CONFIG` (absolute path or path relative to the repository root), `OMP_LEGAL_MODEL`, `OMP_LEGAL_WARN_COST` and `OMP_LEGAL_MAX_COST` to override defaults, for example:
+The overlay is deliberately stored in `.omp/legal/models.yml`, not OMP's provider registry `models.yml` at the ordinary discovery location. It changes no global settings and is only loaded explicitly by the launcher. Edit the checked-in role mappings to change the approved default, or use a separate overlay for personal model preferences. Set `OMP_LEGAL_CONFIG` (absolute path or path relative to the repository root), `OMP_LEGAL_MODEL`, and `OMP_LEGAL_WARN_COST` to override defaults, for example:
 
 ```sh
-OMP_LEGAL_MAX_COST=10 OMP_LEGAL_WARN_COST=8 .omp/omp-legal.sh
+OMP_LEGAL_WARN_COST=20 .omp/omp-legal.sh
 ```
 
 Extra command-line arguments are forwarded to OMP. Do not pass a prompt that starts work before agreeing the execution scope and spend. The launcher resolves the repository root from its own location and can be invoked from elsewhere using its path. To inspect effective settings without model inference:
@@ -44,13 +43,13 @@ omp config get task.perCallModelAllow --config .omp/legal/models.yml
 | Role | Exact default selector |
 |---|---|
 | Coordinator, lead reviewer, defence, editor, evidence | `meta/muse-ember-1.1:max` |
-| Independent second reader, adversary, opposition | `deepseek/deepseek-flash:max` |
-| Independent hearing auditor | `deepseek/deepseek-flash:high` |
+| Independent second reader, adversary, opposition | `meta/muse-ember-1.1:max` |
+| Independent hearing auditor | `meta/muse-ember-1.1:max` |
 | Clerk | `meta/muse-ember-1.1:medium` |
 | Routine judge | `meta/muse-ember-1.1:max` |
 | Principal-trial judge (separate agent) | `google/gemini-4-neon:high` |
 
-Use fresh, isolated submissions. An Ember judge sharing a model family with an advocate or coordinator is **not** cross-family independent; use an independently scoped DeepSeek audit and record that limitation. The principal trial (and any approved variants or appeal) uses the dedicated mock-main-judge agent. The operator designates its ticket/scenario in the stage ledger before dispatch; no silent Neon escalation for ordinary rehearsals. Do not use Codex or Gemini Flash in the revised legal workflow. Check exact routes and prices before each approved wave.
+Use fresh, isolated submissions. An Ember judge sharing a model family with an advocate or coordinator is **not** cross-family independent; use a separately scoped Ember audit and record that limitation. The principal trial (and any approved variants or appeal) uses the dedicated mock-main-judge agent. The operator designates its ticket/scenario in the stage ledger before dispatch; no silent Neon escalation for ordinary rehearsals. Do not use DeepSeek, Codex or Gemini Flash in the revised legal workflow. Check exact routes and prices before each approved wave.
 
 ## 2. Dispatch safely
 
@@ -62,11 +61,11 @@ The checked-in overlay enables strict per-call routing. In a separately managed 
 
 ## 3. Specialist review (#1284)
 
-Coordinator uses legal-cauldron Generate. Freeze manifest, verify scope/providers/limits, dispatch independent first submissions: legal-reviewer or legal-reviewer-ember for the lead across all lenses; legal-reviewer-deepseek for independent second opinions. legal-evidence verifies primary citations and pinned technical evidence; legal-adversary challenges material claims once independent reports saved; legal-editor reconciles with dissent. The role assignment is a proposed workload distribution, not a claim that a model has legal qualifications. Assign independent second-family reader to each high-risk conclusion. Record actual model identity, run IDs, source access, spend if observed, missing coverage and provider failures. No invented parallelism.
+Coordinator uses legal-cauldron Generate. Freeze manifest, verify scope/providers/limits, dispatch independent first submissions: legal-reviewer or legal-reviewer-ember for the lead across all lenses; legal-reviewer-second for independent second opinions. legal-evidence verifies primary citations and pinned technical evidence; legal-adversary challenges material claims once independent reports saved; legal-editor reconciles with dissent. The role assignment is a proposed workload distribution, not a claim that a model has legal qualifications. Assign an independent-context second reader to each high-risk conclusion; routine passes are single-family and cannot satisfy a cross-family assurance gate. Leave that gap open for qualified review. Record actual model identity, run IDs, source access, spend if observed, missing coverage and provider failures. No invented parallelism.
 
 ## 4. Mock proceedings (#1285)
 
-Coordinator uses legal-cauldron Simulate and mock-proceedings ten-stage procedure with the verified baseline from #1284. mock-defence and mock-opposition receive identical stipulated record in fresh contexts, with independent opening submissions held apart until both saved. mock-judge (routine) or mock-main-judge (principal trial) receives both after openings; conducts questions and reasoned hypothetical determination. mock-clerk records stage artifacts without adding facts. mock-auditor verifies all material claims and legal procedure, and escalates unsupported conclusions; appoint second-family auditor for highest-risk issues. Swap advocate selectors in separately approved variants; retain the assigned judge family and record actual differences; never run until a desired verdict. Run a neutral baseline and a mildly adverse judicial-posture variant for material scenarios under the approved budget. In the latter the judge is sceptical of religious-freedom and charitable-purpose arguments, with modest initial benefit of doubt for the opposing case; law, evidence and burdens remain unchanged. This is a synthetic assumption, not a claim of actual Scottish judicial bias. Auditor flags unsupported or procedurally unfair reasoning and records the difference. No real case, actual court filings or win probability.
+Coordinator uses legal-cauldron Simulate and mock-proceedings ten-stage procedure with the verified baseline from #1284. mock-defence and mock-opposition receive identical stipulated record in fresh contexts, with independent opening submissions held apart until both saved. mock-judge (routine) or mock-main-judge (principal trial) receives both after openings; conducts questions and reasoned hypothetical determination. mock-clerk records stage artifacts without adding facts. mock-auditor verifies all material claims and legal procedure, and escalates unsupported conclusions; appoint a fresh independent-context auditor for highest-risk issues and record shared-family limitations. Vary advocate assignments and arguments in fresh contexts in separately approved variants; retain the assigned judge family and record actual differences; never run until a desired verdict. Run a neutral baseline and a mildly adverse judicial-posture variant for material scenarios under the approved budget. In the latter the judge is sceptical of religious-freedom and charitable-purpose arguments, with modest initial benefit of doubt for the opposing case; law, evidence and burdens remain unchanged. This is a synthetic assumption, not a claim of actual Scottish judicial bias. Auditor flags unsupported or procedurally unfair reasoning and records the difference. No real case, actual court filings or win probability.
 
 ## 5. Consolidate (#1261)
 

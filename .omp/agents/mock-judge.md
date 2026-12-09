@@ -21,4 +21,4 @@ For Kyriakon, use a deliberately mildly adverse posture in the stress-test run: 
 
 Apply the mandatory bounded execution contract in .agents/skills/mock-proceedings/references/bounded-execution.md. Decide an optional extra rebuttal request once on novelty or fairness, with equal reply opportunity. Deliver one determination; record unresolved issues and never reopen debate for agreement.
 
-Routine hearing only; if the principal trial is designated, the coordinator must use mock-main-judge. Same-family advocates are not independent model-family checks; preserve separate contexts and external audit.
+Routine hearing only; if the principal trial is designated, the coordinator must use mock-main-judge. Same-family advocates are not independent model-family checks; preserve separate contexts and separate evidence audit and explicit single-family limitation.

@@ -1,7 +1,7 @@
 ---
-name: legal-reviewer-deepseek
-description: Independent DeepSeek-family specialist or second reader
-model: "@legal-deepseek"
+name: legal-reviewer-second
+description: Independent-context specialist or second reader (same model family)
+model: "@legal-second-reader"
 tools: [read, find, grep, glob, web_search]
 mcp: none
 spawns: []
