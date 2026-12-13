@@ -1,0 +1,17 @@
+{
+  "revision": "LA-2026-12-08-privacy-02",
+  "baseline_id": "LA-2026-12-08-01",
+  "parent_commit": "c1114d2ba052519c8ce5da135ef63902d27bc643",
+  "baseline_manifest_sha256": "44a952cb8eb93e1e7d5de4c9213200ba2214b9af21932984c7909223816a532f",
+  "parent_manifest_sha256": "b5494b83af04561225da3ac423395f28c063d7e0a1de9ac90b018d7f63c79e11",
+  "ticket": "https://github.com/kyriakon/kyriakon-infra/issues/1288",
+  "retrieved_on": "2026-12-08",
+  "status": "priority_claim_followup_incomplete_scope",
+  "scope": "Public primary-source checks of standing, commencement, data protection and instrument-specific limits; no effective terms.",
+  "files": {
+    "README.md": "a213a2a39210955b585a1b81a78bf594a203e66cad7129601feb1b6092fcc0f9",
+    "1288-C.md": "a0ea880d253c21c7db2922b1fb1802df75e79af2ac0b9adfdb65ea06e3e2d24c",
+    "1288-D.md": "03639c7fec3168eb81a607b4af03de41cec7c2ad78dd9e8bb91cddff3c9717a7",
+    "runs.jsonl": "c0839c33b9e97b8af4a6168117a2682f668cf0fab9fbb698cd7a56b8608bbb05"
+  }
+}

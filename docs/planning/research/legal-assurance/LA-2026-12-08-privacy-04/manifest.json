@@ -1,0 +1,17 @@
+{
+  "revision": "LA-2026-12-08-privacy-04",
+  "baseline_id": "LA-2026-12-08-01",
+  "baseline_commit": "ac394dc99cdbc851f6172da8429dbe82b40bcfcb",
+  "baseline_manifest_sha256": "44a952cb8eb93e1e7d5de4c9213200ba2214b9af21932984c7909223816a532f",
+  "parent_commit": "1db29ab4b4efbbca778c5fa8e4a5c0f4f74b02c8",
+  "review_manifest_sha256": "b5494b83af04561225da3ac423395f28c063d7e0a1de9ac90b018d7f63c79e11",
+  "as_of": "2026-12-08",
+  "mode": "generate_continuation",
+  "scope": "Bounded coordinator primary-source checks, with independent confirmation still required; existing privacy crosswalk unchanged. provenance.jsonl records 55 design approvals, 37 with mapped checkpoint references. Pinpoints and grouped approvals do not prove enforceability.",
+  "worker_dispatches": 0,
+  "files": {
+    "README.md": "28c1fbb8e33b220214425103a478cde4f200478e9fc9959343669f4e7943edf2",
+    "provenance.jsonl": "91cbb49b6cd223a85425d6b61042e453ace452bb22c6cce5f3e478e861d875e7"
+  },
+  "prior_privacy_manifest_sha256": "5f2a9f5f0f027f40ad6b68ecbef662df2a32c48aebc45ade4a48b7cf4944010e"
+}
