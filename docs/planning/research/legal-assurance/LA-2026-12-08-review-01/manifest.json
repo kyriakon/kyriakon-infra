@@ -1,0 +1,1360 @@
+{
+  "baseline_id": "LA-2026-12-08-01",
+  "revision": "LA-2026-12-08-review-01",
+  "baseline_commit": "ac394dc99cdbc851f6172da8429dbe82b40bcfcb",
+  "baseline_manifest_sha256": "44a952cb8eb93e1e7d5de4c9213200ba2214b9af21932984c7909223816a532f",
+  "mode": "generate",
+  "status": "specialist_pairs_and_priority_checks_recorded_full_verification_open",
+  "authority": [
+    "https://github.com/kyriakon/kyriakon-infra/issues/1287#issuecomment-7521290258",
+    "https://github.com/kyriakon/kyriakon-infra/issues/1287#issuecomment-7521576939",
+    "https://github.com/kyriakon/kyriakon-infra/issues/1287#issuecomment-7521703732"
+  ],
+  "bounds": {
+    "concurrency": 2,
+    "scope": "public/synthetic only",
+    "max_incremental_usd": 5,
+    "absolute_authorised_usd": 20,
+    "hearing_execution": false,
+    "routes": {
+      "S": "openai-codex/gpt-6.2-sol:high",
+      "N": "google/gemini-4-neon:high",
+      "D": "deepseek/deepseek-flash:max",
+      "E": "deepseek/deepseek-flash:high"
+    }
+  },
+  "packets": {
+    "1288": {
+      "research_PRs_and_original_line_ranges": {
+        "1266": [
+          [
+            1,
+            13
+          ]
+        ],
+        "1267": [
+          [
+            1,
+            32
+          ]
+        ],
+        "1268": [
+          [
+            41,
+            52
+          ]
+        ],
+        "1269": [
+          [
+            13,
+            29
+          ]
+        ],
+        "1270": [
+          [
+            12,
+            34
+          ]
+        ],
+        "1273": [
+          [
+            11,
+            23
+          ]
+        ],
+        "1274": [
+          [
+            19,
+            32
+          ]
+        ],
+        "1280": [
+          [
+            1,
+            65
+          ]
+        ],
+        "1281": [
+          [
+            78,
+            100
+          ]
+        ],
+        "1283": [
+          [
+            66,
+            85
+          ]
+        ]
+      },
+      "review_targets": [
+        "COV-Q01",
+        "COV-Q02",
+        "COV-Q03",
+        "COV-Q04",
+        "COV-Q05",
+        "COV-Q06",
+        "COV-Q07",
+        "COV-Q08",
+        "COV-Q09",
+        "COV-Q10",
+        "COV-Q11",
+        "COV-Q12",
+        "COV-Q13",
+        "COV-Q14",
+        "COV-Q15",
+        "COV-Q16",
+        "COV-Q17",
+        "COV-Q18",
+        "COV-Q19",
+        "COV-Q20",
+        "COV-Q21",
+        "GOV-Q04",
+        "GOV-Q05",
+        "GOV-Q06",
+        "GOV-Q07",
+        "GOV-Q08",
+        "GOV-Q09",
+        "GOV-Q10",
+        "GOV-Q18",
+        "GOV-Q19",
+        "GOV-Q21",
+        "GOV-Q22",
+        "GOV-Q25",
+        "GOV-Q26",
+        "GOV-Q27",
+        "GOV-Q28",
+        "GOV-Q29",
+        "GOV-Q30",
+        "GOV-Q31",
+        "GOV-Q32",
+        "GOV-Q33",
+        "GOV-Q34",
+        "SCIO-Q05",
+        "SCIO-Q12",
+        "SCIO-Q25",
+        "SCIO-Q26",
+        "SCIO-Q27",
+        "SCIO-Q28",
+        "SCIO-Q29",
+        "SCIO-Q34",
+        "SCIO-Q35",
+        "SCIO-Q36",
+        "SCIO-Q37",
+        "SCIO-Q39",
+        "SCIO-Q43",
+        "T05",
+        "T07",
+        "T10",
+        "T11",
+        "T12",
+        "A04",
+        "A05",
+        "Pn01",
+        "Pn02",
+        "Pn03",
+        "Pn04",
+        "Pn05",
+        "Pn06",
+        "Pn07",
+        "Pn08",
+        "Pn09",
+        "S01",
+        "S02",
+        "S03",
+        "S04",
+        "S05",
+        "S06",
+        "S07",
+        "S08",
+        "W04",
+        "W06",
+        "W07",
+        "W08",
+        "Q01",
+        "Q02",
+        "Q03",
+        "Q05",
+        "Q06"
+      ],
+      "packet_sha256": "de4f0d64955f236385268f12d01055b949e27349b5c222cafe99def47f9bd8d2",
+      "packet_parts": [
+        {
+          "path": "1288-1.md",
+          "chars": 16263,
+          "hash": "6fec264c63e3291125f96f90dfb41ad14ec3884279c873d97b17e0399d1382f3",
+          "parts": [
+            "## Coverage targets",
+            "## Approval pointers",
+            "## Resolution — operator-approved design",
+            "## Resolution — approved governance and continuity design",
+            "## Resolution: SCIO, Press and legal suite design",
+            "## Revised optional context and applicant classification (operator refinement)",
+            "## Application introduction (operator-requested refinement)",
+            "## S-0018: docs/planning/research/legal-operator-classification.md",
+            "## S-0019: docs/planning/research/compulsory-surveillance-powers.md"
+          ]
+        },
+        {
+          "path": "1288-2.md",
+          "chars": 14754,
+          "hash": "15e8187a896c02472abfcd5bcfe3b7e6cbb72951807bce4cd98c90e6c40cc40e",
+          "parts": [
+            "## S-0020: docs/planning/research/privacy-surveillance-case-law.md",
+            "## S-0021: docs/planning/research/privacy-covenant-enforceability.md",
+            "## S-0022: docs/planning/research/data-protection-obligations.md"
+          ]
+        },
+        {
+          "path": "1288-3.md",
+          "chars": 9774,
+          "hash": "9840b1ac1d67548a8f785bc0f750b95656b5f496892d9fdbc55db509308ec273",
+          "parts": [
+            "## S-0023: docs/planning/research/technical-privacy-claims.md",
+            "## S-0024: docs/planning/research/lawful-service-withdrawal.md"
+          ]
+        },
+        {
+          "path": "1288-4.md",
+          "chars": 17000,
+          "hash": "dd34e559e3341b43b84a2f8e32fcdaf8bfb890ebb7fe644ef07b806f3ce94103",
+          "parts": [
+            "## S-0030: docs/planning/research/privacy-covenant-draft.md"
+          ]
+        },
+        {
+          "path": "1288-5.md",
+          "chars": 3659,
+          "hash": "52cd67d87c91ca3d4799a0f97e5271e8851c8660f5335615218e35602aa46950",
+          "parts": []
+        },
+        {
+          "path": "1288-6.md",
+          "chars": 10446,
+          "hash": "a0646348a6b15bdbda592e71e1a02310d6c139a6f5c92804ae19c4ddf5dccbb0",
+          "parts": [
+            "## S-0031: docs/planning/research/continuity-governance-design.md",
+            "## S-0032: docs/planning/research/scio-press-legal-suite-design.md"
+          ]
+        },
+        {
+          "path": "1288-7.md",
+          "chars": 12863,
+          "hash": "1e074a130e741fe5690ae20ac2ce436c7f7baa4f0894c57e9a2871b6adc04b1a",
+          "parts": [
+            "## Audit row extracts",
+            "## Source leads",
+            "## Assignment"
+          ]
+        }
+      ],
+      "technical_fragments": null
+    },
+    "1289": {
+      "research_PRs_and_original_line_ranges": {
+        "1266": [
+          [
+            35,
+            49
+          ]
+        ],
+        "1269": [
+          [
+            20,
+            43
+          ]
+        ],
+        "1270": [
+          [
+            9,
+            16
+          ]
+        ],
+        "1272": [
+          [
+            25,
+            56
+          ]
+        ],
+        "1274": [
+          [
+            23,
+            39
+          ]
+        ],
+        "1279": [
+          [
+            29,
+            58
+          ],
+          [
+            88,
+            117
+          ]
+        ],
+        "1283": [
+          [
+            22,
+            37
+          ],
+          [
+            66,
+            91
+          ]
+        ]
+      },
+      "review_targets": [
+        "COV-Q01",
+        "COV-Q02",
+        "COV-Q03",
+        "COV-Q04",
+        "COV-Q07",
+        "COV-Q08",
+        "COV-Q14",
+        "COV-Q15",
+        "COV-Q16",
+        "COV-Q17",
+        "COV-Q18",
+        "COV-Q19",
+        "COV-Q20",
+        "COV-Q21",
+        "GOV-Q06",
+        "GOV-Q07",
+        "GOV-Q08",
+        "GOV-Q09",
+        "GOV-Q10",
+        "GOV-Q18",
+        "GOV-Q19",
+        "GOV-Q20",
+        "GOV-Q25",
+        "GOV-Q26",
+        "GOV-Q27",
+        "GOV-Q28",
+        "GOV-Q29",
+        "GOV-Q36",
+        "GOV-Q37",
+        "SCIO-Q12",
+        "SCIO-Q13",
+        "SCIO-Q14",
+        "SCIO-Q15",
+        "SCIO-Q25",
+        "SCIO-Q26",
+        "SCIO-Q27",
+        "SCIO-Q28",
+        "SCIO-Q29",
+        "SCIO-Q30",
+        "SCIO-Q31",
+        "SCIO-Q32",
+        "SCIO-Q33",
+        "SCIO-Q34",
+        "SCIO-Q36",
+        "SCIO-Q37",
+        "SCIO-Q38",
+        "SCIO-Q39",
+        "SCIO-Q42",
+        "SCIO-Q43",
+        "T01",
+        "T02",
+        "T03",
+        "T04",
+        "T05",
+        "T06",
+        "T07",
+        "T08",
+        "T09",
+        "T10",
+        "T11",
+        "T12",
+        "T13",
+        "A01",
+        "A02",
+        "A03",
+        "A04",
+        "A05",
+        "A06",
+        "A07",
+        "W01",
+        "W02",
+        "W03",
+        "W05",
+        "W09",
+        "W10",
+        "W11",
+        "W12",
+        "W13",
+        "W14",
+        "Q01",
+        "Q04",
+        "Q05"
+      ],
+      "packet_sha256": "14bd9109fab7852d5b0199670e5311c2e45f7a0f67cab278ea2b4d811267b498",
+      "packet_parts": [
+        {
+          "path": "1289-1.md",
+          "chars": 16615,
+          "hash": "46cf8469342a054e1cdfbc420c6f405b51928f4129b04aa7cce4ffb876e4b85c",
+          "parts": [
+            "## Coverage targets",
+            "## Approval pointers",
+            "## Resolution: SCIO, Press and legal suite design",
+            "## Revised optional context and applicant classification (operator refinement)",
+            "## Application introduction (operator-requested refinement)",
+            "## S-0018: docs/planning/research/legal-operator-classification.md",
+            "## S-0021: docs/planning/research/privacy-covenant-enforceability.md"
+          ]
+        },
+        {
+          "path": "1289-2.md",
+          "chars": 17368,
+          "hash": "b3d610170d744ca67ff77a066a3c515e629d8e9dbfc8f55295f7bdcc2df0b56e",
+          "parts": [
+            "## S-0022: docs/planning/research/data-protection-obligations.md",
+            "## S-0028: docs/planning/research/orthodox-charitable-purpose.md",
+            "## S-0024: docs/planning/research/lawful-service-withdrawal.md"
+          ]
+        },
+        {
+          "path": "1289-3.md",
+          "chars": 15251,
+          "hash": "72126c7cfb75724e2906ff3e177feabc213537a7e6fb2b2cff9ef24f81ed013d",
+          "parts": [
+            "## S-0025: docs/planning/research/legal-document-audit.md"
+          ]
+        },
+        {
+          "path": "1289-4.md",
+          "chars": 11753,
+          "hash": "61a04cd24323ec9d2d80668329bdaba70e17368adddf04a6ea57251d564b3e04",
+          "parts": [
+            "## S-0032: docs/planning/research/scio-press-legal-suite-design.md",
+            "## Source leads",
+            "## Assignment"
+          ]
+        }
+      ],
+      "technical_fragments": null
+    },
+    "1290": {
+      "research_PRs_and_original_line_ranges": {
+        "1275": [
+          [
+            15,
+            60
+          ]
+        ],
+        "1277": [
+          [
+            30,
+            47
+          ]
+        ],
+        "1278": [
+          [
+            8,
+            61
+          ]
+        ],
+        "1281": [
+          [
+            18,
+            41
+          ],
+          [
+            52,
+            59
+          ]
+        ],
+        "1283": [
+          [
+            35,
+            65
+          ]
+        ]
+      },
+      "review_targets": [
+        "GOV-Q02",
+        "GOV-Q03",
+        "GOV-Q17",
+        "GOV-Q18",
+        "GOV-Q19",
+        "GOV-Q20",
+        "GOV-Q27",
+        "GOV-Q28",
+        "GOV-Q29",
+        "GOV-Q31",
+        "GOV-Q32",
+        "GOV-Q33",
+        "GOV-Q34",
+        "GOV-Q35",
+        "GOV-Q36",
+        "GOV-Q37",
+        "SCIO-Q01",
+        "SCIO-Q02",
+        "SCIO-Q03",
+        "SCIO-Q04",
+        "SCIO-Q05",
+        "SCIO-Q06",
+        "SCIO-Q07",
+        "SCIO-Q08",
+        "SCIO-Q09",
+        "SCIO-Q10",
+        "SCIO-Q11",
+        "SCIO-Q12",
+        "SCIO-Q13",
+        "SCIO-Q14",
+        "SCIO-Q15",
+        "SCIO-Q16",
+        "SCIO-Q17",
+        "SCIO-Q18",
+        "SCIO-Q19",
+        "SCIO-Q20",
+        "SCIO-Q21",
+        "SCIO-Q22",
+        "SCIO-Q23",
+        "SCIO-Q24",
+        "SCIO-Q30",
+        "SCIO-Q31",
+        "SCIO-Q35",
+        "SCIO-Q36",
+        "SCIO-Q37",
+        "SCIO-Q38",
+        "SCIO-Q39",
+        "SCIO-Q40",
+        "SCIO-Q41",
+        "SCIO-Q42",
+        "T02",
+        "T03",
+        "T06",
+        "T07",
+        "T08",
+        "T13",
+        "W02",
+        "W12",
+        "Q07"
+      ],
+      "packet_sha256": "7e1360793f16351ba0a7598f7a7aba49ae1ee007c894709a2027bbb30f346acf",
+      "packet_parts": [
+        {
+          "path": "1290-1.md",
+          "chars": 14287,
+          "hash": "161b829d07b722dfaab4d9db5da523fffcaa44630e60f332b739d953920ddbce",
+          "parts": [
+            "## Coverage targets",
+            "## Approval pointers",
+            "## Resolution — approved governance and continuity design",
+            "## Resolution: SCIO, Press and legal suite design",
+            "## S-0027: docs/planning/research/scio-charitable-trading.md"
+          ]
+        },
+        {
+          "path": "1290-2.md",
+          "chars": 6475,
+          "hash": "9adfa8a9ef1b7450a79ee542a43f97cc1584369c3d57400198b1d864deb995bd",
+          "parts": [
+            "## S-0026: docs/planning/research/press-obligations-continuity.md"
+          ]
+        },
+        {
+          "path": "1290-3.md",
+          "chars": 16319,
+          "hash": "dad73e50c571cefbee1d5706d52699f543f2f67fac145a37455cbdef61031690",
+          "parts": [
+            "## S-0029: docs/planning/research/scio-accounting-ledger.md"
+          ]
+        },
+        {
+          "path": "1290-4.md",
+          "chars": 10698,
+          "hash": "9e696e45f71bca150e9b96f123f9094ca37b42f548f44a48cba00142704c2280",
+          "parts": []
+        },
+        {
+          "path": "1290-5.md",
+          "chars": 7886,
+          "hash": "6430faaeb81e31fe8020d1e6072deb3b82472b5f85b66b1211227407d4be0982",
+          "parts": [
+            "## S-0031: docs/planning/research/continuity-governance-design.md"
+          ]
+        },
+        {
+          "path": "1290-6.md",
+          "chars": 18519,
+          "hash": "fddb504a9cd1cc4dba9393d03d9ab8f7c30bfe051c79a6d9604fabdc3058b908",
+          "parts": [
+            "## S-0032: docs/planning/research/scio-press-legal-suite-design.md",
+            "## Audit row extracts",
+            "## Source leads",
+            "## Assignment"
+          ]
+        }
+      ],
+      "technical_fragments": null
+    },
+    "1291": {
+      "research_PRs_and_original_line_ranges": {
+        "1272": [
+          [
+            1,
+            16
+          ],
+          [
+            35,
+            51
+          ]
+        ],
+        "1275": [
+          [
+            1,
+            12
+          ],
+          [
+            29,
+            43
+          ]
+        ],
+        "1281": [
+          [
+            5,
+            42
+          ],
+          [
+            86,
+            101
+          ]
+        ],
+        "1283": [
+          [
+            5,
+            34
+          ],
+          [
+            88,
+            101
+          ]
+        ]
+      },
+      "review_targets": [
+        "GOV-Q01",
+        "GOV-Q02",
+        "GOV-Q03",
+        "GOV-Q04",
+        "GOV-Q05",
+        "GOV-Q06",
+        "GOV-Q07",
+        "GOV-Q08",
+        "GOV-Q09",
+        "GOV-Q10",
+        "GOV-Q11",
+        "GOV-Q12",
+        "GOV-Q13",
+        "GOV-Q14",
+        "GOV-Q15",
+        "GOV-Q16",
+        "GOV-Q21",
+        "GOV-Q22",
+        "GOV-Q23",
+        "GOV-Q24",
+        "GOV-Q30",
+        "GOV-Q31",
+        "GOV-Q32",
+        "GOV-Q33",
+        "GOV-Q34",
+        "GOV-Q35",
+        "GOV-Q36",
+        "GOV-Q37",
+        "SCIO-Q01",
+        "SCIO-Q02",
+        "SCIO-Q03",
+        "SCIO-Q04",
+        "SCIO-Q05",
+        "SCIO-Q07",
+        "SCIO-Q08",
+        "SCIO-Q12",
+        "SCIO-Q13",
+        "SCIO-Q14",
+        "SCIO-Q15",
+        "SCIO-Q24",
+        "SCIO-Q25",
+        "SCIO-Q26",
+        "SCIO-Q34",
+        "SCIO-Q35",
+        "SCIO-Q42",
+        "SCIO-Q43",
+        "T01",
+        "T09",
+        "A01",
+        "Pn02",
+        "W01",
+        "W02",
+        "W07",
+        "W12"
+      ],
+      "packet_sha256": "3c06d9d037733966f270428fa8236928ed6b963ef475a5e9664c987bcb3d45b1",
+      "packet_parts": [
+        {
+          "path": "1291-1.md",
+          "chars": 14293,
+          "hash": "3f7757d0bfa6e5904752ce102acd7f46797b0ce68525eaec7f0e4739c48f0069",
+          "parts": [
+            "## Coverage targets",
+            "## Approval pointers",
+            "## Resolution — approved governance and continuity design",
+            "## Resolution: SCIO, Press and legal suite design",
+            "## S-0028: docs/planning/research/orthodox-charitable-purpose.md"
+          ]
+        },
+        {
+          "path": "1291-2.md",
+          "chars": 5376,
+          "hash": "216f32cc09669a729abdbd8ed5dcb8ac52562933368fc1ba85374f11ebafbd9e",
+          "parts": [
+            "## S-0027: docs/planning/research/scio-charitable-trading.md"
+          ]
+        },
+        {
+          "path": "1291-3.md",
+          "chars": 15431,
+          "hash": "f73fe96ce02553919d9edb780e68b861e8e0fe09ca0842931aac97cea9538674",
+          "parts": [
+            "## S-0031: docs/planning/research/continuity-governance-design.md"
+          ]
+        },
+        {
+          "path": "1291-4.md",
+          "chars": 17506,
+          "hash": "6a66c6e5fd89cbe566e275590748b3370c7e2c61020b01e5a20b22079896f809",
+          "parts": [
+            "## S-0032: docs/planning/research/scio-press-legal-suite-design.md",
+            "## Audit row extracts",
+            "## Source leads",
+            "## Assignment"
+          ]
+        }
+      ],
+      "technical_fragments": null
+    },
+    "1293": {
+      "research_PRs_and_original_line_ranges": {
+        "1277": [
+          [
+            1,
+            55
+          ]
+        ],
+        "1278": [
+          [
+            45,
+            57
+          ]
+        ],
+        "1279": [
+          [
+            88,
+            106
+          ]
+        ],
+        "1280": [
+          [
+            16,
+            29
+          ]
+        ],
+        "1281": [
+          [
+            60,
+            77
+          ]
+        ],
+        "1283": [
+          [
+            38,
+            65
+          ],
+          [
+            78,
+            96
+          ]
+        ]
+      },
+      "review_targets": [
+        "COV-Q01",
+        "COV-Q02",
+        "COV-Q03",
+        "COV-Q04",
+        "COV-Q05",
+        "COV-Q06",
+        "COV-Q07",
+        "COV-Q14",
+        "COV-Q15",
+        "COV-Q16",
+        "COV-Q17",
+        "COV-Q18",
+        "COV-Q19",
+        "COV-Q20",
+        "COV-Q21",
+        "GOV-Q05",
+        "GOV-Q06",
+        "GOV-Q07",
+        "GOV-Q08",
+        "GOV-Q09",
+        "GOV-Q10",
+        "GOV-Q25",
+        "GOV-Q26",
+        "GOV-Q27",
+        "GOV-Q28",
+        "GOV-Q29",
+        "SCIO-Q09",
+        "SCIO-Q16",
+        "SCIO-Q17",
+        "SCIO-Q18",
+        "SCIO-Q19",
+        "SCIO-Q20",
+        "SCIO-Q21",
+        "SCIO-Q23",
+        "SCIO-Q24",
+        "SCIO-Q32",
+        "SCIO-Q33",
+        "SCIO-Q34",
+        "SCIO-Q35",
+        "SCIO-Q36",
+        "SCIO-Q37",
+        "SCIO-Q38",
+        "SCIO-Q39",
+        "SCIO-Q40",
+        "SCIO-Q41",
+        "SCIO-Q42",
+        "T04",
+        "T07",
+        "T10",
+        "W01",
+        "W05",
+        "W11",
+        "W12",
+        "W14",
+        "Q07"
+      ],
+      "packet_sha256": "69369d6bc2a6f71ecbbc3e40d3e6b1e3d4748a4d693123d2ff3e041bef32794b",
+      "packet_parts": [
+        {
+          "path": "1293-1.md",
+          "chars": 2224,
+          "hash": "5c4d4c1be12b036e5336fe80c4fe8b44da22906dc42a3ef74b1b6d7325e82342",
+          "parts": [
+            "## Coverage targets",
+            "## Approval pointers",
+            "## Resolution: SCIO, Press and legal suite design"
+          ]
+        },
+        {
+          "path": "1293-2.md",
+          "chars": 16076,
+          "hash": "517b40f3c3fd4492d732cab9a4063bd6f063b0ae8770097a8ad8c61714bdd572",
+          "parts": [
+            "## S-0026: docs/planning/research/press-obligations-continuity.md"
+          ]
+        },
+        {
+          "path": "1293-3.md",
+          "chars": 4357,
+          "hash": "25b61d565c6c60ed1a9fde0a661a260a973bb7fbdfa9f5febbf3e4f6f98aa84d",
+          "parts": []
+        },
+        {
+          "path": "1293-4.md",
+          "chars": 17799,
+          "hash": "587bcdc5c1d9d8f7a386fafb3363a9233f13a0e2b611996a0dc3fb485e4b3364",
+          "parts": [
+            "## S-0029: docs/planning/research/scio-accounting-ledger.md",
+            "## S-0025: docs/planning/research/legal-document-audit.md",
+            "## S-0030: docs/planning/research/privacy-covenant-draft.md",
+            "## S-0031: docs/planning/research/continuity-governance-design.md"
+          ]
+        },
+        {
+          "path": "1293-5.md",
+          "chars": 18239,
+          "hash": "7abff5255fd08f992a66f6d32cd48c669441eebdfed4ac92af52cf80a7a6db7e",
+          "parts": [
+            "## S-0032: docs/planning/research/scio-press-legal-suite-design.md",
+            "## Source leads",
+            "## Assignment"
+          ]
+        }
+      ],
+      "technical_fragments": null
+    },
+    "1294": {
+      "research_PRs_and_original_line_ranges": {
+        "1273": [
+          [
+            1,
+            82
+          ]
+        ],
+        "1278": [
+          [
+            28,
+            41
+          ]
+        ],
+        "1279": [
+          [
+            107,
+            118
+          ]
+        ],
+        "1280": [
+          [
+            25,
+            44
+          ]
+        ],
+        "1281": [
+          [
+            41,
+            77
+          ]
+        ],
+        "1283": [
+          [
+            55,
+            65
+          ]
+        ]
+      },
+      "review_targets": [
+        "COV-Q02",
+        "COV-Q03",
+        "COV-Q04",
+        "COV-Q05",
+        "COV-Q06",
+        "COV-Q07",
+        "COV-Q08",
+        "COV-Q09",
+        "COV-Q10",
+        "COV-Q11",
+        "COV-Q12",
+        "COV-Q13",
+        "COV-Q14",
+        "COV-Q18",
+        "COV-Q19",
+        "COV-Q20",
+        "COV-Q21",
+        "GOV-Q04",
+        "GOV-Q05",
+        "GOV-Q06",
+        "GOV-Q07",
+        "GOV-Q08",
+        "GOV-Q09",
+        "GOV-Q10",
+        "GOV-Q18",
+        "GOV-Q19",
+        "GOV-Q21",
+        "GOV-Q22",
+        "GOV-Q23",
+        "GOV-Q24",
+        "GOV-Q25",
+        "GOV-Q26",
+        "GOV-Q27",
+        "GOV-Q28",
+        "GOV-Q29",
+        "GOV-Q30",
+        "GOV-Q31",
+        "GOV-Q32",
+        "GOV-Q33",
+        "GOV-Q34",
+        "GOV-Q35",
+        "SCIO-Q10",
+        "SCIO-Q11",
+        "SCIO-Q22",
+        "SCIO-Q23",
+        "SCIO-Q24",
+        "SCIO-Q25",
+        "SCIO-Q26",
+        "SCIO-Q27",
+        "SCIO-Q28",
+        "SCIO-Q29",
+        "SCIO-Q30",
+        "SCIO-Q34",
+        "SCIO-Q35",
+        "SCIO-Q36",
+        "SCIO-Q37",
+        "SCIO-Q38",
+        "SCIO-Q39",
+        "SCIO-Q42",
+        "SCIO-Q43",
+        "Pn03",
+        "Pn04",
+        "Pn05",
+        "Pn06",
+        "Pn07",
+        "Pn08",
+        "Pn09",
+        "S01",
+        "S02",
+        "S03",
+        "S04",
+        "S05",
+        "S06",
+        "S07",
+        "S08",
+        "W04",
+        "W06",
+        "W08",
+        "Q01",
+        "Q02",
+        "Q03",
+        "Q05",
+        "Q06",
+        "Q07"
+      ],
+      "packet_sha256": "054be83e8f427b1b31400c83b497ff6fd8f92314aa91b4b8175628c1d20f42cf",
+      "packet_parts": [
+        {
+          "path": "1294-1.md",
+          "chars": 9446,
+          "hash": "3489ee8009f7331b618df664f9f563f39711dc90af3cca6f833f84d894548594",
+          "parts": [
+            "## Coverage targets",
+            "## Approval pointers",
+            "## Resolution — operator-approved design",
+            "## Resolution — approved governance and continuity design",
+            "## Resolution: SCIO, Press and legal suite design",
+            "## Revised optional context and applicant classification (operator refinement)",
+            "## Application introduction (operator-requested refinement)"
+          ]
+        },
+        {
+          "path": "1294-2.md",
+          "chars": 16733,
+          "hash": "c2d7a2f8967d3096c37a3ce6df0f09338d3b1b7b08f2931d69af632c88de9a34",
+          "parts": [
+            "## S-0023: docs/planning/research/technical-privacy-claims.md"
+          ]
+        },
+        {
+          "path": "1294-3.md",
+          "chars": 11660,
+          "hash": "667757c424a46b7c3208229b285086e61006cfb5474e8d6bb5373fe9d156f3a8",
+          "parts": [
+            "## S-0029: docs/planning/research/scio-accounting-ledger.md",
+            "## S-0025: docs/planning/research/legal-document-audit.md"
+          ]
+        },
+        {
+          "path": "1294-4.md",
+          "chars": 17559,
+          "hash": "7beabf4f0707bc547beee69cebe590564c948ea6b9faeee6acb4689b23e3f470",
+          "parts": [
+            "## S-0030: docs/planning/research/privacy-covenant-draft.md",
+            "## S-0031: docs/planning/research/continuity-governance-design.md"
+          ]
+        },
+        {
+          "path": "1294-5.md",
+          "chars": 5836,
+          "hash": "d0ead2be2226eba43ccc4348637afc8d0b5aa7a2dab1c4ff657b1888f714c2b1",
+          "parts": [
+            "## S-0032: docs/planning/research/scio-press-legal-suite-design.md",
+            "## Source leads",
+            "## Assignment"
+          ]
+        }
+      ],
+      "technical_fragments": {
+        "sha256": "da27b8993b250ff102719e43a51b059e0a7eebc8f0998a1605c38ce471293f7f",
+        "bytes": 36274,
+        "historical_sha": "d6bd0019c8dd22d15a0c33c8fa4b92e2befd1f75",
+        "paths": {
+          "mail": "dovecot-plugin/encrypt-save.c",
+          "queue": "openbsd/etc/smtpd.conf",
+          "log": "openbsd/etc/newsyslog.conf",
+          "export": "control/crates/core/src/account/export.rs",
+          "questions": "control/questions.toml",
+          "ledger": "control/crates/core/src/payments/ledger.rs"
+        },
+        "line_ranges": {
+          "mail": [
+            [
+              112,
+              165
+            ]
+          ],
+          "queue": [
+            [
+              1,
+              120
+            ]
+          ],
+          "log": [
+            [
+              1,
+              100
+            ]
+          ],
+          "export": [
+            [
+              270,
+              520
+            ]
+          ],
+          "questions": [
+            [
+              170,
+              245
+            ]
+          ],
+          "ledger": [
+            [
+              24,
+              80
+            ],
+            [
+              430,
+              515
+            ]
+          ]
+        }
+      }
+    }
+  },
+  "second_read_packets": {
+    "1288": {
+      "path": "1288-independent.md",
+      "bytes": 12435,
+      "sha256": "9326489b451c73cdc64920111e5de7788c6be2280cf1e7fe91891271e79ba0d9",
+      "references": {
+        "docs": {
+          "1280": [
+            [
+              17,
+              44
+            ]
+          ],
+          "1281": [
+            [
+              78,
+              83
+            ]
+          ],
+          "1283": [
+            [
+              66,
+              85
+            ]
+          ]
+        },
+        "audit": [
+          "T05",
+          "T11",
+          "Pn04",
+          "Pn06",
+          "Q01"
+        ]
+      }
+    },
+    "1289": {
+      "path": "1289-independent.md",
+      "bytes": 11470,
+      "sha256": "af286d971aad4c40944f4c800f31ac84856d846f22f1357c02db13a744cc2fd0",
+      "references": {
+        "docs": {
+          "1272": [
+            [
+              35,
+              41
+            ]
+          ],
+          "1283": [
+            [
+              66,
+              91
+            ]
+          ]
+        },
+        "audit": [
+          "T05",
+          "T06",
+          "T07",
+          "T10",
+          "A05",
+          "A06",
+          "Q01",
+          "Q04"
+        ]
+      }
+    },
+    "1290": {
+      "path": "1290-independent.md",
+      "bytes": 12381,
+      "sha256": "f3fd504fed80959a85472d58da46fd110efd4dd9d0883f493a1484bd28374dff",
+      "references": {
+        "docs": {
+          "1278": [
+            [
+              28,
+              35
+            ]
+          ],
+          "1281": [
+            [
+              18,
+              34
+            ]
+          ],
+          "1283": [
+            [
+              38,
+              65
+            ]
+          ]
+        },
+        "audit": [
+          "Q07"
+        ]
+      }
+    },
+    "1291": {
+      "path": "1291-independent.md",
+      "bytes": 9600,
+      "sha256": "42f9fe77f0d8bc0870cf248ea97fdad289b280e6914335d43937a2541ddaa31f",
+      "references": {
+        "docs": {
+          "1281": [
+            [
+              5,
+              17
+            ],
+            [
+              86,
+              100
+            ]
+          ],
+          "1283": [
+            [
+              5,
+              21
+            ],
+            [
+              31,
+              35
+            ]
+          ]
+        },
+        "audit": [
+          "T09",
+          "A01"
+        ]
+      }
+    },
+    "1293": {
+      "path": "1293-independent.md",
+      "bytes": 9794,
+      "sha256": "d6e24d2dcd22f869f842d7a4a61c05807cf43b0a7ae53c28e12297bc82a47d48",
+      "references": {
+        "docs": {
+          "1277": [
+            [
+              22,
+              30
+            ]
+          ],
+          "1283": [
+            [
+              38,
+              54
+            ],
+            [
+              77,
+              88
+            ]
+          ]
+        },
+        "audit": [
+          "W05",
+          "T04",
+          "T10"
+        ]
+      }
+    },
+    "1294": {
+      "path": "1294-independent.md",
+      "bytes": 14764,
+      "sha256": "b362696718e125ba46ace7199d87651de068a9c31a050a910033f53874513ca3",
+      "references": {
+        "docs": {
+          "1273": [
+            [
+              11,
+              23
+            ],
+            [
+              60,
+              69
+            ]
+          ],
+          "1280": [
+            [
+              25,
+              44
+            ]
+          ],
+          "1283": [
+            [
+              55,
+              65
+            ]
+          ]
+        },
+        "audit": [
+          "Q01",
+          "Q02",
+          "Q06",
+          "Q07"
+        ]
+      }
+    }
+  },
+  "coverage": {
+    "planned_decisions": 101,
+    "planned_audit_rows": 58,
+    "full_item_level_dispositions": false,
+    "priority_findings": 10,
+    "primary_source_entries": 17,
+    "original_candidate_entries": 84
+  },
+  "limits": [
+    "No live deployment evidence, operative terms or professional sign-off.",
+    "All twelve initial specialist submissions are recorded; judgments, source applicability and many item-level dispositions remain incomplete.",
+    "No full source-verification ticket completion, verified hearing baseline or mock hearings.",
+    "Codex usage is subscription-modelled; OMP aggregate estimates are not provider billing and do not prove individual allocations."
+  ],
+  "artifact_hashes": {
+    "README.md": "3c062e5fe6d5dd7931df3068a720c125ebe080d534771a705ed6de36fae6af74",
+    "candidate-index.jsonl": "00a8dee47ef679fcf05a2ae62935eab40a08f75fb68ce2bdea8a07e84323e94c",
+    "claims.jsonl": "8224615a270ca64324d60b3a2211c894c1411eb5746077d645faf18136bb1fb8",
+    "coverage.jsonl": "d480f3a1ab7993a86c2440af43a4541f9a72eec25dea0a1e68f270ede3ec687d",
+    "dissent.md": "e1dfadb49c33dc7ac107e19b3776f4482e17a8b6c539ae9b1f95a7bf79943392",
+    "findings.jsonl": "4a097bf2de86c538284dcf791f7b11776540038c65d4cc09323d2d6c3e95d675",
+    "reviews/1284-E1.md": "bb6a1745f7f8b5440d384b8f4e5ea73499993634c3382466af60930b0f690a30",
+    "reviews/1288-A.md": "0ff60a688fe1652c33c5b1edda07c070979756c7dbe4ba19c45ce64108182183",
+    "reviews/1288-B.md": "5e66b804d4fbc95686ac00795a9aa29cfd6287b7d792c813178b1ad1f2957bd7",
+    "reviews/1289-A.md": "9895e856d99a160c588dd3c5702f84e80c599aab952cd94a21a83c1e6d5b970d",
+    "reviews/1289-B.md": "f30f8c0c2521645eaac6ff721745921bb50128d0101c28d4a515c69900017c08",
+    "reviews/1290-A.md": "7c0f330025efb7c578ee56a513067f741639eb789b4bfdc45cf3ac1f7e5e84f5",
+    "reviews/1290-B.md": "9f2e3bc3cdead93447d72af8b9f4bd8bf8a23699c984ec32e923b662d767e578",
+    "reviews/1291-A.md": "5b812e83a6c8753b5bdb58487ff15442538f454c71f53b4502f0f105b4f5d351",
+    "reviews/1291-B-reply.md": "0270413bf6fb813713dba944c0c31063b10a6b6aea49268d5c7f0bff34484d33",
+    "reviews/1291-B.md": "542bfc5094fceeb6633318ad4fc4c7ea27620651cfd6426b2672b8d0275092dd",
+    "reviews/1292-P1.md": "2f061780f8a2500e59926d5d2271c34bc97fa18360cbbdfde11294eb3056cfd8",
+    "reviews/1292-P2.md": "3b92d44d7b101d1df7245dcb8aaf18f59012b6b3c258ff9285807e14800d988f",
+    "reviews/1292-P3.md": "b687d23c53bb490d9e586af491435a92280099e3e01560ebb98a87ae790bda86",
+    "reviews/1293-A.md": "54c6d561bb2802acb4616cd3c22c04aad44e3b2d9fae57d941c19322ffaeb7c8",
+    "reviews/1293-B.md": "0b1acccff0e903d79c101c9f37d078593b6958ef25837738ea2ddd8857bacc31",
+    "reviews/1294-A.md": "3d33a3e61d04621267010c980407c22e854ff9aa155a5820632634ad2f0ff44c",
+    "reviews/1294-B.md": "d6a86bb4acfb36b409dbccafe85b30e505e30b493f3898b6d1bc0895fb62101e",
+    "runs.jsonl": "c28bd8a3085d7d300df981bb56ce4f28169cf3e9f1a31ef626db9767d438af11",
+    "sources.jsonl": "7429969438a46473c3772c892182af14cf233b65c1ba9e4c645e3c8332d18243",
+    "usage.json": "f0fc09c48ff3568d7136062ef1a1afe69a47cf3e9927e5c7a2c262c7ed403fdc"
+  }
+}

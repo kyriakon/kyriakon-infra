@@ -1,0 +1,401 @@
+{
+  "as_of": "2026-12-08",
+  "baseline_id": "LA-2026-12-08-01",
+  "basis": "OMP stats.db, persisted per-request records aggregated by named worker. Nominal USD, not an invoice or evidence of account debit. Input includes cached reads and writes.",
+  "ledger": [
+    {
+      "ticket": 1284,
+      "allocation_usd": 0.65,
+      "metered_route_estimate_usd": 0,
+      "runs": [
+        {
+          "worker": "ReviewSolEditor",
+          "provider": "openai-codex",
+          "model": "gpt-6.2-sol",
+          "api": "openai-codex-responses",
+          "requests": 7,
+          "billed_input_recorded": 175906,
+          "output": 4057,
+          "usd_estimate": 0.1258348,
+          "unpriced": 0,
+          "classification": "included_quota_reference_not_metered"
+        }
+      ]
+    },
+    {
+      "ticket": 1288,
+      "allocation_usd": 0.7,
+      "metered_route_estimate_usd": 0.348896028,
+      "runs": [
+        {
+          "worker": "PrivacyConfidence",
+          "provider": "codex",
+          "model": "gpt-6-luna",
+          "api": "openai-codex-responses",
+          "requests": 1,
+          "billed_input_recorded": 809,
+          "output": 98,
+          "usd_estimate": 0.0001299,
+          "unpriced": 0,
+          "classification": "auxiliary_codex_web_search_not_a_specialist_route"
+        },
+        {
+          "worker": "PrivacyConfidence",
+          "provider": "codex",
+          "model": "gpt-6.2-sol",
+          "api": "openai-codex-responses",
+          "requests": 1,
+          "billed_input_recorded": 20489,
+          "output": 723,
+          "usd_estimate": 0.048208,
+          "unpriced": 0,
+          "classification": "auxiliary_codex_web_search_not_a_specialist_route"
+        },
+        {
+          "worker": "PrivacyConfidence",
+          "provider": "openai-codex",
+          "model": "gpt-6.2-sol",
+          "api": "openai-codex-responses",
+          "requests": 18,
+          "billed_input_recorded": 1587844,
+          "output": 8601,
+          "usd_estimate": 0.5485588,
+          "unpriced": 0,
+          "classification": "included_quota_reference_not_metered"
+        },
+        {
+          "worker": "PrivacyContractFollowup",
+          "provider": "openai-codex",
+          "model": "gpt-6.2-sol",
+          "api": "openai-codex-responses",
+          "requests": 5,
+          "billed_input_recorded": 127450,
+          "output": 2311,
+          "usd_estimate": 0.1184708,
+          "unpriced": 0,
+          "classification": "included_quota_reference_not_metered"
+        },
+        {
+          "worker": "PrivacyDataFollowup",
+          "provider": "deepseek",
+          "model": "deepseek-flash",
+          "api": "openai-completions",
+          "requests": 12,
+          "billed_input_recorded": 289050,
+          "output": 14789,
+          "usd_estimate": 0.016461684,
+          "unpriced": 0,
+          "classification": "metered_route_estimate"
+        },
+        {
+          "worker": "PrivacyInstruments",
+          "provider": "deepseek",
+          "model": "deepseek-flash",
+          "api": "openai-completions",
+          "requests": 17,
+          "billed_input_recorded": 741346,
+          "output": 34323,
+          "usd_estimate": 0.035533044,
+          "unpriced": 0,
+          "classification": "metered_route_estimate"
+        },
+        {
+          "worker": "PrivacyNeonSecond",
+          "provider": "google",
+          "model": "gemini-4-neon",
+          "api": "google-generative-ai",
+          "requests": 3,
+          "billed_input_recorded": 43685,
+          "output": 14036,
+          "usd_estimate": 0.2969013,
+          "unpriced": 0,
+          "classification": "metered_route_estimate"
+        },
+        {
+          "worker": "PrivacySolFirst",
+          "provider": "openai-codex",
+          "model": "gpt-6.2-sol",
+          "api": "openai-codex-responses",
+          "requests": 8,
+          "billed_input_recorded": 446718,
+          "output": 5217,
+          "usd_estimate": 0.2806972,
+          "unpriced": 0,
+          "classification": "included_quota_reference_not_metered"
+        }
+      ]
+    },
+    {
+      "ticket": 1289,
+      "allocation_usd": 0.55,
+      "metered_route_estimate_usd": 0.35780631,
+      "runs": [
+        {
+          "worker": "ConsumerDeepSeekFirst",
+          "provider": "deepseek",
+          "model": "deepseek-flash",
+          "api": "openai-completions",
+          "requests": 7,
+          "billed_input_recorded": 219492,
+          "output": 39334,
+          "usd_estimate": 0.03131076,
+          "unpriced": 0,
+          "classification": "metered_route_estimate"
+        },
+        {
+          "worker": "ConsumerNeonSecond",
+          "provider": "google",
+          "model": "gemini-4-neon",
+          "api": "google-generative-ai",
+          "requests": 6,
+          "billed_input_recorded": 120442,
+          "output": 13949,
+          "usd_estimate": 0.32649555,
+          "unpriced": 0,
+          "classification": "metered_route_estimate"
+        }
+      ]
+    },
+    {
+      "ticket": 1290,
+      "allocation_usd": 0.55,
+      "metered_route_estimate_usd": 0.374566302,
+      "runs": [
+        {
+          "worker": "FinanceDeepSeekFirst",
+          "provider": "deepseek",
+          "model": "deepseek-flash",
+          "api": "openai-completions",
+          "requests": 13,
+          "billed_input_recorded": 502010,
+          "output": 34465,
+          "usd_estimate": 0.032420052,
+          "unpriced": 0,
+          "classification": "metered_route_estimate"
+        },
+        {
+          "worker": "FinanceNeonSecond",
+          "provider": "google",
+          "model": "gemini-4-neon",
+          "api": "google-generative-ai",
+          "requests": 4,
+          "billed_input_recorded": 38324,
+          "output": 18032,
+          "usd_estimate": 0.34214625,
+          "unpriced": 0,
+          "classification": "metered_route_estimate"
+        }
+      ]
+    },
+    {
+      "ticket": 1291,
+      "allocation_usd": 0.65,
+      "metered_route_estimate_usd": 0.9206856,
+      "runs": [
+        {
+          "worker": "GovernanceNeonFirst",
+          "provider": "google",
+          "model": "gemini-4-neon",
+          "api": "google-generative-ai",
+          "requests": 8,
+          "billed_input_recorded": 504621,
+          "output": 33579,
+          "usd_estimate": 0.9206856,
+          "unpriced": 0,
+          "classification": "metered_route_estimate"
+        },
+        {
+          "worker": "GovernanceSolSecond",
+          "provider": "openai-codex",
+          "model": "gpt-6.2-sol",
+          "api": "openai-codex-responses",
+          "requests": 6,
+          "billed_input_recorded": 117234,
+          "output": 3257,
+          "usd_estimate": 0.1712172,
+          "unpriced": 0,
+          "classification": "included_quota_reference_not_metered"
+        }
+      ]
+    },
+    {
+      "ticket": 1292,
+      "allocation_usd": 0.85,
+      "metered_route_estimate_usd": 0.219736344,
+      "runs": [
+        {
+          "worker": "PriorityEvidenceDeepSeek",
+          "provider": "deepseek",
+          "model": "deepseek-flash",
+          "api": "openai-completions",
+          "requests": 9,
+          "billed_input_recorded": 173992,
+          "output": 23939,
+          "usd_estimate": 0.022135416,
+          "unpriced": 0,
+          "classification": "metered_route_estimate"
+        },
+        {
+          "worker": "PriorityEvidenceNeon",
+          "provider": "google",
+          "model": "gemini-4-neon",
+          "api": "google-generative-ai",
+          "requests": 3,
+          "billed_input_recorded": 39661,
+          "output": 6920,
+          "usd_estimate": 0.17979075,
+          "unpriced": 0,
+          "classification": "metered_route_estimate"
+        },
+        {
+          "worker": "ResidualEvidenceDeepSeek",
+          "provider": "deepseek",
+          "model": "deepseek-flash",
+          "api": "openai-completions",
+          "requests": 12,
+          "billed_input_recorded": 298643,
+          "output": 17492,
+          "usd_estimate": 0.017810178,
+          "unpriced": 0,
+          "classification": "metered_route_estimate"
+        }
+      ]
+    },
+    {
+      "ticket": 1293,
+      "allocation_usd": 0.55,
+      "metered_route_estimate_usd": 0.186621594,
+      "runs": [
+        {
+          "worker": "PressDeepSeekFirst",
+          "provider": "deepseek",
+          "model": "deepseek-flash",
+          "api": "openai-completions",
+          "requests": 5,
+          "billed_input_recorded": 113007,
+          "output": 17003,
+          "usd_estimate": 0.015562194,
+          "unpriced": 0,
+          "classification": "metered_route_estimate"
+        },
+        {
+          "worker": "PressNeonSecond",
+          "provider": "google",
+          "model": "gemini-4-neon",
+          "api": "google-generative-ai",
+          "requests": 3,
+          "billed_input_recorded": 31598,
+          "output": 7869,
+          "usd_estimate": 0.1710594,
+          "unpriced": 0,
+          "classification": "metered_route_estimate"
+        }
+      ]
+    },
+    {
+      "ticket": 1294,
+      "allocation_usd": 0.5,
+      "metered_route_estimate_usd": 0.043758912,
+      "runs": [
+        {
+          "worker": "TechnicalDeepSeekFirst",
+          "provider": "deepseek",
+          "model": "deepseek-flash",
+          "api": "openai-completions",
+          "requests": 49,
+          "billed_input_recorded": 2862560,
+          "output": 37584,
+          "usd_estimate": 0.043758912,
+          "unpriced": 0,
+          "classification": "metered_route_estimate"
+        },
+        {
+          "worker": "TechnicalSolSecond",
+          "provider": "openai-codex",
+          "model": "gpt-6.2-sol",
+          "api": "openai-codex-responses",
+          "requests": 5,
+          "billed_input_recorded": 83789,
+          "output": 2862,
+          "usd_estimate": 0.1115644,
+          "unpriced": 0,
+          "classification": "included_quota_reference_not_metered"
+        }
+      ]
+    },
+    {
+      "ticket": "probe",
+      "allocation_usd": 0.25,
+      "metered_route_estimate_usd": 0.073774566,
+      "runs": [
+        {
+          "worker": "DeepSeekEvidenceProbe",
+          "provider": "deepseek",
+          "model": "deepseek-flash",
+          "api": "openai-completions",
+          "requests": 2,
+          "billed_input_recorded": 15932,
+          "output": 405,
+          "usd_estimate": 0.001729632,
+          "unpriced": 0,
+          "classification": "metered_route_estimate"
+        },
+        {
+          "worker": "DeepSeekMaxProbe",
+          "provider": "deepseek",
+          "model": "deepseek-flash",
+          "api": "openai-completions",
+          "requests": 2,
+          "billed_input_recorded": 16355,
+          "output": 1652,
+          "usd_estimate": 0.002484834,
+          "unpriced": 0,
+          "classification": "metered_route_estimate"
+        },
+        {
+          "worker": "GeminiRouteProbe",
+          "provider": "google",
+          "model": "gemini-3.8-flash",
+          "api": "google-generative-ai",
+          "requests": 2,
+          "billed_input_recorded": 16611,
+          "output": 1808,
+          "usd_estimate": 0.01519905,
+          "unpriced": 0,
+          "classification": "metered_route_estimate"
+        },
+        {
+          "worker": "NeonRouteProbe",
+          "provider": "google",
+          "model": "gemini-4-neon",
+          "api": "google-generative-ai",
+          "requests": 2,
+          "billed_input_recorded": 16135,
+          "output": 1527,
+          "usd_estimate": 0.05436105,
+          "unpriced": 0,
+          "classification": "metered_route_estimate"
+        },
+        {
+          "worker": "SolRouteProbe",
+          "provider": "openai-codex",
+          "model": "gpt-6.2-sol",
+          "api": "openai-codex-responses",
+          "requests": 2,
+          "billed_input_recorded": 14189,
+          "output": 173,
+          "usd_estimate": 0.030108,
+          "unpriced": 0,
+          "classification": "included_quota_reference_not_metered"
+        }
+      ]
+    }
+  ],
+  "named_metered_worker_usd": 2.525845656,
+  "named_specialist_verification_consolidation_usd": 2.45207109,
+  "unallocated_auxiliary_deepseek_estimate_usd": 0.007839834,
+  "documented_metered_session_usd": 2.53368549,
+  "authorization_usd": 20,
+  "provider_invoice_available": false,
+  "status": "paused_pending_material_spend_and_route_admission_disposition"
+}

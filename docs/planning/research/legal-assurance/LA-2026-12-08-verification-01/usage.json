@@ -1,0 +1,450 @@
+{
+  "as_of": "2026-12-08",
+  "operator_ceiling_usd": 20,
+  "permission": "continue despite previously recorded allocation drift; aggregate and exact routes retained",
+  "authority": "https://github.com/kyriakon/kyriakon-infra/issues/1284#issuecomment-7530561134",
+  "previous_session_snapshot_usd": 2.53368549,
+  "new_named_worker_estimate_usd": 2.49991671,
+  "recorded_session_metered_estimate_usd": 5.038146978,
+  "note": "OMP priced usage, not invoice; openai-codex included-quota estimates and separate legacy codex search metadata excluded from claimed payment. Auxiliary DeepSeek/Google included in session total. Same-provider completion probes remain visible in runs.",
+  "session_by_provider_model_purpose": [
+    {
+      "provider": "codex",
+      "model": "gpt-6-luna",
+      "purpose": "web-search",
+      "estimate": 0.0001299,
+      "requests": 1,
+      "unpriced": 0
+    },
+    {
+      "provider": "codex",
+      "model": "gpt-6.2-sol",
+      "purpose": "web-search",
+      "estimate": 0.048208,
+      "requests": 1,
+      "unpriced": 0
+    },
+    {
+      "provider": "deepseek",
+      "model": "deepseek-flash",
+      "purpose": null,
+      "estimate": 0.373566882,
+      "requests": 218,
+      "unpriced": 0
+    },
+    {
+      "provider": "deepseek",
+      "model": "deepseek-flash",
+      "purpose": "job-caption",
+      "estimate": 0.000120984,
+      "requests": 1,
+      "unpriced": 0
+    },
+    {
+      "provider": "deepseek",
+      "model": "deepseek-flash",
+      "purpose": "job-widget",
+      "estimate": 0.00405969,
+      "requests": 8,
+      "unpriced": 0
+    },
+    {
+      "provider": "deepseek",
+      "model": "deepseek-flash",
+      "purpose": "task-completion-probe",
+      "estimate": 0.002912784,
+      "requests": 9,
+      "unpriced": 0
+    },
+    {
+      "provider": "deepseek",
+      "model": "deepseek-flash",
+      "purpose": "task-label",
+      "estimate": 0.00701211,
+      "requests": 39,
+      "unpriced": 0
+    },
+    {
+      "provider": "deepseek",
+      "model": "deepseek-flash",
+      "purpose": "title",
+      "estimate": 0.001191828,
+      "requests": 7,
+      "unpriced": 0
+    },
+    {
+      "provider": "google",
+      "model": "gemini-3.8-flash",
+      "purpose": null,
+      "estimate": 0.01519905,
+      "requests": 2,
+      "unpriced": 0
+    },
+    {
+      "provider": "google",
+      "model": "gemini-4-neon",
+      "purpose": null,
+      "estimate": 4.52293215,
+      "requests": 55,
+      "unpriced": 0
+    },
+    {
+      "provider": "google",
+      "model": "gemini-4-neon",
+      "purpose": "task-completion-probe",
+      "estimate": 0.1111515,
+      "requests": 6,
+      "unpriced": 0
+    },
+    {
+      "provider": "openai-codex",
+      "model": "gpt-6.2-sol",
+      "purpose": null,
+      "estimate": 13.4708048,
+      "requests": 426,
+      "unpriced": 0
+    },
+    {
+      "provider": "openai-codex",
+      "model": "gpt-6.2-sol",
+      "purpose": "compaction:handoff",
+      "estimate": 1.151314,
+      "requests": 2,
+      "unpriced": 0
+    },
+    {
+      "provider": "openai-codex",
+      "model": "gpt-6.2-sol",
+      "purpose": "composer-prediction",
+      "estimate": 0.1451204,
+      "requests": 6,
+      "unpriced": 0
+    },
+    {
+      "provider": "openai-codex",
+      "model": "gpt-6.2-sol",
+      "purpose": "recap",
+      "estimate": 0.0917156,
+      "requests": 3,
+      "unpriced": 0
+    },
+    {
+      "provider": "openai-codex",
+      "model": "gpt-6.2-sol",
+      "purpose": "task-completion-probe",
+      "estimate": 0.0601108,
+      "requests": 6,
+      "unpriced": 0
+    },
+    {
+      "provider": "openai-codex",
+      "model": "gpt-6.2-sol",
+      "purpose": "title-fork",
+      "estimate": 0.0035052,
+      "requests": 1,
+      "unpriced": 0
+    }
+  ],
+  "new_runs": [
+    {
+      "worker": "CitationDeepSeekPinpoint",
+      "provider": "deepseek",
+      "model": "deepseek-flash",
+      "api": "openai-completions",
+      "purpose": null,
+      "requests": 14,
+      "input_total": 457073,
+      "output": 16041,
+      "estimate": 0.018425934,
+      "unpriced": 0
+    },
+    {
+      "worker": "CitationDeepSeekResidual",
+      "provider": "deepseek",
+      "model": "deepseek-flash",
+      "api": "openai-completions",
+      "purpose": null,
+      "requests": 17,
+      "input_total": 825337,
+      "output": 30174,
+      "estimate": 0.033261366,
+      "unpriced": 0
+    },
+    {
+      "worker": "CitationDeepSeekResidual",
+      "provider": "deepseek",
+      "model": "deepseek-flash",
+      "api": "openai-completions",
+      "purpose": "task-completion-probe",
+      "requests": 1,
+      "input_total": 110593,
+      "output": 67,
+      "estimate": 0.00044739,
+      "unpriced": 0
+    },
+    {
+      "worker": "CitationNeonAdverse",
+      "provider": "google",
+      "model": "gemini-4-neon",
+      "api": "google-generative-ai",
+      "purpose": null,
+      "requests": 11,
+      "input_total": 451845,
+      "output": 15522,
+      "estimate": 0.52085475,
+      "unpriced": 0
+    },
+    {
+      "worker": "CitationNeonAdverse",
+      "provider": "google",
+      "model": "gemini-4-neon",
+      "api": "google-generative-ai",
+      "purpose": "task-completion-probe",
+      "requests": 1,
+      "input_total": 70327,
+      "output": 85,
+      "estimate": 0.01879515,
+      "unpriced": 0
+    },
+    {
+      "worker": "CitationSolPrivacyBoundary",
+      "provider": "openai-codex",
+      "model": "gpt-6.2-sol",
+      "api": "openai-codex-responses",
+      "purpose": null,
+      "requests": 9,
+      "input_total": 357457,
+      "output": 6069,
+      "estimate": 0.2313224,
+      "unpriced": 0
+    },
+    {
+      "worker": "CitationSolPrivacyBoundary",
+      "provider": "openai-codex",
+      "model": "gpt-6.2-sol",
+      "api": "openai-codex-responses",
+      "purpose": "task-completion-probe",
+      "requests": 1,
+      "input_total": 64959,
+      "output": 22,
+      "estimate": 0.0090244,
+      "unpriced": 0
+    },
+    {
+      "worker": "ConsumerDeepSeekGaps",
+      "provider": "deepseek",
+      "model": "deepseek-flash",
+      "api": "openai-completions",
+      "purpose": null,
+      "requests": 20,
+      "input_total": 908290,
+      "output": 24790,
+      "estimate": 0.03031878,
+      "unpriced": 0
+    },
+    {
+      "worker": "ConsumerDeepSeekGaps",
+      "provider": "deepseek",
+      "model": "deepseek-flash",
+      "api": "openai-completions",
+      "purpose": "task-completion-probe",
+      "requests": 1,
+      "input_total": 105352,
+      "output": 26,
+      "estimate": 0.000408096,
+      "unpriced": 0
+    },
+    {
+      "worker": "ConsumerNeonChallenge",
+      "provider": "google",
+      "model": "gemini-4-neon",
+      "api": "google-generative-ai",
+      "purpose": null,
+      "requests": 8,
+      "input_total": 208936,
+      "output": 17903,
+      "estimate": 0.4726524,
+      "unpriced": 0
+    },
+    {
+      "worker": "ConsumerNeonChallenge",
+      "provider": "google",
+      "model": "gemini-4-neon",
+      "api": "google-generative-ai",
+      "purpose": "task-completion-probe",
+      "requests": 1,
+      "input_total": 58974,
+      "output": 77,
+      "estimate": 0.0169722,
+      "unpriced": 0
+    },
+    {
+      "worker": "FinanceDeepSeekScope",
+      "provider": "deepseek",
+      "model": "deepseek-flash",
+      "api": "openai-completions",
+      "purpose": null,
+      "requests": 18,
+      "input_total": 870702,
+      "output": 25175,
+      "estimate": 0.030518748,
+      "unpriced": 0
+    },
+    {
+      "worker": "FinanceDeepSeekScope",
+      "provider": "deepseek",
+      "model": "deepseek-flash",
+      "api": "openai-completions",
+      "purpose": "task-completion-probe",
+      "requests": 1,
+      "input_total": 96957,
+      "output": 90,
+      "estimate": 0.000429102,
+      "unpriced": 0
+    },
+    {
+      "worker": "FinanceNeonConfirm",
+      "provider": "google",
+      "model": "gemini-4-neon",
+      "api": "google-generative-ai",
+      "purpose": null,
+      "requests": 5,
+      "input_total": 200366,
+      "output": 13829,
+      "estimate": 0.4240851,
+      "unpriced": 0
+    },
+    {
+      "worker": "GovernanceDeepSeekPins",
+      "provider": "deepseek",
+      "model": "deepseek-flash",
+      "api": "openai-completions",
+      "purpose": null,
+      "requests": 14,
+      "input_total": 389600,
+      "output": 16179,
+      "estimate": 0.021822408,
+      "unpriced": 0
+    },
+    {
+      "worker": "GovernanceSolConfirm",
+      "provider": "openai-codex",
+      "model": "gpt-6.2-sol",
+      "api": "openai-codex-responses",
+      "purpose": null,
+      "requests": 12,
+      "input_total": 727136,
+      "output": 5180,
+      "estimate": 0.328984,
+      "unpriced": 0
+    },
+    {
+      "worker": "GovernanceSolConfirm",
+      "provider": "openai-codex",
+      "model": "gpt-6.2-sol",
+      "api": "openai-codex-responses",
+      "purpose": "task-completion-probe",
+      "requests": 1,
+      "input_total": 106010,
+      "output": 22,
+      "estimate": 0.0118432,
+      "unpriced": 0
+    },
+    {
+      "worker": "PressDeepSeekPins",
+      "provider": "deepseek",
+      "model": "deepseek-flash",
+      "api": "openai-completions",
+      "purpose": null,
+      "requests": 12,
+      "input_total": 560488,
+      "output": 17592,
+      "estimate": 0.021641136,
+      "unpriced": 0
+    },
+    {
+      "worker": "PressDeepSeekPins",
+      "provider": "deepseek",
+      "model": "deepseek-flash",
+      "api": "openai-completions",
+      "purpose": "task-completion-probe",
+      "requests": 1,
+      "input_total": 0,
+      "output": 0,
+      "estimate": 0,
+      "unpriced": 0
+    },
+    {
+      "worker": "PressSolRightsConflict",
+      "provider": "openai-codex",
+      "model": "gpt-6.2-sol",
+      "api": "openai-codex-responses",
+      "purpose": null,
+      "requests": 9,
+      "input_total": 403883,
+      "output": 4877,
+      "estimate": 0.2174064,
+      "unpriced": 0
+    },
+    {
+      "worker": "PressSolRightsConflict",
+      "provider": "openai-codex",
+      "model": "gpt-6.2-sol",
+      "api": "openai-codex-responses",
+      "purpose": "task-completion-probe",
+      "requests": 1,
+      "input_total": 66881,
+      "output": 25,
+      "estimate": 0.0080344,
+      "unpriced": 0
+    },
+    {
+      "worker": "PrivacyNeonConfirm",
+      "provider": "google",
+      "model": "gemini-4-neon",
+      "api": "google-generative-ai",
+      "purpose": null,
+      "requests": 5,
+      "input_total": 474606,
+      "output": 21382,
+      "estimate": 0.8565108,
+      "unpriced": 0
+    },
+    {
+      "worker": "PrivacyNeonConfirm",
+      "provider": "google",
+      "model": "gemini-4-neon",
+      "api": "google-generative-ai",
+      "purpose": "task-completion-probe",
+      "requests": 1,
+      "input_total": 163415,
+      "output": 86,
+      "estimate": 0.03277335,
+      "unpriced": 0
+    },
+    {
+      "worker": "TechnicalSolSeams",
+      "provider": "openai-codex",
+      "model": "gpt-6.2-sol",
+      "api": "openai-codex-responses",
+      "purpose": null,
+      "requests": 11,
+      "input_total": 327202,
+      "output": 7791,
+      "estimate": 0.2789892,
+      "unpriced": 0
+    },
+    {
+      "worker": "TechnicalSolSeams",
+      "provider": "openai-codex",
+      "model": "gpt-6.2-sol",
+      "api": "openai-codex-responses",
+      "purpose": "task-completion-probe",
+      "requests": 1,
+      "input_total": 45056,
+      "output": 22,
+      "estimate": 0.0061848,
+      "unpriced": 0
+    }
+  ]
+}

@@ -1,0 +1,114 @@
+{
+  "baseline_id": "LA-2026-12-08-01",
+  "baseline_manifest_sha256": "44a952cb8eb93e1e7d5de4c9213200ba2214b9af21932984c7909223816a532f",
+  "revision": "LA-2026-12-08-consolidated-01",
+  "status": "frozen_planning_record_not_hearing_authorisation",
+  "baseline_commit": "ac394dc99cdbc851f6172da8429dbe82b40bcfcb",
+  "as_of": "2026-12-08",
+  "verification": {
+    "commit": "c4aa2cab2960282c465ed698e127065a7970df22",
+    "revision": "LA-2026-12-08-verification-01",
+    "manifest_sha256": "c3e3b9b86cc70cc9a7c39e96159d9dabdd39b31352e14ede5630e1d4585d4c34"
+  },
+  "original_review_manifest_sha256": "b5494b83af04561225da3ac423395f28c063d7e0a1de9ac90b018d7f63c79e11",
+  "lenses": [
+    {
+      "ticket": 1288,
+      "commit": "20d2f4ff7a21e3ce2737c4ff9c02267ed98eed22",
+      "revision": "LA-2026-12-08-privacy-05",
+      "url": "https://github.com/kyriakon/kyriakon-infra/tree/20d2f4ff7a21e3ce2737c4ff9c02267ed98eed22/docs/planning/research/legal-assurance/LA-2026-12-08-privacy-05",
+      "manifest_sha256": "0ae8626b26fe39319affff36cf0068e886774f1ef0ac19ad2d91bef252c75ec8",
+      "artifact_hashes_verified": 3,
+      "decisions": 55,
+      "audit_rows": 33,
+      "status": "specialist_research_complete_not_release_clearance"
+    },
+    {
+      "ticket": 1290,
+      "commit": "a3bf7f8eb0144cbb1570b686ea41e12f3f882cf5",
+      "revision": "LA-2026-12-08-finance-03",
+      "url": "https://github.com/kyriakon/kyriakon-infra/tree/a3bf7f8eb0144cbb1570b686ea41e12f3f882cf5/docs/planning/research/legal-assurance/LA-2026-12-08-finance-03",
+      "manifest_sha256": "a439c437780eead3189ac868aff68718e1604ebce50b1fc264ce85de80672c36",
+      "artifact_hashes_verified": 4,
+      "decisions": 50,
+      "audit_rows": 9,
+      "status": "specialist_research_complete_not_release_clearance"
+    },
+    {
+      "ticket": 1291,
+      "commit": "b2fe08708e069c4af864ad6446d03a004a7ea09c",
+      "revision": "LA-2026-12-08-governance-03",
+      "url": "https://github.com/kyriakon/kyriakon-infra/tree/b2fe08708e069c4af864ad6446d03a004a7ea09c/docs/planning/research/legal-assurance/LA-2026-12-08-governance-03",
+      "manifest_sha256": "b08fe0e18540e8027ac7913179320a5c6a1d24d301c9e966096fd8e7a9f5ce96",
+      "artifact_hashes_verified": 4,
+      "decisions": 46,
+      "audit_rows": 8,
+      "status": "specialist_research_complete_not_release_clearance"
+    },
+    {
+      "ticket": 1289,
+      "commit": "ad9a0acf858c23aa087b33292f40f34675ce2bc8",
+      "revision": "LA-2026-12-08-consumer-03",
+      "url": "https://github.com/kyriakon/kyriakon-infra/tree/ad9a0acf858c23aa087b33292f40f34675ce2bc8/docs/planning/research/legal-assurance/LA-2026-12-08-consumer-03",
+      "manifest_sha256": "5c365acfbc65a55bb3a7120772a948c19116adbaf0cf3c41a4ad9515775fecb2",
+      "artifact_hashes_verified": 4,
+      "decisions": 49,
+      "audit_rows": 33,
+      "status": "specialist_research_complete_not_release_clearance"
+    },
+    {
+      "ticket": 1293,
+      "commit": "e3864fe8352defee8ca3cd7f82be37f17283778a",
+      "revision": "LA-2026-12-08-press-03",
+      "url": "https://github.com/kyriakon/kyriakon-infra/tree/e3864fe8352defee8ca3cd7f82be37f17283778a/docs/planning/research/legal-assurance/LA-2026-12-08-press-03",
+      "manifest_sha256": "b62fea78f372104bac9b3ea4bbf1440545d726e349b8f53e72e7ecb9bc51e55a",
+      "artifact_hashes_verified": 4,
+      "decisions": 46,
+      "audit_rows": 9,
+      "status": "specialist_research_complete_not_release_clearance"
+    },
+    {
+      "ticket": 1294,
+      "commit": "c6dadf7b5f8f878814ff09160719df6821d1e5a9",
+      "revision": "LA-2026-12-08-technical-03",
+      "url": "https://github.com/kyriakon/kyriakon-infra/tree/c6dadf7b5f8f878814ff09160719df6821d1e5a9/docs/planning/research/legal-assurance/LA-2026-12-08-technical-03",
+      "manifest_sha256": "f6797546abe67e627ac8941677e96d503a193a69d15c05f58b69352c856a46e9",
+      "artifact_hashes_verified": 3,
+      "decisions": 60,
+      "audit_rows": 24,
+      "status": "specialist_research_complete_not_release_clearance"
+    }
+  ],
+  "controls": {
+    "controlling_corrections": "correction-index.jsonl",
+    "challenge_reconciliation": "challenge-disposition.md",
+    "hearing_execution_authorised": false,
+    "release_authorised": false,
+    "professionally_approved": false
+  },
+  "counts": {
+    "claims": 87,
+    "decisions": 101,
+    "audit_rows": 58,
+    "assignments": 422,
+    "priority_findings": 11,
+    "corrections": 9,
+    "consolidation_runs": 2
+  },
+  "files": {
+    "1284-N.md": "8b8c5f75233fed1dea56199e26a54eaad71d022b6a1d26ccbc074f23cf52ef71",
+    "1284-S.md": "b81c658fdcb56c72b6b27027208e6405b883d145d7e86331cf362a8fc5863f7b",
+    "README.md": "97657cb8c4389d83a2a38de5d38a96267ffb74f511d28ada9a078891d9fcf458",
+    "authority-index.jsonl": "b3376da03a924f4d71a3d636738096031f2eb79020d812dd2b68c31e8011df11",
+    "brief.md": "bb0c681d125124e5bb70cc00b236cf38fcb6e5277b45e7686187e1cab308c8cf",
+    "challenge-disposition.md": "ca0d75c9ce4192724989abde109857935304e8d804a52d4ca7425d4f0a7a8b09",
+    "correction-index.jsonl": "2936f14d08efe6f9c2fa27693e8970cd799a22369700ada10d2510899ce4bffb",
+    "coverage.jsonl": "563f297549b4bd9921d99e0c839b6e771b4d0c34d6a316fa5bc9b3656432525b",
+    "dissent.md": "3b2f23d72accbe7488e6a6f24d2f576224b27d3c8f5fc9d3a6a81f01ad424674",
+    "findings.jsonl": "f4467e67c72698a824ce2ad87c2543218d6d56f61b65f78539b9db5aef294028",
+    "proposed-redlines.md": "cced0bd21df4342d74189fc1aa5694c455a346a8b0ee0fd76471650a58dc41ba",
+    "runs.jsonl": "d2de5063c7ee4e9964af401f8d1c8ecff70d06dd7ffc57b559bd79474951bebd",
+    "technical-evidence.md": "56df161b4a681e6cf523fe5525375d404e2e3ad1599c2071d1e9870c2db669e6",
+    "usage.json": "8745b40bdd5635628c45d2ceb7da792fc3af22b6759e1a93848d0882299ea402"
+  }
+}

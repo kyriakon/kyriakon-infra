@@ -1,0 +1,52 @@
+{
+  "basis": "OMP priced estimates, not invoices. Named consolidation worker added to previous session snapshot; later auxiliary activity not included. Codex subscription equivalent excluded.",
+  "prior_metered_session_snapshot_usd": 5.038146978,
+  "named_consolidation_metered_estimate_usd": 1.053408,
+  "tracked_metered_estimate_usd": 6.091554978,
+  "operator_cost_ceiling": "removed for this assurance continuation only; not a hearing authorisation",
+  "runs": [
+    {
+      "run_id": "1284-S",
+      "meter": [
+        {
+          "worker": "ConsolidationSolEditor",
+          "provider": "openai-codex",
+          "model": "gpt-6.2-sol",
+          "purpose": null,
+          "requests": 7,
+          "input_total": 298372,
+          "output": 4532,
+          "estimate": 0.2150048,
+          "unpriced": 0
+        }
+      ]
+    },
+    {
+      "run_id": "1284-N",
+      "meter": [
+        {
+          "worker": "ConsolidationNeonChallenge",
+          "provider": "google",
+          "model": "gemini-4-neon",
+          "purpose": null,
+          "requests": 11,
+          "input_total": 732055,
+          "output": 37402,
+          "estimate": 1.02974445,
+          "unpriced": 0
+        },
+        {
+          "worker": "ConsolidationNeonChallenge",
+          "provider": "google",
+          "model": "gemini-4-neon",
+          "purpose": "task-completion-probe",
+          "requests": 1,
+          "input_total": 102183,
+          "output": 91,
+          "estimate": 0.02366355,
+          "unpriced": 0
+        }
+      ]
+    }
+  ]
+}

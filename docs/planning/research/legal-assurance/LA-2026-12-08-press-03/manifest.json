@@ -1,0 +1,20 @@
+{
+  "revision": "LA-2026-12-08-press-03",
+  "baseline_id": "LA-2026-12-08-01",
+  "baseline_commit": "ac394dc99cdbc851f6172da8429dbe82b40bcfcb",
+  "baseline_manifest_sha256": "44a952cb8eb93e1e7d5de4c9213200ba2214b9af21932984c7909223816a532f",
+  "predecessor": "ad9a0acf858c23aa087b33292f40f34675ce2bc8",
+  "predecessor_manifests": {
+    "specialist02": "8be64a5b1a010054bbfafd75d6f61a25ccddea1e08430679b8b7fe4f8191084f",
+    "original_review": "b5494b83af04561225da3ac423395f28c063d7e0a1de9ac90b018d7f63c79e11"
+  },
+  "as_of": "2026-12-08",
+  "mode": "generate_continuation",
+  "scope": "Completed bounded Press public research, independent rights/permissions check and documented product, role and territorial nonreliance.",
+  "files": {
+    "README.md": "2d8a428b67a7136545e1464053aa956d7dcad7a996d3e51098367253452962c8",
+    "1293-D.md": "dac7243b00858145d0f89960cc314576d4b943e493b5114f75fdbe84233eda6a",
+    "1293-E.md": "7c10b4e6dd03b8700fc03d740485a67f6c53c4cbd3260c89a20ceca268afb74d",
+    "runs.jsonl": "268d15bf3aec07ae2a1bd6678f28ceb5aab6bd740ebec12f30a61f1d8185a69c"
+  }
+}

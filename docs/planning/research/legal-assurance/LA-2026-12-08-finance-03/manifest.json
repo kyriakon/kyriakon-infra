@@ -1,0 +1,20 @@
+{
+  "revision": "LA-2026-12-08-finance-03",
+  "baseline_id": "LA-2026-12-08-01",
+  "baseline_commit": "ac394dc99cdbc851f6172da8429dbe82b40bcfcb",
+  "baseline_manifest_sha256": "44a952cb8eb93e1e7d5de4c9213200ba2214b9af21932984c7909223816a532f",
+  "predecessor": "c6dadf7b5f8f878814ff09160719df6821d1e5a9",
+  "predecessor_manifests": {
+    "specialist02": "8be64a5b1a010054bbfafd75d6f61a25ccddea1e08430679b8b7fe4f8191084f",
+    "original_review": "b5494b83af04561225da3ac423395f28c063d7e0a1de9ac90b018d7f63c79e11"
+  },
+  "as_of": "2026-12-08",
+  "mode": "generate_continuation",
+  "scope": "Completed independent public tax/accounting research with disputed/actual professional matters preserved.",
+  "files": {
+    "README.md": "78783c9602324b34e4c3f65262d037e1799e1642d8981f16c1955722690b0929",
+    "1290-D.md": "58d26c106a526bbf2659a17a54dfaf41b20c29d3a61de99dc240dea4c19b1827",
+    "1290-E.md": "f0a37835747cb299f7ef2f975760b82a8f40b87b9c30154eebe38c08754afe60",
+    "runs.jsonl": "8aab153ae513c1f19374aa0795ca5dec64c13b04f80c5ca45029b2e4652fd245"
+  }
+}

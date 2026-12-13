@@ -1,0 +1,9 @@
+# Independent citation verification
+
+Baseline `LA-2026-12-08-01`; legal snapshot 8 December 2026. The [six specialist revisions](lenses.jsonl) pin the evidence evaluated here. They remain planning research, not evidence of deployment, effective legal terms or professional sign-off. The privacy revision lives on its own stacked draft; the immutable commit in the lens index is authoritative.
+
+The [claim matrix](claims.jsonl) carries a disposition, source location and limit for all 87 material claim records. It combines the [preserved earlier source checks](../LA-2026-12-08-review-01/sources.jsonl) with four independent residual submissions: [governance, tax and technical](1292-V1.md), [adverse public-content and Press](1292-V2.md), [VAT, constitution and technical pins](1292-V3.md), and [privacy and Tribunal boundaries](1292-V4.md). Claims with limited support retain their limits; a cross-reference does not imply a fresh read of every clause.
+
+Use [the nine controlling corrections and exclusions](corrections.md) when relying on an earlier report. The [84 original finding candidates](candidate-findings.jsonl) remain attributable to their authors, and [342 baseline candidate URLs](candidate-sources.jsonl) remain unverified unless backed by a narrower accepted source record. Candidate inventory coverage is not a conclusion about all those sources. The [planning pins](planning-pins.jsonl) fix 15 Git blobs. [Run records](runs.jsonl) include observed selectors, report hashes and OMP usage metadata. [Session metering](usage.json) is an estimate, not an invoice.
+
+Research acceptance covers the scoped material propositions, with nonreliance stated for inaccessible or unverified evidence. Counsel, accounting, title/territory permission, operational acceptance and release gates stay open. No hearings are authorised by this revision.

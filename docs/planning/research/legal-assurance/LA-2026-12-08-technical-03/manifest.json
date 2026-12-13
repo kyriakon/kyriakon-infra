@@ -1,0 +1,19 @@
+{
+  "revision": "LA-2026-12-08-technical-03",
+  "baseline_id": "LA-2026-12-08-01",
+  "baseline_commit": "ac394dc99cdbc851f6172da8429dbe82b40bcfcb",
+  "baseline_manifest_sha256": "44a952cb8eb93e1e7d5de4c9213200ba2214b9af21932984c7909223816a532f",
+  "predecessor": "13de15e924d6a2826897c7fcf72a0532cc6346ab",
+  "predecessor_manifests": {
+    "specialist02": "8be64a5b1a010054bbfafd75d6f61a25ccddea1e08430679b8b7fe4f8191084f",
+    "original_review": "b5494b83af04561225da3ac423395f28c063d7e0a1de9ac90b018d7f63c79e11"
+  },
+  "as_of": "2026-12-08",
+  "mode": "generate_continuation",
+  "scope": "Completion of the assigned public pinned-source technical research; proposed acceptance tests, no executed tests or deployment evidence.",
+  "files": {
+    "README.md": "c9fe19763f1843d63a51d5ef585abc81cf16e7ea02d360e03adebad139081a88",
+    "1294-D.md": "85c173e5395014701f80ea2abdf97dd8c001c8d31ab6c842d96d58dd0ced8965",
+    "runs.jsonl": "f3d7a1bacfec465592c91a792bc7013159792b283fa1b35ccefe1bb61436afc6"
+  }
+}
