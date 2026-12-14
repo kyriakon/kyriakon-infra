@@ -1,0 +1,51 @@
+name: Inbound delivery rehearsal
+on:
+  push:
+    branches: [rehearse/1384-inbound]
+
+permissions:
+  contents: read
+
+jobs:
+  isolated:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check candidate and prepare isolated fixture helpers
+        run: |
+          set -eu
+          base=cb2a0fd175ae20870790d6d5ea3e0494bec893b6
+          git diff --exit-code "$base" HEAD -- . ':(exclude).github'
+          # Reuse the previously rehearsed chroot and daemon startup functions only.
+          prev=d531f6383a940b1d8f4151a60de3529cfd54faf5
+          git show "$prev:.github/rehearse-wkd-restore.sh" > /tmp/restore-fixture
+          sed -n '/^stage() {/,/^stage_source() {/p' /tmp/restore-fixture | sed '$d' > .github/stage.inc
+          git show "$prev:.github/rehearse-wkd-mail.sh" > /tmp/mail-fixture
+          sed '/python3 .*rehearse-wkd-mail.py/,$d' /tmp/mail-fixture > .github/daemons.inc
+          echo '}' >> .github/daemons.inc
+          grep -q '^prove_restored_mail()' .github/daemons.inc
+          echo "Candidate $base, fixture helpers $prev"
+      - uses: vmactions/openbsd-vm@v1.4.9
+        with:
+          release: '8.0'
+          copyback: false
+          run: |
+            set -eu
+            ksh scripts/install-packages.sh --ci
+            pkg_add -I dovecot--
+            command -v python3 >/dev/null || pkg_add -I python3 || pkg_add -I python
+            cargo build --locked --release --manifest-path kyriakon-encrypt/Cargo.toml
+            make -C dovecot-plugin
+            ifconfig tun66 create
+            ifconfig tun66 rdomain 66
+            ifconfig lo66 inet 127.0.0.1/8 up
+            ifconfig vether66 create
+            ifconfig vether66 rdomain 66
+            ifconfig vether66 inet 192.0.2.66/32 up
+            ifconfig vether66 inet alias 192.0.2.67/32
+            ifconfig vether66 inet alias 192.0.2.68/32
+            route -T 66 exec ksh .github/inbound.sh
