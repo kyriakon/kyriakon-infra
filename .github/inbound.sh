@@ -45,21 +45,24 @@ kill -0 "$grey" || { tail -5 "$work/spamd.log"; fail 'spamd failed'; }
 python3 .github/inbound.py grey
 scratch_mount "$restored"
 runtime "$restored"
-mailbox=reader
+mailbox=fixture-reader
 recipient=reader@inbox.example
 install -d -m 0755 "$restored/home" "$restored/etc/mail" "$restored/etc/kyriakon" "$restored/etc/kyriakon/keys"
 gid=$(id -g nobody)
 install -d -m 0700 -o 4101 -g "$gid" "$restored/home/$mailbox"
 printf 'wheel:*:0:root\nfixture:*:%s:\n' "$gid" > "$restored/etc/group"
-printf 'root:*:0:0::0:0:Fixture root:/root:/bin/ksh\nreader:*:4101:%s::0:0:Fixture:/home/reader:/sbin/nologin\n' "$gid" > "$restored/etc/master.passwd"
+printf 'root:*:0:0::0:0:Fixture root:/root:/bin/ksh\nfixture-reader:*:4101:%s::0:0:Fixture:/home/fixture-reader:/sbin/nologin\n' "$gid" > "$restored/etc/master.passwd"
 printf 'inbox.example\n' > "$restored/etc/mail/mail_domains"
-printf '%s: reader\n' "$recipient" office@inbox.example > "$restored/etc/mail/virtuals"
+printf '%s: fixture-reader\n' "$recipient" office@inbox.example > "$restored/etc/mail/virtuals"
+chmod 0755 "$restored/etc" "$restored/home"
+chmod 0644 "$restored/etc/group"
+pwd_mkdb -p -d "$restored/etc" "$restored/etc/master.passwd"
 chmod 0644 "$restored/etc/mail/"{mail_domains,virtuals}
 gpg --batch --pinentry-mode loopback --passphrase '' --quick-generate-key "Fixture <$recipient>" ed25519 sign,cert 0
 fpr=$(gpg --batch --with-colons --list-keys "$recipient" | awk -F: '$1=="fpr"{print $10;exit}')
 gpg --batch --pinentry-mode loopback --passphrase '' --quick-add-key "$fpr" cv25519 encr 0
-gpg --batch --armor --export "$fpr" > "$restored/etc/kyriakon/keys/reader.asc"
-chmod 0644 "$restored/etc/kyriakon/keys/reader.asc"
+gpg --batch --armor --export "$fpr" > "$restored/etc/kyriakon/keys/fixture-reader.asc"
+chmod 0644 "$restored/etc/kyriakon/keys/fixture-reader.asc"
 prove_restored_mail
 python3 .github/inbound.py direct "$work" || restored_mail_failure 'direct route failed'
 grep -q 'result=Ok stat=Delivered' "$work/restored-smtpd.log" || fail 'No LMTP delivery'

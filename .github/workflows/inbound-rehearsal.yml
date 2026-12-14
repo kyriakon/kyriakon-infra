@@ -26,6 +26,8 @@ jobs:
           sed -n '/^stage() {/,/^stage_source() {/p' /tmp/restore-fixture | sed '$d' > .github/stage.inc
           git show "$prev:.github/rehearse-wkd-mail.sh" > /tmp/mail-fixture
           sed '/python3 .*rehearse-wkd-mail.py/,$d' /tmp/mail-fixture > .github/daemons.inc
+          # Use the same private addresses for both SMTP paths. IMAP remains loopback.
+          sed -i 's/listen on 127[.]0[.]0[.]1 port/listen on 192.0.2.66 port/' .github/daemons.inc
           echo '}' >> .github/daemons.inc
           grep -q '^prove_restored_mail()' .github/daemons.inc
           echo "Candidate $base, fixture helpers $prev"
