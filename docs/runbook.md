@@ -1005,18 +1005,36 @@ Do not delete files under `/home` to free space. The account lifecycle is the pa
 
 ### How much the box carries
 
-The box is a Hetzner `cx23` in `hel1`: 2 vCPU, 3.9 GiB of memory, and one 40 GB disk divided into partitions, of which `/home` is 8.2 GB. Every member is promised 5 GB, which is proposal 6.5 and is enforced: `/home` is mounted with quotas, `/home/quota.user` holds the records, and `scripts/quota-apply.sh` writes each account a soft 5 GB and a hard 5.5 GB limit. At that promise the partition carries one member and two would overrun it, and at the 1.9 MB of mail the account on it now uses, it would carry thousands.
+The box is a Hetzner `cx23` in `hel1`: 2 vCPU, 3.9 GiB of memory, and one 40 GB disk divided into partitions, of which `/home` is 8.2 GB. Treat this as a recorded baseline. Verify the current layout before planning admissions or a resize. The membership design allows 5 GB per mailbox and up to ten mailboxes on one Organisation membership. A full Organisation can therefore need 50 GB before filesystem overhead. Even the entire baseline disk is smaller than that. Check where mail, publishing and Git data actually reside and how their quotas interact.
 
-The promise is the one that is sold, so the box's resource is grown when it becomes the wall rather than a member count being fixed in advance, and the choice between the two ways of growing it is made at the time: attaching a volume, or moving to a larger server type.
+Before public admission, compare free space with outstanding quota commitments, expected new allocations and an operating reserve. Check actual usage and promised capacity separately. Include the effect of existing organisations activating additional mailboxes. Escalate a shortfall to the operator before approving more demand, even when current usage is low.
+
+#### Capacity reminders and the upgrade path
+
+The following dashboard checks are planned for launch. Until they are available, check resources during admission and after substantial changes as well as at the quarterly review. Record aggregate values, the last successful check and the next action. Mark missing or stale readings as unknown.
+
+| Signal | Operator response |
+| --- | --- |
+| Filesystem space or quota headroom running low | Identify the affected mount. Plan additional encrypted storage or a migration to a larger disk. Verify partition size, mount options and quota enforcement after the change. |
+| Sustained CPU pressure with growing queues or slow responses | Check for a stuck job, abuse or a scheduled workload first. If demand persists, select the next compatible tier with more vCPUs. |
+| Sustained paging with service delays | Identify memory growth or a leaking process. For sustained legitimate demand, select a tier with more RAM. |
+| Backup repository approaching capacity or backup duration threatening the next run | Expand backup capacity or review the backup window. Keep the approved retention and restore checks. |
+| Queues growing while compute is healthy | Check worker failures, DNS, provider limits and certificate issuance budgets before buying compute. |
+
+1. Record the current CPU, RAM, disk layout, available capacity, normal queue delay and the symptom to resolve. Choose a compatible same-architecture server in the current location using the available plans and costs at change time. Prefer keeping the disk unchanged for a compute-only upgrade where supported. For persistent contention, compare dedicated CPU with a larger shared tier.
+2. If vertical growth cannot meet the requirement, plan a replacement host. Rehearse an isolated restore and controlled cutover before moving live traffic. Any split of mail, publishing or control services needs separate design review.
+3. Before disruption, verify a recent encrypted backup, a successful restore exercise, console access and the operator's ability to unlock the system. Agree a maintenance window, notify affected members and set a rollback deadline. Confirm whether reversing the resize is possible. Prepare a recovery host if necessary.
+4. Use the manual resize procedure below. For a migration, quiesce writes and reconcile the final changes before switching traffic. Keep a single writable authority.
+5. After boot and unlock, verify mounts, quotas, mail delivery with a test account, keyring integrity, web, Gemini, Git, provisioning, monitoring and backups. Compare performance against the baseline. If checks fail, stop new writes, preserve changes and reconcile them before returning to the previous host or restoring. Record the outcome and update the baseline.
 
 A move to a larger server type is made by hand in the Hetzner console, not by `terraform apply`: the provider's update path for a type change (1.68.0, `internal/server/resource.go`) powers the box off, changes the type, and does not power it back on, so an apply leaves the box off at the softraid passphrase prompt. `server_type` therefore sits in the resource's `ignore_changes`. After a console resize, `terraform plan` should show no `server_type` diff; a diff means that `ignore_changes` entry was removed or the state was edited by hand.
 
-The trigger is the `/home` partition, looked at in the quarterly pass in `## Run the quarterly indirect-tax check`:
+Check `/home` and the other data filesystems during the quarterly pass in `## Run the quarterly indirect-tax check`:
 
 	df -h /home
 	doas repquota -a
 
-At the same time, look at the storage box's usage in its console, because it holds the nightly repository and it is the only place a deleted account outlives its retention window. Approval is what rations the box, since a person approves every application before a payment link is sent, so no other count is needed. Decided in #275.
+At the same time, look at the storage box's usage in its console, because it holds the nightly repository and it is the only place a deleted account outlives its retention window. Manual admission remains the capacity control agreed in #275.
 
 ## When mail is not flowing
 
