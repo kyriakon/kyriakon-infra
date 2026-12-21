@@ -1,0 +1,4667 @@
+<!doctype html>
+<!-- Throwaway prototype for #1370. Compare A, B and C with ?variant=a/b/c or the demonstration controls. No live authority. -->
+<html lang="en-GB">
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'; base-uri 'none'"
+  />
+  <title>Administration · Kyriakon.net</title>
+  <style>
+    :root {
+      --bg: #faf7f2;
+      --ink: #211c17;
+      --wine: #7b1e26;
+      --line: #d5cbbf;
+      --pale: #f1ebe2;
+      --sub: #665c50;
+      --ok: #305e48;
+      --amber: #8b500b;
+      --sans: system-ui, sans-serif;
+      accent-color: var(--wine);
+    }
+    * {
+      box-sizing: border-box;
+      min-width: 0;
+    }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font:
+        17px/1.45 'Iowan Old Style',
+        Palatino,
+        Georgia,
+        'Times New Roman',
+        serif;
+      overflow-wrap: anywhere;
+      font-variant-numeric: tabular-nums;
+    }
+    header,
+    main,
+    footer {
+      max-width: 1152px;
+      margin: auto;
+      padding: 0 36px;
+    }
+    header {
+      padding-top: 23px;
+    }
+    main {
+      padding-bottom: 32px;
+      min-height: 68vh;
+    }
+    footer {
+      padding-bottom: 88px;
+    }
+    h1,
+    h2,
+    h3,
+    p,
+    dl {
+      margin: 0 0 12px;
+    }
+    h1,
+    h2,
+    h3 {
+      line-height: 1.18;
+      letter-spacing: -0.025em;
+    }
+    h1 {
+      font-size: clamp(31px, 4vw, 42px);
+    }
+    h2 {
+      font-size: 25px;
+    }
+    h3 {
+      font-size: 20px;
+      margin-top: 18px;
+    }
+    small,
+    .sub,
+    footer {
+      font-size: 15px;
+      color: var(--sub);
+      font-weight: 400;
+      letter-spacing: 0;
+    }
+    svg {
+      width: 18px;
+      height: 18px;
+      vertical-align: -0.2em;
+      flex: none;
+    }
+    button,
+    input,
+    select,
+    textarea {
+      font: inherit;
+      color: inherit;
+      padding: 8px 12px;
+      background: #fffdfa;
+      border: 1px solid #a99d8e;
+      border-radius: 4px;
+      max-width: 100%;
+    }
+    button,
+    summary,
+    select {
+      cursor: pointer;
+    }
+    button {
+      display: inline-flex;
+      gap: 7px;
+      align-items: center;
+      justify-content: center;
+      line-height: 1.25;
+      font-size: 16px;
+    }
+    button:hover,
+    summary:hover {
+      color: var(--wine);
+      background: var(--pale);
+    }
+    button:disabled {
+      opacity: 0.55;
+      cursor: default;
+    }
+    .link,
+    .bare {
+      color: var(--wine);
+      padding: 3px 0;
+      background: none;
+      border: 0;
+      text-align: left;
+      font: inherit;
+    }
+    .link {
+      text-decoration: underline;
+      text-underline-offset: 3px;
+    }
+    .bare {
+      color: inherit;
+    }
+    .link:hover,
+    .bare:hover {
+      background: none;
+      color: var(--wine);
+      text-decoration: underline;
+    }
+    .primary {
+      background: var(--wine);
+      border-color: var(--wine);
+      color: #fff;
+      font-weight: bold;
+      padding: 10px 18px;
+    }
+    .primary:hover {
+      background: #58131b;
+      color: white;
+    }
+    :focus-visible {
+      outline: 3px solid #a24a30;
+      outline-offset: 3px;
+    }
+    [hidden] {
+      display: none !important;
+    }
+    .row,
+    .spread,
+    nav,
+    .tabs,
+    .filters {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    .spread {
+      justify-content: space-between;
+    }
+    .brand {
+      font-weight: 700;
+      font-size: 27px;
+      letter-spacing: -0.04em;
+    }
+    .chi {
+      color: var(--wine);
+      font-size: 31px;
+      margin-right: 6px;
+    }
+    .dept {
+      color: var(--wine);
+      border-left: 1px solid var(--line);
+      padding-left: 14px;
+      font-size: 18px;
+      margin-left: 5px;
+    }
+    nav {
+      margin: 14px 0 26px;
+      border-top: 1px solid var(--ink);
+      border-bottom: 1px solid var(--line);
+      gap: 0 23px;
+    }
+    nav button,
+    .tabs button {
+      background: none;
+      border: 0;
+      border-radius: 0;
+      padding: 13px 0 10px;
+      border-bottom: 3px solid transparent;
+    }
+    nav button:hover,
+    .tabs button:hover {
+      background: none;
+      color: var(--wine);
+    }
+    [aria-current='page'],
+    .tabs .on {
+      color: var(--wine);
+      border-color: var(--wine);
+      font-weight: bold;
+    }
+    .tabs {
+      gap: 0 20px;
+      margin-bottom: 20px;
+      border-bottom: 1px solid var(--line);
+    }
+    .menu {
+      display: none;
+    }
+    .heading {
+      margin: 0 0 23px;
+    }
+    .heading h1,
+    .heading h2,
+    .spread h2,
+    .spread h3 {
+      margin: 0;
+    }
+    .eyebrow,
+    th,
+    .cap {
+      font: 600 11px/1.45 var(--sans);
+      letter-spacing: 0.095em;
+      text-transform: uppercase;
+      color: var(--sub);
+    }
+    .eyebrow {
+      color: var(--wine);
+      margin-bottom: 6px;
+    }
+    .grid,
+    .pair,
+    .reviewB,
+    .reviewC {
+      display: grid;
+      gap: 38px;
+      align-items: start;
+      grid-template-columns: 1.45fr 1fr;
+    }
+    .pair {
+      grid-template-columns: 1fr 1fr;
+      gap: 20px;
+    }
+    .reviewB {
+      grid-template-columns: 1.08fr 1fr;
+    }
+    .reviewC {
+      grid-template-columns: 225px 1fr;
+    }
+    section,
+    .block {
+      padding: 16px 0 12px;
+      margin: 0 0 16px;
+      border-top: 1px solid var(--ink);
+    }
+    .block {
+      border-color: var(--line);
+    }
+    .tint {
+      background: var(--pale);
+      padding: 20px;
+      border-top: 2px solid var(--wine);
+      margin-bottom: 22px;
+    }
+    .tint input:not([type='checkbox'], [type='radio']),
+    .tint select,
+    .tint textarea {
+      background: var(--bg);
+    }
+    .notice {
+      padding: 12px 16px;
+      border-left: 3px solid var(--wine);
+      background: #f3e8df;
+      margin-bottom: 19px;
+    }
+    .ok {
+      color: var(--ok);
+    }
+    .warn {
+      color: var(--amber);
+    }
+    .red {
+      color: var(--wine);
+    }
+    .task {
+      border: 0;
+      background: none;
+      width: 100%;
+      border-radius: 0;
+      border-bottom: 1px solid var(--line);
+      justify-content: flex-start;
+      gap: 16px;
+      text-align: left;
+      font-size: 18px;
+      padding: 13px 3px;
+    }
+    .task:last-child {
+      border: 0;
+    }
+    .task svg:first-child {
+      color: var(--wine);
+      width: 21px;
+      height: 21px;
+    }
+    .task small,
+    td small {
+      display: block;
+      margin-top: 3px;
+    }
+    .grow {
+      flex: 1;
+    }
+    .number {
+      font-size: 25px;
+      color: var(--wine);
+    }
+    .stat {
+      font-size: 32px;
+      line-height: 1.2;
+      display: block;
+    }
+    dl {
+      margin: 8px 0 16px;
+    }
+    dl > div {
+      display: flex;
+      justify-content: space-between;
+      gap: 15px;
+      padding: 8px 0;
+      border-bottom: 1px solid var(--line);
+    }
+    dd {
+      text-align: right;
+      margin: 0;
+    }
+    dt {
+      color: var(--sub);
+    }
+    table {
+      border-collapse: collapse;
+      width: 100%;
+      text-align: left;
+    }
+    th,
+    td {
+      padding: 10px 12px 10px 0;
+      vertical-align: middle;
+      border-bottom: 1px solid var(--line);
+    }
+    th:last-child,
+    td:last-child {
+      padding-right: 0;
+    }
+    tr:last-child td {
+      border: 0;
+    }
+    tbody tr:hover {
+      background: #f5efe7;
+    }
+    .bar {
+      height: 6px;
+      background: #ded4c7;
+      margin: 6px 0 14px;
+    }
+    .bar i {
+      display: block;
+      height: 100%;
+      background: var(--wine);
+    }
+    label,
+    .label,
+    legend {
+      display: block;
+      font-weight: 600;
+      margin: 12px 0 4px;
+    }
+    input:not([type='checkbox'], [type='radio']),
+    select,
+    textarea {
+      width: 100%;
+      display: block;
+      margin-top: 4px;
+      font-weight: 400;
+    }
+    textarea {
+      resize: vertical;
+      min-height: 78px;
+    }
+    fieldset {
+      padding: 0;
+      border: none;
+      margin: 12px 0;
+    }
+    legend {
+      padding: 0;
+    }
+    .choice {
+      display: flex;
+      align-items: baseline;
+      gap: 7px;
+      margin: 5px 0;
+      font-weight: 400;
+    }
+    input:is([type='checkbox'], [type='radio']) {
+      width: 16px;
+      height: 16px;
+      margin: 0;
+      flex: none;
+      transform: translateY(2px);
+    }
+    .filters {
+      margin: 10px 0 22px;
+    }
+    .filters select,
+    .filters input[type='search'],
+    .compact select {
+      width: auto;
+      flex: 1;
+      min-width: 130px;
+      margin: 0;
+    }
+    .filters input[type='search'] {
+      flex: 1.7;
+    }
+    details {
+      margin: 13px 0;
+    }
+    summary {
+      color: var(--wine);
+      padding: 5px 0;
+    }
+    dialog {
+      width: 520px;
+      max-width: 94vw;
+      max-height: 90dvh;
+      background: var(--bg);
+      color: var(--ink);
+      padding: 25px;
+      border: 1px solid var(--line);
+      border-top: 4px solid var(--wine);
+      box-shadow: 0 18px 75px #25171730;
+    }
+    dialog::backdrop {
+      background: #23191670;
+    }
+    .actions {
+      display: flex;
+      gap: 12px;
+      align-items: center;
+      flex-wrap: wrap;
+      margin-top: 19px;
+    }
+    .dock {
+      position: fixed;
+      z-index: 3;
+      bottom: 0;
+      left: 0;
+      right: 0;
+      background: #302b27;
+      color: #fffaf4;
+      font: 13px var(--sans);
+      padding: 8px 16px;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      gap: 17px;
+    }
+    .dock button,
+    .dock select {
+      font: inherit;
+      color: inherit;
+      background: #433d38;
+      border: 1px solid #72685e;
+      padding: 5px 8px;
+      width: auto;
+      margin: 0;
+    }
+    .dock select {
+      max-width: 210px;
+    }
+    .dock button:hover {
+      background: #605449;
+    }
+    .dock.shut {
+      left: auto;
+      width: auto;
+      border-radius: 5px 0 0 0;
+    }
+    .dock :focus-visible {
+      outline-color: #f5d392;
+    }
+    .narrow {
+      max-width: 730px;
+      margin: auto;
+    }
+    .text {
+      white-space: pre-line;
+    }
+    .compact {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+    @media (max-width: 980px) {
+      header,
+      main,
+      footer {
+        padding-inline: 22px;
+      }
+      nav {
+        gap: 0 15px;
+      }
+      nav svg {
+        display: none;
+      }
+      .grid,
+      .reviewB {
+        gap: 24px;
+      }
+      .dock {
+        gap: 8px;
+      }
+      .dock .demoHint {
+        display: none;
+      }
+    }
+    @media (max-width: 760px) {
+      header,
+      main,
+      footer {
+        padding-inline: 16px;
+      }
+      header {
+        padding-top: 13px;
+        margin-bottom: 18px;
+      }
+      .brand {
+        font-size: 23px;
+      }
+      .dept {
+        font-size: 16px;
+        padding-left: 9px;
+        margin-left: 0;
+      }
+      .chi {
+        font-size: 25px;
+      }
+      .menu {
+        display: inline-flex;
+      }
+      .identity {
+        display: none;
+      }
+      .mast {
+        padding-bottom: 10px;
+        border-bottom: 1px solid var(--ink);
+      }
+      nav {
+        display: none;
+        margin: 0;
+        border-top: 0;
+        padding: 6px 0;
+      }
+      nav.open {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+      }
+      nav button {
+        justify-content: start;
+        padding: 10px 0;
+      }
+      nav svg {
+        display: block;
+      }
+      .grid,
+      .pair,
+      .reviewB,
+      .reviewC {
+        display: block;
+      }
+      .pair > * {
+        margin-bottom: 12px;
+      }
+      .tint {
+        padding: 15px;
+      }
+      .heading {
+        margin-bottom: 16px;
+      }
+      .tabs {
+        gap: 0 14px;
+      }
+      .tabs button {
+        padding: 8px 0;
+      }
+      table,
+      tbody,
+      tr,
+      td {
+        display: block;
+      }
+      thead {
+        position: absolute;
+        clip-path: inset(100%);
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+      }
+      tr {
+        padding: 10px 0;
+        border-bottom: 1px solid var(--line);
+      }
+      td {
+        display: flex;
+        justify-content: space-between;
+        text-align: right;
+        gap: 12px;
+        border: 0;
+        padding: 4px 0;
+      }
+      td:before {
+        content: attr(data-label);
+        font-size: 14px;
+        color: var(--sub);
+        text-align: left;
+        flex: none;
+        max-width: 38%;
+      }
+      td > * {
+        text-align: right;
+      }
+      td .row {
+        justify-content: flex-end;
+      }
+      .dock {
+        padding: 8px;
+        flex-wrap: wrap;
+        gap: 7px;
+        font-size: 12px;
+      }
+      .dock select {
+        max-width: 150px;
+      }
+      .dock strong {
+        display: none;
+      }
+      footer {
+        padding-bottom: 132px;
+      }
+      .task {
+        gap: 10px;
+      }
+    }
+    @media print {
+      .dock,
+      nav,
+      .menu,
+      button,
+      .tabs,
+      .filters,
+      .identity,
+      footer,
+      .noprint {
+        display: none !important;
+      }
+      body {
+        font-size: 12pt;
+        background: white;
+      }
+      main {
+        padding: 0;
+      }
+      tr {
+        break-inside: avoid;
+      }
+      table {
+        font-size: 10pt;
+      }
+    }
+    main:focus {
+      outline: none;
+    }
+    html {
+      scroll-padding-bottom: 110px;
+    }
+    .reviewC #side {
+      grid-row: span 2;
+    }
+    .reviewC .tint {
+      grid-column: 2;
+    }
+    .reviewC #side .task[aria-current] {
+      font-weight: bold;
+      color: var(--wine);
+    }
+    #mobileInbox {
+      display: none;
+    }
+    .reviewB .tint {
+      position: relative;
+    }
+    .badge {
+      font: 600 11px var(--sans);
+      color: var(--wine);
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+    }
+    @media (max-width: 760px) {
+      .reviewC #side section {
+        display: none;
+      }
+      .reviewC #mobileInbox {
+        display: block;
+        margin-bottom: 18px;
+      }
+      .mast .row {
+        gap: 5px;
+      }
+      .menu {
+        padding: 8px;
+      }
+      .mast {
+        gap: 4px;
+      }
+      .dept {
+        font-size: 15px;
+      }
+      .dock {
+        justify-content: center;
+      }
+      .dock strong {
+        display: inline;
+        font-size: 11px;
+      }
+      .identity {
+        font-size: 13px;
+      }
+      .reviewB .tint {
+        margin-top: 14px;
+      }
+    }
+    @media (max-width: 400px) {
+      .menu svg {
+        display: none;
+      }
+      .brand {
+        font-size: 21px;
+      }
+    }
+    @media (max-width: 350px) {
+      .menu {
+        font-size: 14px;
+        padding: 7px;
+      }
+      .brand {
+        font-size: 19px;
+      }
+      .dept {
+        font-size: 14px;
+      }
+    }
+    @media print {
+      #side {
+        display: none;
+      }
+      .grid,
+      .pair {
+        display: block;
+      }
+      td {
+        padding: 5px;
+      }
+    }
+
+    /* Revision 2. The inbox is the starting point for each operator. */
+    .workGrid,
+    .memberGrid {
+      display: grid;
+      align-items: start;
+      grid-template-columns: minmax(0, 1fr) minmax(285px, 31%);
+      gap: clamp(28px, 4vw, 56px);
+    }
+    .workGrid aside .tint {
+      padding: 22px 23px 15px;
+      margin-bottom: 29px;
+    }
+    .workGrid aside .tint .sub {
+      margin: 6px 0 12px;
+    }
+    .workGrid .cap,
+    .solo .cap {
+      font-size: 11px;
+      letter-spacing: 0.12em;
+      margin: 25px 0 2px;
+    }
+    .workGrid .cap:first-child,
+    .solo .cap:first-child {
+      margin-top: 16px;
+    }
+    .workList {
+      border-top: 1px solid var(--ink);
+    }
+    .workFilters {
+      gap: 0 22px;
+      margin: 0 0 24px;
+    }
+    .workFilters button {
+      padding: 6px 0 12px;
+    }
+    .workFilters span {
+      font-size: 14px;
+      color: var(--sub);
+    }
+    .workItem {
+      display: flex;
+      width: 100%;
+      border: 0;
+      border-radius: 0;
+      border-bottom: 1px solid var(--line);
+      background: transparent;
+      gap: 16px;
+      text-align: left;
+      justify-content: flex-start;
+      padding: 15px 4px;
+      font: inherit;
+    }
+    .workItem:hover {
+      background: #f4eee6;
+    }
+    .workItem strong {
+      font-weight: 500;
+      font-size: 19px;
+    }
+    .workItem small {
+      display: block;
+      margin-top: 2px;
+    }
+    .workItem.priority strong {
+      font-weight: bold;
+    }
+    .workItem svg {
+      color: var(--wine);
+    }
+    .workItem svg:first-child {
+      height: 21px;
+      width: 21px;
+    }
+    .workItem svg:last-child {
+      width: 15px;
+      margin-left: -10px;
+    }
+    .verb {
+      font-size: 16px;
+      color: var(--wine);
+    }
+    .memberGrid .accountNotes {
+      grid-area: 1/2;
+      position: sticky;
+      top: 18px;
+      background: var(--pale);
+      padding: 20px;
+      border-top: 2px solid var(--wine);
+    }
+    .accountNotes article {
+      margin-top: 16px;
+      padding-top: 14px;
+      border-top: 1px solid var(--line);
+    }
+    .accountNotes .entries {
+      max-height: 58vh;
+      overflow: auto;
+      padding: 0 4px;
+    }
+    .accountNotes article p {
+      margin: 0 0 4px;
+    }
+    .accountNotes article .link,
+    .accountNotes .spread button {
+      font-size: 15px;
+    }
+    .accountNotes .sub {
+      margin: 12px 0 0;
+    }
+    .memberBody {
+      grid-area: 1/1;
+    }
+    .memberBody .grid {
+      display: block;
+    }
+    .memberBody .tint {
+      background: none;
+      padding: 18px 0;
+      border-top: 1px solid var(--ink);
+    }
+    .memberBody .tint .sub {
+      margin-top: 10px;
+    }
+    .memberBody section > .spread,
+    .memberBody section > h2 {
+      margin-bottom: 14px;
+    }
+    .memberBody .row {
+      gap: 12px;
+    }
+    .reviewC #side {
+      position: sticky;
+      top: 16px;
+      max-height: 85vh;
+      overflow-y: auto;
+    }
+    .reviewC #side .task {
+      padding: 13px 12px;
+    }
+    .reviewC #side .task[aria-current] {
+      background: var(--pale);
+      box-shadow: inset 3px 0 var(--wine);
+    }
+    .reviewC #side .task small {
+      margin: 0;
+    }
+    .reviewC #side h2 {
+      margin-bottom: 10px;
+    }
+    .reviewC #side section {
+      border-top-color: var(--wine);
+    }
+    .reviewC {
+      row-gap: 8px;
+    }
+    .reviewC .tint {
+      padding: 24px 28px;
+    }
+    .supportReasons {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, max(11rem, 48%)), 1fr));
+      gap: 8px 4%;
+      margin: 8px 0 16px;
+    }
+    .supportReasons .choice {
+      margin: 0;
+      line-height: 1.35;
+    }
+    .reviewC #approval > fieldset:first-of-type {
+      display: flex;
+      gap: 8px 24px;
+      flex-wrap: wrap;
+    }
+    .reviewC #approval > fieldset:first-of-type label {
+      margin: 0;
+    }
+    .reviewC #approval .choice {
+      font-size: 16px;
+    }
+    .dock.shut {
+      right: 14px;
+      bottom: 12px;
+      padding: 0;
+      background: none;
+    }
+    .dock.shut button {
+      background: var(--bg);
+      color: var(--sub);
+      border-color: var(--line);
+      box-shadow: 0 2px 6px #302b2714;
+      padding: 8px 12px;
+    }
+    .dock.shut button:hover {
+      color: var(--wine);
+      border-color: var(--wine);
+    }
+    @media (max-width: 1020px) {
+      .workGrid,
+      .memberGrid {
+        grid-template-columns: minmax(0, 1fr) 270px;
+        gap: 24px;
+      }
+      .workFilters {
+        gap: 0 14px;
+      }
+      .workItem {
+        gap: 10px;
+      }
+      .workItem .verb {
+        display: none;
+      }
+      .workItem svg:last-child {
+        margin: 0;
+      }
+      .reviewC {
+        grid-template-columns: 185px 1fr;
+        column-gap: 26px;
+      }
+      .accountNotes h2 {
+        font-size: 21px;
+      }
+    }
+    @media (max-width: 900px) {
+      .workGrid,
+      .memberGrid {
+        display: block;
+      }
+      .workGrid aside {
+        margin-top: 32px;
+      }
+      .memberGrid .accountNotes {
+        position: static;
+        margin-bottom: 22px;
+        padding: 15px 18px;
+      }
+      .accountNotes .entries {
+        max-height: 190px;
+      }
+      .workGrid aside .tint {
+        max-width: none;
+      }
+      .workItem .verb {
+        display: block;
+      }
+    }
+    @media (max-width: 760px) {
+      .workFilters {
+        display: flex;
+        gap: 0 16px;
+        margin: 12px 0 20px;
+      }
+      .workFilters button {
+        font-size: 16px;
+        padding: 10px 0;
+      }
+      .workFilters span {
+        display: none;
+      }
+      .workItem .verb {
+        display: none;
+      }
+      .workItem {
+        gap: 12px;
+        padding: 15px 0;
+      }
+      .workItem strong {
+        font-size: 18px;
+      }
+      .workItem small {
+        line-height: 1.35;
+      }
+      .workItem svg:first-child {
+        width: 19px;
+      }
+      .reviewC #side {
+        position: static;
+        overflow: visible;
+      }
+      .reviewC .tint {
+        padding: 18px 14px;
+      }
+      .heading {
+        gap: 14px;
+      }
+      .memberGrid .accountNotes {
+        padding: 12px 14px;
+      }
+      .accountNotes article {
+        padding-top: 10px;
+        margin-top: 8px;
+      }
+      .accountNotes .entries {
+        max-height: 150px;
+      }
+      .accountNotes p {
+        font-size: 16px;
+      }
+      .dock.shut {
+        bottom: 8px;
+        right: 8px;
+      }
+      .memberBody .row {
+        gap: 9px;
+      }
+      td .link {
+        padding-block: 5px;
+      }
+    }
+    @media (max-width: 430px) {
+      .workFilters {
+        gap: 0 12px;
+      }
+      .workFilters button {
+        font-size: 15px;
+      }
+    }
+    @media (max-width: 360px) {
+      .workFilters {
+        gap: 0 10px;
+      }
+      .workFilters button {
+        font-size: 14px;
+      }
+    }
+    @media print {
+      .accountNotes .entries {
+        max-height: none;
+        overflow: visible;
+      }
+      .memberGrid .accountNotes {
+        position: static;
+      }
+    }
+
+    .rightTools {
+      display: flex;
+      align-items: center;
+      gap: 18px;
+    }
+    #slot:empty {
+      display: none;
+    }
+    .dock,
+    .dock.shut {
+      position: static;
+    }
+    .dock:not(.shut) {
+      margin: 0 auto 20px;
+      width: calc(100% - 32px);
+      max-width: 1080px;
+      border-radius: 4px;
+    }
+    .dock.shut button {
+      padding: 6px 10px;
+      box-shadow: none;
+    }
+    .workItem.priority strong {
+      color: var(--ink);
+    }
+    .workItem .verb {
+      white-space: nowrap;
+    }
+    @media (max-width: 760px) {
+      .rightTools {
+        gap: 8px;
+      }
+      .dock.shut button {
+        font-size: 0;
+        padding: 7px 8px;
+      }
+      .dock.shut button:after {
+        content: 'Demo';
+        font-size: 13px;
+      }
+      .tabs {
+        column-gap: 12px;
+      }
+      .tabs button {
+        font-size: 15px;
+      }
+      .compact {
+        flex-wrap: wrap;
+      }
+      .compact select {
+        min-width: 100px;
+      }
+    }
+    @media (max-width: 360px) {
+      .mast .dept {
+        font-size: 13px;
+      }
+      .mast .brand {
+        font-size: 18px;
+      }
+      .mast .chi {
+        font-size: 20px;
+        margin-right: 3px;
+      }
+      .rightTools {
+        gap: 4px;
+      }
+    }
+    @media print {
+      .rightTools {
+        display: none;
+      }
+    }
+    @media (max-width: 460px) {
+      .mast .row {
+        display: block;
+      }
+      .mast .dept {
+        display: block;
+        margin: 1px 0 0;
+        padding: 0;
+        border: none;
+        font-size: 15px;
+      }
+      .mast .brand {
+        font-size: 22px;
+      }
+      .mast .chi {
+        font-size: 24px;
+      }
+      .mast .rightTools {
+        gap: 6px;
+      }
+      .mast .menu,
+      .dock.shut button {
+        padding: 8px 10px;
+      }
+      .workItem strong {
+        font-size: 17px;
+        font-weight: 600;
+      }
+      .workItem:not(.priority) strong {
+        font-weight: 400;
+      }
+    }
+    #approval {
+      scroll-margin-top: 20px;
+    }
+    #approval legend {
+      margin-bottom: 8px;
+    }
+    .awardPreview,
+    #balance {
+      display: block;
+      border-top: 1px solid var(--line);
+      margin-top: 16px;
+      padding-top: 12px;
+      font-weight: 600;
+    }
+    #offerPreview {
+      color: var(--wine);
+    }
+    .economics .figures {
+      border-top: 2px solid var(--wine);
+      background: var(--pale);
+      padding: 22px 26px;
+      margin: 0 0 32px;
+    }
+    .economics .figures .spread {
+      gap: 18px 32px;
+    }
+    .economics .pair {
+      gap: 38px;
+    }
+    .economics .sub {
+      max-width: 52ch;
+    }
+    .economics section > .spread {
+      margin-bottom: 12px;
+    }
+    .economics td:not(:first-child),
+    .economics th:not(:first-child) {
+      text-align: right;
+    }
+    .economics section:nth-child(3) tbody tr:last-child {
+      font-weight: bold;
+    }
+    #costEstimate {
+      max-width: 240px;
+    }
+    @media (max-width: 1130px) {
+      nav {
+        column-gap: 15px;
+      }
+      nav button {
+        gap: 5px;
+      }
+    }
+    @media (max-width: 1040px) {
+      nav svg {
+        display: none;
+      }
+    }
+    @media (max-width: 860px) {
+      nav {
+        column-gap: 12px;
+      }
+      nav button {
+        font-size: 15px;
+      }
+    }
+    @media (max-width: 760px) {
+      nav svg {
+        display: inline;
+      }
+      .economics .figures {
+        padding: 16px;
+      }
+      .economics .figures .spread {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 18px 12px;
+      }
+      .figures .stat {
+        font-size: 25px;
+      }
+      .economics td div {
+        text-align: right;
+      }
+    }
+
+    .replies {
+      display: grid;
+      grid-template-columns: minmax(240px, 30%) 1fr;
+      gap: clamp(24px, 4vw, 56px);
+      align-items: start;
+    }
+    .replies section {
+      padding-top: 16px;
+    }
+    .replies #reply {
+      font: 17px/1.48 var(--sans);
+      padding: 15px;
+      min-height: 320px;
+      margin: 12px 0 15px;
+    }
+    .replies #replyPicker {
+      max-height: min(50vh, 440px);
+      overflow: auto;
+      margin-top: 12px;
+      scrollbar-width: thin;
+    }
+    #replyPicker .task {
+      font-size: 17px;
+      padding: 11px 10px;
+    }
+    #replyPicker [aria-pressed='true'] {
+      background: var(--pale);
+      color: var(--wine);
+      box-shadow: inset 3px 0 var(--wine);
+    }
+    #replyPicker .task:hover {
+      background: var(--pale);
+      color: var(--wine);
+    }
+    #sampleOnly {
+      margin-top: 12px;
+    }
+    #replyTools {
+      margin-top: 8px;
+    }
+    #copyResult {
+      color: var(--ok);
+      font-family: var(--sans);
+      font-size: 14px;
+    }
+    .replies .choice {
+      margin: 0;
+      font-size: 15px;
+    }
+    .replies input[type='search'] {
+      margin-top: 0;
+    }
+    #replyTitle {
+      margin-bottom: 0;
+    }
+    .replies details {
+      margin-top: 24px;
+    }
+    @media (max-width: 760px) {
+      .replies {
+        grid-template-columns: 1fr;
+        gap: 12px;
+      }
+      .replies section {
+        margin: 0;
+        padding: 12px 0;
+      }
+      .replies #replyPicker {
+        max-height: 133px;
+      }
+      .replies #reply {
+        font-size: 16px;
+        min-height: 390px;
+      }
+      .replies #replyTools {
+        gap: 12px;
+      }
+    }
+
+    .thread .entry {
+      border-top: 1px solid var(--line);
+      padding: 13px 0 2px;
+      overflow-wrap: anywhere;
+    }
+    .entry strong {
+      font-size: 16px;
+      color: var(--wine);
+    }
+    .thread .entry p {
+      margin: 6px 0 10px;
+    }
+    .thread .row {
+      margin: 12px 0;
+    }
+    .thread .spread {
+      row-gap: 5px;
+    }
+    .thread .sub {
+      margin: 8px 0 14px;
+    }
+    .thread .previous {
+      margin-bottom: 10px;
+    }
+    .thread .footnote {
+      margin-top: 20px;
+      border-top: 1px solid var(--line);
+      padding-top: 4px;
+    }
+    .thread .footnote p {
+      margin-bottom: 6px;
+    }
+    .applicantView > div.spread {
+      margin-bottom: 15px;
+    }
+    .applicantView h3 {
+      margin-top: 20px;
+    }
+    .applicantView form {
+      border-top: 1px solid var(--line);
+    }
+    .applicantView .entry strong {
+      color: var(--ink);
+    }
+    .quoted {
+      max-height: 155px;
+      overflow: auto;
+      overflow-wrap: anywhere;
+      padding: 12px;
+      background: var(--pale);
+    }
+    @media (max-width: 480px) {
+      dialog {
+        padding: 16px;
+      }
+      .thread .entry .spread {
+        gap: 7px;
+      }
+    }
+
+    .messageCentre {
+      display: grid;
+      grid-template-columns: minmax(265px, 31%) 1fr;
+      gap: clamp(24px, 4vw, 56px);
+      align-items: start;
+    }
+    .threadList > div:first-child,
+    .thread > div:first-child {
+      margin-bottom: 8px;
+    }
+    .threadList h2,
+    .thread h2 {
+      margin-bottom: 0;
+    }
+    .threadList > div:last-child {
+      margin-top: 18px;
+      overflow-y: auto;
+      max-height: 58vh;
+    }
+    .threadPick {
+      display: block;
+      text-align: left;
+      width: 100%;
+      padding: 14px 15px;
+      border: 0;
+      border-radius: 0;
+      border-bottom: 1px solid var(--line);
+      background: transparent;
+    }
+    .threadPick[aria-current='true'] {
+      background: var(--pale);
+      box-shadow: inset 3px 0 var(--wine);
+    }
+    .threadPick strong {
+      font-size: 19px;
+    }
+    .threadPick small {
+      font-size: 14px;
+    }
+    .threadPick .snippet {
+      display: block;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      margin: 6px 0 9px;
+      color: var(--sub);
+    }
+    .threadState {
+      font: 500 13px var(--sans);
+      color: var(--sub);
+    }
+    .threadState.red {
+      color: var(--wine);
+      font-weight: 600;
+    }
+    .threadBack {
+      display: none;
+    }
+    .messageCentre .thread .entry {
+      padding: 19px 0 7px;
+    }
+    .thread .entry p {
+      font-size: 18px;
+      line-height: 1.5;
+    }
+    .compose {
+      margin-top: 12px;
+    }
+    .paper {
+      border: 1px solid #b9ab9a;
+      border-radius: 5px;
+      background: #fffdfa;
+      overflow: hidden;
+    }
+    .paper:focus-within {
+      border-color: var(--wine);
+      box-shadow: 0 0 0 1px var(--wine);
+    }
+    .paper textarea {
+      font: inherit;
+      line-height: 1.5;
+      padding: 13px 15px 5px;
+      background: none;
+      border: 0;
+      margin: 0;
+      min-height: 93px;
+      outline: none;
+      resize: none;
+    }
+    .paper textarea::placeholder {
+      color: #786e65;
+    }
+    .sendBar {
+      padding: 9px 12px;
+      gap: 6px;
+    }
+    .sendBar .choice {
+      font-size: 15px;
+      margin: 0;
+      color: var(--sub);
+    }
+    .sendBar button {
+      margin-left: auto;
+    }
+    .sendBar button:disabled {
+      opacity: 1;
+      background: #efe9e1;
+      color: #73685b;
+      border-color: #e7ded1;
+    }
+    .messageMeta {
+      margin-top: 7px;
+    }
+    .messageMeta .link,
+    .messageMeta small {
+      font-size: 14px;
+    }
+    .messageMeta .link {
+      color: var(--sub);
+    }
+    .postResult:not(:empty) {
+      font: 14px var(--sans);
+      color: var(--ok);
+      padding: 9px 0;
+    }
+    .applicantView form .primary {
+      display: flex;
+      margin-left: auto;
+    }
+    .applicantView textarea {
+      padding: 11px;
+    }
+    .applicantView .eyebrow {
+      margin-bottom: 0;
+    }
+    .applicantView h2 {
+      margin-bottom: 10px;
+    }
+    @media (max-width: 760px) {
+      .messageCentre {
+        display: block;
+      }
+      .messageCentre.selected .threadList,
+      .messageCentre:not(.selected) .threadDetail {
+        display: none;
+      }
+      .threadList > div:last-child {
+        max-height: none;
+      }
+      .threadPick[aria-current='true'] {
+        background: transparent;
+        box-shadow: none;
+      }
+      .threadBack {
+        display: block;
+        margin-bottom: 13px;
+      }
+      .sendBar {
+        padding: 8px;
+        gap: 8px;
+      }
+      .sendBar .choice,
+      .sendBar button {
+        font-size: 15px;
+      }
+      .sendBar button {
+        padding: 8px 10px;
+      }
+      .thread h2 {
+        font-size: 23px;
+      }
+      .thread .entry p {
+        font-size: 17px;
+      }
+    }
+    @media (max-width: 360px) {
+      .sendBar svg {
+        display: none;
+      }
+      .sendBar button {
+        padding: 8px;
+      }
+    }
+    .thread .applicantCompose {
+      border: 0;
+      padding-top: 8px;
+    }
+    .postResult.warn:not(:empty) {
+      color: var(--amber);
+    }
+  </style>
+  <body>
+    <header></header>
+    <main tabindex="-1"></main>
+    <footer>
+      Kyriakon.net &nbsp; / &nbsp; Administration prototype · Fictional data only. Changes last until you
+      reload.
+    </footer>
+    <div class="dock" id="dock"></div>
+    <dialog aria-labelledby="dialogTitle"></dialog>
+    <script>
+      'use strict';
+      const $ = (s) => document.querySelector(s),
+        main = $('main'),
+        dlg = $('dialog');
+      const esc = (s) =>
+        String(s ?? '')
+          .replaceAll('&', '&amp;')
+          .replaceAll('<', '&lt;')
+          .replaceAll('>', '&gt;')
+          .replaceAll('"', '&quot;')
+          .replaceAll("'", '&#39;');
+      const paths = {
+        Overview: 'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
+        Applications: 'M3 5h18v14H3z M3 6l9 7 9-7',
+        Members:
+          'M15 21v-2a6 6 0 0 0-12 0v2 M13 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0 M17 4q6 3 0 7 M18 14q4 1 4 7',
+        Payments: 'M2 5h20v14H2z M2 10h20 M6 15h4',
+        Operations: 'M2 12h5l3-9 4 18 3-9h5',
+        Correspondence: 'M3 5h18v14H3z M3 6l9 7 9-7 M3 19l6-8 M21 19l-6-8',
+        Administrators: 'M12 2l9 4v6q-1 6-9 10-8-4-9-10V6z M8 11l3 3 5-5',
+        Trustees: 'M2 9l10-6 10 6H2 M5 12v7 M12 12v7 M19 12v7 M2 21h20',
+        Reports: 'M4 2h11l5 5v15H4z M8 17v-3 M12 17V9 M16 17v-6',
+        next: 'M9 5l7 7-7 7',
+        back: 'M15 5l-7 7 7 7',
+        menu: 'M3 5h18M3 12h18M3 19h18',
+        flag: 'M5 22V3q4-2 8 0t7 0v11q-3 2-7 0t-8 0',
+        check: 'M4 12l5 5 11-11',
+        warn: 'M12 3L2 21h20z M12 9v5m0 3v.5',
+        download: 'M12 2v13m-5-5 5 5 5-5 M4 16v5h16v-5',
+        copy: 'M8 8h13v13H8z M16 5V3H3v13h2',
+        send: 'M21 3 3 10l7 4 4 7 7-18ZM10 14 21 3',
+        plus: 'M4 12h16 M12 4v16',
+      };
+      const icon = (k) =>
+        paths[k]
+          ? `<svg aria-hidden="true" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="1.65" stroke-linejoin="round" stroke-linecap="round"><path d="${paths[k]}"/></svg>`
+          : '';
+      let clicks = {},
+        seq = 0;
+      function btn(label, fn, c = '', i = '', attrs = '') {
+        let id = ++seq;
+        clicks[id] = fn;
+        return `<button type="button" data-do="${id}" class="${c}" ${attrs}>${icon(i)}${esc(label)}</button>`;
+      }
+      document.addEventListener('click', (e) => {
+        let b = e.target.closest('[data-do]');
+        if (b) clicks[b.dataset.do]?.(b);
+      });
+      const link = (l, f, i) => btn(l, f, 'link', i),
+        primary = (l, f, i) => btn(l, f, 'primary', i);
+      const row = (...v) => '<div class="row">' + v.join('') + '</div>',
+        spread = (a, b) => '<div class="spread">' + a + b + '</div>';
+      const small = (s) => '<small>' + esc(s) + '</small>',
+        quiet = (s) => '<p class="sub">' + esc(s) + '</p>',
+        note = (s) => '<div class="notice">' + esc(s) + '</div>';
+      const h = (s) => '<h2>' + esc(s) + '</h2>',
+        sec = (t, s, extra = '') => '<section>' + spread(h(t), extra) + s + '</section>';
+      const stats = (rs) =>
+        '<dl>' + rs.map(([l, r]) => `<div><dt>${esc(l)}</dt><dd>${r}</dd></div>`).join('') + '</dl>';
+      function table(head, rows) {
+        if (!rows.length) return quiet('No matching records.');
+        return `<table><thead><tr>${head.map((x) => '<th scope="col">' + esc(x) + '</th>').join('')}</tr></thead><tbody>${rows.map((r) => '<tr>' + r.map((x, i) => `<td data-label="${esc(head[i])}"><div>${x}</div></td>`).join('') + '</tr>').join('')}</tbody></table>`;
+      }
+      const options = (arr, val) =>
+        arr.map((x) => `<option ${x === val ? 'selected' : ''}>${esc(x)}</option>`).join('');
+      const select = (n, a, v = '', change = '') =>
+        `<select aria-label="${esc(n)}" name="${esc(n)}" onchange="${change}">${options(a, v)}</select>`;
+      const field = (n, html) => '<label>' + esc(n) + html + '</label>';
+      const txt = (n, v = '', att = 'required') =>
+        field(n, `<input name="${esc(n)}" value="${esc(v)}" ${att}>`);
+      const area = (n, v = '', req = 'required') =>
+        field(
+          n,
+          `<textarea aria-label="${esc(n)}" name="${esc(n)}" maxlength="900" ${req}>${esc(v)}</textarea>`,
+        );
+      const check = (n, on = false) =>
+        `<label class="choice"><input type="checkbox" name="${esc(n)}" ${on ? 'checked' : ''}>${esc(n)}</label>`;
+      const tabs = (arr, v, cb) =>
+        '<div class="tabs">' +
+        arr
+          .map((x) => btn(x, () => cb(x), x === v ? 'on' : '', '', `aria-pressed="${x === v}"`))
+          .join('') +
+        '</div>';
+      const gbp = (n) =>
+        n === 0 ? '£0' : '£' + Number(n).toLocaleString('en-GB', { maximumFractionDigits: 2 });
+      function csv(name, rows) {
+        let a = document.createElement('a');
+        a.href = URL.createObjectURL(
+          new Blob(
+            [
+              rows
+                .map((r) =>
+                  r
+                    .map(
+                      (x) =>
+                        '"' +
+                        (typeof x === 'number'
+                          ? String(x)
+                          : String(x)
+                              .replace(/^[=+@\-\t\r]/, "'$&")
+                              .replaceAll('"', '""')) +
+                        '"',
+                    )
+                    .join(','),
+                )
+                .join('\r\n'),
+            ],
+            { type: 'text/csv' },
+          ),
+        );
+        a.download = name + '.csv';
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+      }
+
+      const roles = [
+        'Principal operator',
+        'Administrator',
+        'Application reviewer',
+        'Treasurer',
+        'Technical administrator',
+        'Trustee',
+      ];
+      const rights = [
+        'Review applications',
+        'Manage members',
+        'Manage payments',
+        'Manage operations',
+        'Send announcements',
+        'Manage administrators',
+        'Replace organisation administrators',
+        'Export accounts CSV',
+        'View activity log',
+        'Suspend organisations',
+        'View trustee reports',
+        'Use shared support email',
+      ];
+      const presets = [[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11], [0, 1, 11], [0], [2], [3], [10]];
+      const staff = roles.map((name, i) => ({
+        name: ['Anna', 'Basil', 'Clare', 'David', 'Ellen', 'Felix'][i],
+        role: name,
+        grants: [...presets[i]],
+        until: i === 2 ? '2027-01-15' : '',
+      }));
+      const actor = () => staff[who].name,
+        can = (n) => staff[who].grants.includes(n);
+      const types = ['Individual', 'Family or household', 'Organisation', 'Business'],
+        price = (t) => (t === 0 ? 20 : 40);
+      const tier = (t) => (t === 0 ? 'Standard' : 'Organisation'),
+        fee = (n) => (n ? gbp(n) : 'Free');
+      let apps = [
+        [
+          'stbrides',
+          2,
+          0,
+          'A small island parish needs a shared home for service times, parish notices and correspondence.',
+          'Parish',
+          'No outside email',
+          'Could the treasurer and I each have a mailbox?',
+        ],
+        [
+          'theo',
+          0,
+          20,
+          'I write about local history and would like to publish a small Gemini capsule.',
+          'Individual',
+          'Email permitted',
+        ],
+        [
+          'beechhouse',
+          1,
+          10,
+          'We would like family email and a private Git repository. A reduced rate would help this year.',
+          'Household',
+          'No outside email',
+        ],
+        [
+          'goldleaf',
+          3,
+          40,
+          'A small bookbindery publishing a catalogue of hand-bound books.',
+          'Business',
+          'Email permitted',
+        ],
+        [
+          'cedarhouse',
+          2,
+          0,
+          'We are a monastic community moving our reading list and visitor information to a new website.',
+          'Monastery',
+          'Email permitted',
+        ],
+        ['marina', 0, 20, 'Personal email and a simple website.', 'Individual', 'No outside email'],
+        ['rowanpress', 3, 40, 'We hope to run a weekly newsletter.', 'Business', 'Email permitted'],
+      ].map(([id, t, n, about, group, contact, reply], i) => ({
+        id,
+        t,
+        n,
+        about,
+        group,
+        contact,
+        messages: reply
+          ? [{ author: null, sent: '15 Dec · 10:20', body: reply }]
+          : i === 6
+            ? [
+                {
+                  author: 'Anna',
+                  sent: '20 Dec · 16:40',
+                  body: 'Will you use an external provider for your newsletter?',
+                },
+              ]
+            : [],
+        updated: i === 6 ? 2 : 1,
+        get reply() {
+          return this.messages.at(-1)?.author === null;
+        },
+        date: [12, 13, 14, 16, 18, 19, 20][i] + ' Dec',
+        purge: [12, 13, 14, 16, 18, 19, 20][i] + ' Mar 2027',
+        notes: [],
+        wait: i === 6,
+        state: '',
+      }));
+      const subjects = [
+        'Individual',
+        'Household',
+        'Parish',
+        'Monastery',
+        'Other organisation',
+        'Business',
+      ];
+      const reasons = [
+        'Clergy or monastic provision',
+        'Financial hardship',
+        'Parish or missionary work',
+        'Monastic community',
+        'Geographical isolation',
+        'Persecution or disadvantage',
+        'Education or charity',
+        'Other charitable provision',
+      ];
+      const needs = [
+        'Unknown',
+        'Low or irregular income',
+        'Unemployment',
+        'Limited organisational resources',
+        'Significant obligations',
+        'Displacement or instability',
+        'Economic or geographical disadvantage',
+        'Temporary financial difficulty',
+        'Other',
+      ];
+      const rubric = [
+        [
+          'Limited identifiable contribution',
+          'Modest indirect contribution',
+          'Meaningful contribution',
+          'Substantial direct contribution',
+          'Exceptional contribution',
+        ],
+        [
+          'No apparent financial difficulty',
+          'Minor burden',
+          'Meaningful burden',
+          'Unlikely to afford membership without help',
+          'Cannot afford membership',
+        ],
+      ];
+      const scoreNames = ['Mission benefit', 'Financial hardship'],
+        levels = ['1', '2', '3', '4', '5', 'Not assessed'];
+      const year = '2026–27',
+        previous = '2025–26';
+      let awards = [
+        ['Parish', reasons[2], needs[3], '5', '3', 40, 40, 'Basil', 'New'],
+        ['Individual', reasons[0], needs[0], '4', 'Not assessed', 20, 20, 'Anna', 'Continuing'],
+        ['Household', reasons[1], needs[1], '3', '4', 40, 20, 'Anna', 'New'],
+        ['Monastery', reasons[3], needs[0], '5', 'Not assessed', 40, 40, 'Basil', 'Continuing'],
+      ];
+      const past = [awards[1], awards[3]].map((x) => [...x.slice(0, -1), 'New']);
+      const newMember = (id, t, n, by) => ({
+        id,
+        t,
+        n,
+        by,
+        notes: [],
+        state: 'Active',
+        paid: n ? 'Awaiting payment' : 'No charge',
+        admin: id + '.lead',
+        others: t ? [id + '.clerk', id + '.reader'] : [],
+        flags: [],
+        domain: t ? id + '.example' : id + '.kyriakon.example',
+        joined: '12 May 2026',
+        services: { Mail: 'Active', Publishing: 'Active' },
+        notices: [],
+      });
+      let members = [
+        'stanselm',
+        'gregory',
+        'oakfamily',
+        'bethany',
+        'linden',
+        'iona',
+        'alderpress',
+        'mark',
+        'julia',
+        'newmill',
+        'finn',
+        'agnes',
+      ].map((id, i) => {
+        let t = [2, 0, 1, 2, 0, 0, 3, 0, 0, 2, 0, 0][i],
+          n = [0, 0, 20, 0][i] ?? price(t),
+          m = newMember(id, t, n, i % 3 ? 'Anna' : 'Basil');
+        if (n)
+          m.paid = i === 4 ? 'Partial' : i === 5 ? 'Overdue' : i === 6 ? 'Awaiting payment' : 'Paid';
+        return m;
+      });
+      members[0].flags = ['Follow up'];
+      members[0].notes = ['Basil · Confirm the website handover with the parish office.'];
+      members[5].flags = ['Watch'];
+      members[5].services.Mail = 'Sending restricted';
+      members[6].monero = true;
+      members[9].pending = true;
+      const count = (list, p) => list.filter(p).length,
+        sum = (list, fn) => list.reduce((t, x) => t + fn(x), 0);
+      let ledger = members
+        .filter((m) => ['Paid', 'Partial'].includes(m.paid))
+        .map((m, i) => [
+          m.id,
+          ['Cash', 'Card', 'Monero'][i % 3],
+          m.paid === 'Partial' ? 10 : m.n,
+          '2026-11-' + (10 + i),
+          'Received',
+        ]);
+      let held = [{ amount: 20, method: 'Cash', date: '2026-12-18' }],
+        refunds = [{ id: 'mark', amount: 5, rail: 'Card', why: 'Excess payment' }];
+      ledger.push(['mark', 'Card', 5, '2026-11-25', 'Received']);
+      members[5].rail = 'Card';
+      members[6].rail = 'Monero';
+      const rail = (m) =>
+        !m.n
+          ? 'Not applicable'
+          : ledger.findLast((r) => r[0] === m.id && r[2] > 0)?.[1] || m.rail || 'Not selected';
+      const outstanding = (m) =>
+        Math.max(
+          0,
+          m.n -
+            sum(
+              ledger.filter((r) => r[0] === m.id),
+              (r) => r[2],
+            ),
+        );
+
+      let logs = [
+        ['Basil', 'Approved membership', 'stanselm'],
+        ['Anna', 'Restricted outgoing mail', 'iona'],
+      ];
+      let alerts = [
+        [
+          'Storage',
+          'The data volume is 72% full. Review quota commitments before adding mailboxes.',
+          'Capacity',
+        ],
+        ['Provisioning', 'Website setup failed for newmill. The membership is active.', 'Provisioning'],
+        ['Mail', 'An outgoing mail restriction needs review.', 'Abuse'],
+      ];
+      let checks = [
+        ['Mail', 'Available'],
+        ['Websites', 'Available'],
+        ['Gemini', 'Available'],
+        ['Git', 'Available'],
+        ['Provisioning', '1 delayed'],
+        ['Certificates', '2 pending'],
+        ['Backups', '6 hours ago'],
+        ['Restore test', 'Passed · 18 Dec'],
+        ['Mail reputation', 'Clear'],
+        ['Keyring integrity', 'Verified'],
+        ['Authentication', 'No alerts'],
+        ['Mail queue', '3 pending'],
+      ];
+      let notices = [],
+        pause = false,
+        banner = '',
+        flash = '',
+        who = 0,
+        page = 'Overview',
+        sub = '',
+        item = '',
+        variant = { a: 'A', b: 'B', c: 'C' }[new URLSearchParams(location.search).get('variant')] || 'C',
+        compact = true,
+        scenario = 'Normal',
+        yearView = year,
+        byFilter = 'All administrators',
+        result = null;
+      const views = [
+        'Overview',
+        'Applications',
+        'Members',
+        'Payments',
+        'Operations',
+        'Correspondence',
+        'Administrators',
+        'Reports',
+        'Trustees',
+      ];
+      const canMessage = () => can(0) && roles.slice(0, 2).includes(staff[who].role);
+      const openThread = (a) => !a.state || a.state === 'Awaiting agreement';
+      const readyForReview = (a) => !a.state && !a.wait && (canMessage() || !a.reply);
+      const inbox = () => apps.filter(readyForReview);
+      const log = (action, ref) => logs.unshift([actor(), action, ref]);
+      function popup(title, body, ok, cb, high = false) {
+        if (dlg.open) dlg.close();
+        dlg.innerHTML = `<form><h2 id="dialogTitle">${esc(title)}</h2>${body}${high ? check('Simulate fresh verification').replace('type="checkbox"', 'type="checkbox" required') : ''}<div class="actions"><button class="primary">${esc(ok)}</button>${btn('Cancel', () => dlg.close(), 'bare')}</div></form>`;
+        dlg.querySelector('form').onsubmit = (e) => {
+          e.preventDefault();
+          let f = Object.fromEntries(new FormData(e.target));
+          dlg.close();
+          cb(f);
+        };
+        dlg.showModal();
+      }
+      function confirmIt(title, what, ok, fn, high = false) {
+        popup(title, '<p class="text">' + esc(what) + '</p>', ok, fn, high);
+      }
+      function done(s, ref = '', action = s) {
+        flash = s;
+        log(action, ref);
+        render();
+      }
+      function go(p, s = '', i = '') {
+        page = p;
+        sub = s;
+        item = i;
+        result = null;
+        render();
+      }
+      const supportAccess = () => can(11) && roles.slice(0, 2).includes(staff[who].role);
+      function allowed() {
+        return views.filter((v, i) =>
+          i === 0
+            ? staff[who].grants.some((n) => n < 10)
+            : v === 'Correspondence'
+              ? canMessage() || supportAccess() || can(4)
+              : v === 'Reports'
+                ? can(2)
+                : v === 'Trustees'
+                  ? can(10)
+                  : can(i - 1),
+        );
+      }
+      function openTo(label, p, s = '', i = '', c = 'link', ic = '') {
+        return btn(label, () => go(p, s, i), c, ic);
+      }
+      function task(ic, title, desc, n, p, s = '', id = '') {
+        return btn('', () => go(p, s, id), 'task', ic).replace(
+          '</button>',
+          `<span class="grow">${esc(title)}${small(desc)}</span><b class="number">${n}</b>${icon('next')}</button>`,
+        );
+      }
+      function head(title, side = '', kicker = '') {
+        return `<div class="spread heading"><div>${kicker ? '<div class="eyebrow">' + esc(kicker) + '</div>' : ''}<h1>${esc(title)}</h1></div>${side}</div>`;
+      }
+      function demoNames() {
+        return staff.map((a, i) =>
+          i < roles.length && roles[i] === a.role && a.grants.length
+            ? a.role
+            : a.name + ' · ' + (a.grants.length ? a.role : 'Revoked'),
+        );
+      }
+      function dock() {
+        const slot = $('#slot');
+        if (compact && slot) slot.append($('#dock'));
+        else $('header').after($('#dock'));
+        $('#dock').className = 'dock' + (compact ? ' shut' : '');
+        $('#dock').innerHTML = compact
+          ? btn(
+              'Prototype controls',
+              () => {
+                compact = false;
+                dock();
+                $('#dock select').focus();
+              },
+              '',
+              '',
+              'aria-label="Prototype controls"',
+            )
+          : `<strong>Prototype</strong><span class="demoHint">Synthetic data</span>${select('Preview role', demoNames(), demoNames()[who], 'switchRole(this.selectedIndex)')}${select('Review layout', ['A · Single page', 'B · Two columns', 'C · Inbox'], ['A · Single page', 'B · Two columns', 'C · Inbox']['ABC'.indexOf(variant)], 'layout(this.value[0])')}${select('Scenario', ['Normal', 'Stale decision', 'Pending decision', 'Unknown outcome', 'Monitoring offline'], scenario, 'simulate(this.value)')}${btn('Reset', () => confirmIt('Reset demonstration?', 'Discard changes in this tab and reload the original examples.', 'Reset', () => location.reload()))}${btn(
+              'Hide',
+              () => {
+                compact = true;
+                dock();
+                $('#dock button').focus();
+              },
+            )}`;
+        if (!compact && page === 'Applications' && item && !result && canMessage()) {
+          const a = apps.find((x) => x.id === item);
+          if (a)
+            $('#dock').insertAdjacentHTML(
+              'beforeend',
+              btn('Simulate expiry', () => expireApplication(a)),
+            );
+        }
+      }
+      function switchRole(i) {
+        who = i;
+        flash = '';
+        go(staff[i].grants.length === 1 && can(10) ? 'Trustees' : 'Overview');
+      }
+      function simulate(v) {
+        scenario = v;
+        if (v === 'Monitoring offline') switchRole(0);
+        else if (v !== 'Normal') {
+          if (!can(0)) who = 0;
+          go('Applications', '', inbox().find((a) => a.n === price(a.t))?.id || inbox()[0]?.id);
+        } else render();
+      }
+      function layout(v) {
+        variant = v;
+        if (page === 'Applications' && item && !result) {
+          let el = $('#review');
+          if (el) el.className = 'review' + v + (v === 'A' ? ' narrow' : '');
+          if ($('#side')) $('#side').hidden = v !== 'C';
+          dock();
+        } else if (can(0) && inbox().length) go('Applications', '', inbox()[0].id);
+        else dock();
+      }
+      function render() {
+        clicks = {};
+        if (!dlg.open) dlg.replaceChildren();
+        if ($('#slot')) $('header').after($('#dock'));
+        let list = allowed();
+        if (!list.length) {
+          $('header').innerHTML = '';
+          main.innerHTML =
+            head('Access revoked.') +
+            quiet(
+              'This administrator has no active permissions. Choose a different demonstration role.',
+            );
+          dock();
+          return;
+        }
+        if (!list.includes(page)) {
+          page = list[0];
+          item = sub = '';
+        }
+        let trustee = page === 'Trustees';
+        $('header').innerHTML =
+          `<div class="spread mast"><div class="row"><span class="brand"><span class="chi" aria-hidden="true">☧</span>Kyriakon.net</span><span class="dept">${trustee ? 'Trustees' : 'Administration'}</span></div><div class="rightTools"><div class="identity">${small(actor() + ' · ' + staff[who].role)}</div><div id="slot"></div>${btn(
+            'Menu',
+            (b) => {
+              let on = $('nav').classList.toggle('open');
+              b.setAttribute('aria-expanded', on);
+            },
+            'menu',
+            'menu',
+            'aria-expanded="false"',
+          )}</div></div><nav aria-label="Primary">${list.map((v) => btn(v === 'Overview' ? 'Inbox' : v, () => go(v), '', v, page === v ? 'aria-current="page"' : '')).join('')}</nav>`;
+        main.innerHTML =
+          (flash ? '<div role="status">' + note(flash) + '</div>' : '') +
+          [
+            overview,
+            applications,
+            directory,
+            payments,
+            operations,
+            correspondence,
+            administrators,
+            economics,
+            reports,
+          ][views.indexOf(page)]();
+        if ($('#costEstimate')) budgetEstimate();
+        cleanReply = '';
+        if ($('#reply')) {
+          fitReply();
+          replyIndex = 0;
+          cleanReply = $('#reply').value;
+        }
+        document.title = (page === 'Overview' ? 'Inbox' : page) + ' · Kyriakon.net prototype';
+        flash = '';
+        dock();
+        main.focus({ preventScroll: true });
+        window.scrollTo(0, 0);
+      }
+      function status(s) {
+        let w = /delayed|restricted|failed|unknown|overdue|stale|pending/i.test(s);
+        return `<span class="${w ? 'warn' : 'ok'}">${icon(w ? 'warn' : 'check')} ${esc(s)}</span>`;
+      }
+      // Derive the work list from the same sample records as the individual screens.
+      function tasksForRole() {
+        const work = [];
+        const add = (section, label, detail, act, tab = '', id = '', urgent = false) =>
+          work.push({ section, label, detail, act, tab, id, urgent });
+        if (can(3)) {
+          for (const [name, description, tab, ack] of alerts) {
+            if (ack) continue;
+            const lines = {
+              Provisioning: ['Resolve website setup', 'newmill · Website setup failed', 'Inspect'],
+              Mail: ['Review outgoing mail restriction', 'One account has restricted sending', 'Review'],
+              Storage: ['Check storage capacity', '72% used · About 53 days remaining', 'Check'],
+            };
+            add('Operations', ...lines[name], tab, '', name !== 'Storage');
+          }
+        }
+        if (can(0)) {
+          apps
+            .filter((x) => x.unconfirmed)
+            .forEach((x) =>
+              add(
+                'Applications',
+                'Check decision for ' + x.id,
+                'Outcome not confirmed',
+                'Check',
+                '',
+                x.id,
+                true,
+              ),
+            );
+          const ready = inbox().filter((a) => !a.reply),
+            messages = canMessage() ? apps.filter((x) => openThread(x) && x.reply) : [];
+          for (const a of messages.sort((a, b) => b.updated - a.updated)) {
+            add(
+              'Correspondence',
+              'Message from ' + a.id,
+              'Application · ' + a.messages.at(-1).sent,
+              'Reply',
+              'Messages',
+              a.id,
+            );
+          }
+          if (ready.length)
+            add(
+              'Applications',
+              'Review ' + ready.length + ' application' + (ready.length === 1 ? '' : 's'),
+              'Oldest received ' + ready[0].date,
+              'Review next',
+              '',
+              ready[0].id,
+            );
+        }
+        if (can(2)) {
+          if (held.length)
+            add(
+              'Payments',
+              'Match unidentified payments',
+              held.map((r) => gbp(r.amount) + ' · ' + r.method).join(', '),
+              'Match',
+              'Unidentified',
+            );
+          if (refunds.length)
+            add(
+              'Payments',
+              'Check refund settlement',
+              refunds.map((r) => gbp(r.amount) + ' · ' + r.rail).join(', '),
+              'Check',
+              'Refunds',
+            );
+          for (const m of members) {
+            if (!m.n || m.paid === 'Paid' || m.until) continue;
+            if (m.monero || ['Partial', 'Overdue'].includes(m.paid))
+              add(
+                'Payments',
+                m.monero
+                  ? 'Assign a Monero subaddress'
+                  : m.paid === 'Partial'
+                    ? 'Check a partial payment'
+                    : 'Review an overdue contribution',
+                m.id + ' · ' + rail(m) + ' · ' + gbp(outstanding(m)) + ' due',
+                m.monero ? 'Assign' : 'Review',
+                '',
+                m.id,
+              );
+          }
+        }
+        if (can(1))
+          members
+            .filter((m) => m.flags.includes('Follow up'))
+            .forEach((m) =>
+              add(
+                'Members',
+                'Follow up with ' + m.id,
+                types[m.t] + ' · Marked for follow-up',
+                'Open',
+                '',
+                m.id,
+              ),
+            );
+        return work;
+      }
+      function workButton(t) {
+        const { section, label, detail, act, tab, id, urgent } = t;
+        return btn(
+          '',
+          () => go(section, tab, id),
+          'workItem' + (urgent ? ' priority' : ''),
+          section,
+        ).replace(
+          '</button>',
+          `<span class="grow"><strong>${esc(label)}</strong><small>${esc(detail)}</small></span><span class="verb">${esc(act)}</span>${icon('next')}</button>`,
+        );
+      }
+      function overview() {
+        let work = tasksForRole(),
+          offline = scenario === 'Monitoring offline';
+        let categories = [
+          'All',
+          ...[
+            'Applications',
+            ...(canMessage() ? ['Correspondence'] : []),
+            'Payments',
+            'Members',
+            'Operations',
+          ].filter((k) => allowed().includes(k)),
+        ];
+        let current = categories.includes(sub) ? sub : 'All',
+          filtered = work.filter(
+            (t) =>
+              current === 'All' ||
+              t.section === current ||
+              (current === 'Applications' && t.section === 'Correspondence'),
+          );
+        let priority = filtered.filter((t) => t.urgent),
+          normal = filtered
+            .filter((t) => !t.urgent)
+            .sort((a, b) => Number(a.section === 'Operations') - Number(b.section === 'Operations'));
+        let filters =
+          categories.length > 2
+            ? select(
+                'Filter inbox',
+                categories.map((k) => (k === 'All' ? 'All actions' : k)),
+                current === 'All' ? 'All actions' : current,
+                "go('Overview',this.selectedIndex?this.value:'')",
+              )
+            : '';
+        let issue =
+          offline && can(3)
+            ? note(
+                'Monitoring is offline. Last updated yesterday at 17:30. The issues below reflect the last known state.',
+              )
+            : '';
+        let sidebar = [];
+        if (can(3))
+          sidebar.push(
+            `<div class="tint">${spread(h('Service health.'), openTo('Details', 'Operations', 'Health'))}${quiet(offline ? 'Last check unavailable' : 'Checked at 14:15 GMT')}${
+              offline
+                ? status('Unknown')
+                : stats([
+                    ['Mail & hosting', status('Available')],
+                    ['Provisioning', status(checks[4][1])],
+                    ['Backups', '6 hours ago'],
+                    ['Certificates', '2 pending'],
+                  ]) +
+                  spread('Data storage', openTo('72% used', 'Operations', 'Capacity')) +
+                  '<div class="bar"><i style="width:72%"></i></div>'
+            }</div>`,
+          );
+        if (can(1))
+          sidebar.push(
+            sec(
+              'Membership.',
+              stats([
+                ['Memberships', members.length],
+                ['Accounts', sum(members, (m) => 1 + m.others.length)],
+                ['Supported', count(members, (m) => m.n < price(m.t))],
+              ]),
+              openTo('Directory', 'Members'),
+            ),
+          );
+        let controls = filters ? '<div class="compact">' + filters + '</div>' : '';
+        return (
+          head('Inbox.', controls, 'Monday, 21 December 2026') +
+          (pause ? note('New applications are paused.') : '') +
+          (banner ? note(banner) : '') +
+          issue +
+          `<div class="${sidebar.length ? 'workGrid' : 'solo'}"><div class="workList">
+ ${priority.length ? '<h2 class="cap red">Needs attention</h2>' + priority.map(workButton).join('') : ''}
+ ${normal.length ? '<h2 class="cap">Next actions</h2>' + normal.map(workButton).join('') : ''}
+ ${!filtered.length ? quiet('No actions waiting here.') : ''}</div><aside>${sidebar.join('')}</aside></div>`
+        );
+      }
+      function rowStats(pairs) {
+        return (
+          '<div class="spread">' +
+          pairs.map(([l, n]) => '<div><b class="stat">' + n + '</b>' + small(l) + '</div>').join('') +
+          '</div>'
+        );
+      }
+      function filterBox(search, groups, draw) {
+        window.refreshList = () => {
+          $('#listed').innerHTML = draw(
+            $('#query').value.toLowerCase().trim(),
+            ...[...document.querySelectorAll('.filters select')].map((s) => s.value),
+          );
+        };
+        return `<div class="filters"><input id="query" type="search" placeholder="${search}" aria-label="${search}" oninput="refreshList()">${groups.map((g) => select(g[0], g, '', 'refreshList()')).join('')}</div><div id="listed">${draw('', ...groups.map((g) => g[0]))}</div>`;
+      }
+      function appTable(xs, mini = false) {
+        return table(
+          ['Received', 'Applicant', 'Request', ...(mini ? [] : ['Type', 'Correspondence'])],
+          xs.map((a) => [
+            a.date,
+            openTo(a.id, 'Applications', '', a.id),
+            a.n < price(a.t) ? (a.n ? 'Reduced · ' + fee(a.n) : 'Free') : fee(a.n),
+            ...(mini
+              ? []
+              : [
+                  types[a.t],
+                  a.reply && openThread(a)
+                    ? 'New message'
+                    : a.state || (a.wait ? 'Awaiting reply' : a.messages.length ? 'In review' : 'New'),
+                ]),
+          ]),
+        );
+      }
+      function applications() {
+        if (result)
+          return (
+            '<div class="narrow">' +
+            head(result[0]) +
+            note(result[1]) +
+            row(
+              apps.find((x) => x.id === item)?.unconfirmed
+                ? openTo('Check decision', 'Applications', '', item)
+                : '',
+              inbox().length
+                ? openTo('Review next application', 'Applications', '', inbox()[0].id, 'primary')
+                : '',
+              openTo('Return to inbox', 'Overview'),
+              openTo('All applications', 'Applications'),
+            ) +
+            '</div>'
+          );
+        if (item) {
+          const current = apps.find((a) => a.id === item);
+          if (!current) return head('Application unavailable.');
+          if (current.reply && openThread(current) && !canMessage())
+            return head('Operator review required.') + openTo('All applications', 'Applications');
+          return review(current);
+        }
+        let filter = sub || 'Ready to review';
+        return (
+          head(
+            'Applications.',
+            inbox().length
+              ? openTo('Review next', 'Applications', '', inbox()[0].id, 'primary', 'next')
+              : '',
+          ) +
+          tabs(
+            [
+              'Ready to review',
+              ...(canMessage() ? ['Messages'] : []),
+              'Awaiting applicant',
+              'Pending',
+              'Recently decided',
+            ],
+            filter,
+            (s) => go(page, s),
+          ) +
+          filterBox(
+            'Search username',
+            [
+              ['All types', ...types],
+              ['All contributions', 'Full', 'Supported'],
+            ],
+            (q, t, c) =>
+              appTable(
+                apps.filter(
+                  (a) =>
+                    a.id.includes(q) &&
+                    (t === 'All types' || types[a.t] === t) &&
+                    (c === 'All contributions' || (a.n === price(a.t) ? 'Full' : 'Supported') === c) &&
+                    {
+                      'Ready to review': readyForReview(a),
+                      Messages: canMessage() && a.reply && openThread(a),
+                      'Awaiting applicant': a.wait && !a.state,
+                      Pending: a.unconfirmed || a.state === 'Awaiting agreement',
+                      'Recently decided': a.state && !a.unconfirmed && a.state !== 'Awaiting agreement',
+                    }[filter],
+                ),
+              ),
+          )
+        );
+      }
+      function noteEditor(o, temporary = false) {
+        let title = temporary ? 'Application notes' : 'Account notes';
+        return sec(
+          title + '.',
+          quiet(
+            temporary
+              ? 'Removed with this application on ' + o.purge + '.'
+              : 'Retained until manually deleted or account closure. Keep personal detail to a minimum.',
+          ) +
+            o.notes
+              .map(
+                (x, i) =>
+                  '<p class="text">' +
+                  esc(x) +
+                  '</p>' +
+                  row(
+                    link('Edit', () => editNote(o, i, title)),
+                    link('Delete', () =>
+                      confirmIt('Delete note?', 'This removes the selected note.', 'Delete note', () => {
+                        o.notes.splice(i, 1);
+                        refreshNotes(o, title);
+                      }),
+                    ),
+                  ),
+              )
+              .join(''),
+          btn('Add note', () => editNote(o, -1, title), '', 'plus'),
+        );
+      }
+      function refreshNotes(o, title) {
+        log(title + ' updated', o.id);
+        if ($('#notes')) $('#notes').innerHTML = noteEditor(o, true);
+        else render();
+      }
+      function editNote(o, i, title) {
+        popup(
+          title,
+          (title === 'Account notes'
+            ? quiet(
+                'Visible to authorised Kyriakon operators until manually deleted or the account closes. Include only necessary details.',
+              )
+            : '') + area('Note', i < 0 ? '' : o.notes[i].split(' · ').slice(1).join(' · ')),
+          'Save note',
+          (f) => {
+            o.notes[i < 0 ? o.notes.length : i] = actor() + ' · ' + f.Note;
+            refreshNotes(o, title);
+          },
+        );
+      }
+      function awardFields(o, n, preview = false) {
+        let max = price(o.t);
+        return `<fieldset><legend>Annual contribution</legend>${['Full · ' + gbp(max), 'Reduced', 'Free'].map((x, i) => `<label class="choice"><input type="radio" name="rate" value="${i}" ${i === (n === max ? 0 : n === 0 ? 2 : 1) ? 'checked' : ''} onchange="rateChange(this.form)">${x}</label>`).join('')}</fieldset>
+ <fieldset id="reduced" ${n === 0 || n === max ? 'disabled hidden' : ''}>${txt('Annual amount (£)', n && n < max ? n : max / 2, `type="number" min="0.01" step="0.01" required max="${max - 0.01}"`)}
+ ${row(
+   ...[0.25, 0.5, 0.75].map((f) =>
+     btn(gbp(max * f), (b) => {
+       b.form.elements['Annual amount (£)'].value = max * f;
+       showOffer(b.form);
+     }),
+   ),
+ )}</fieldset>
+ ${preview ? `<output class="awardPreview" id="offerPreview" aria-live="polite" ${n === max ? 'hidden' : ''}>${offerText(max, n)}</output>` : ''}
+ <fieldset id="support"  ${n === max ? 'disabled hidden' : ''}><legend>Supported membership</legend>
+ ${field('Beneficiary', select('Beneficiary', subjects, o.group || subjects[o.t === 3 ? 5 : o.t === 2 ? 4 : o.t]))}
+ <details open><summary>Reason for support</summary><div class="supportReasons">${reasons.map((x) => check(x)).join('')}</div></details>
+ ${field('Hardship category (optional)', select('Hardship', needs))}
+ ${scoreNames.map((s, i) => `<fieldset><legend>${s}</legend><div class="row">${levels.map((v, j) => `<label class="choice"><input type="radio" name="score${i}" required value="${v}" onchange="$('#score${i}').textContent=rubric[${i}][${j}]||'No assessment recorded'">${v}</label>`).join('')}</div><small id="score${i}" aria-live="polite"></small><details><summary>Scoring guide</summary><ol>${rubric[i].map((x) => '<li>' + x + '</li>').join('')}</ol></details></fieldset>`).join('')}
+ ${txt('Optional review date', '', 'type="date" min="2026-12-22"')}${small('Support continues automatically unless changed.')}</fieldset>`;
+      }
+      function offerText(max, n) {
+        return n === max
+          ? 'Annual contribution · ' + gbp(n)
+          : 'Member pays ' +
+              gbp(n) +
+              ' per year · ' +
+              gbp(Math.round((max - n) * 100) / 100) +
+              ' waived';
+      }
+      function showOffer(f) {
+        if (!f.dataset.max) return;
+        let max = Number(f.dataset.max),
+          amount = f.elements['Annual amount (£)'];
+        $('#offerPreview').hidden = f.rate.value === '0';
+        $('#offerPreview').textContent =
+          f.rate.value === '1' &&
+          (!amount.value || amount.valueAsNumber <= 0 || amount.valueAsNumber >= max)
+            ? 'Enter an amount between £0 and ' + gbp(max) + '.'
+            : offerText(max, [max, amount.valueAsNumber, 0][f.rate.value]);
+      }
+      function rateChange(f) {
+        for (let [i, id] of [
+          [1, 'reduced'],
+          [2, 'support'],
+        ]) {
+          let el = f.querySelector('#' + id);
+          el.hidden = el.disabled = i === 1 ? f.rate.value !== '1' : f.rate.value === '0';
+        }
+        showOffer(f);
+      }
+      function readAward(f, o) {
+        let max = price(o.t),
+          n = [max, Number(f['Annual amount (£)']), 0][f.rate],
+          why = reasons.filter((x) => f[x]);
+        if (n < max && !why.length) {
+          alert('Choose at least one reason for support.');
+          return;
+        }
+        return {
+          n,
+          review: f['Optional review date'],
+          record:
+            n < max
+              ? [
+                  f.Beneficiary,
+                  why.join(' / '),
+                  f.Hardship,
+                  f.score0,
+                  f.score1,
+                  max,
+                  max - n,
+                  actor(),
+                  'New',
+                ]
+              : null,
+        };
+      }
+      // A contribution change on an existing account takes effect at renewal.
+      function applyAward(m, d) {
+        m.n = d.n;
+        m.review = d.review;
+        if (d.record) awards.push(d.record);
+      }
+      function renewal(m, d) {
+        m.next = d;
+        m.review = d.review;
+        m.offer = null;
+      }
+
+      // Application messages have one owner and one deadline, independent of support mail.
+      const hasNotice = (a) => a.contact === 'Email permitted';
+      const noticePolicy = (a) =>
+        hasNotice(a)
+          ? 'Email will only tell the applicant to check their private page.'
+          : 'No email will be sent.';
+      const emailSample =
+        'There’s an update for you. Please use the private link you saved to read it and reply. Please don’t reply to this email.';
+      let demoTime = 14 * 60 + 15;
+      function appendMessage(a, author, body) {
+        a.updated = ++demoTime;
+        a.messages.push({
+          author,
+          body,
+          sent:
+            '21 Dec · ' +
+            String(Math.floor(demoTime / 60) % 24).padStart(2, '0') +
+            ':' +
+            String(demoTime % 60).padStart(2, '0'),
+        });
+        if (author === null) a.wait = false;
+      }
+      function transcript(a, applicant = false) {
+        if (!a.messages.length)
+          return quiet(
+            applicant ? 'You can write to us here about your application.' : 'No messages yet.',
+          );
+        const entry = (m) =>
+          `<article class="entry"><div class="spread"><strong>${esc(m.author === null ? (applicant ? 'You' : 'Applicant') : m.author + ' · Kyriakon')}</strong>${small(m.sent)}</div><p class="text">${esc(m.body)}</p></article>`;
+        const early = a.messages.slice(0, -2);
+        return (
+          (early.length
+            ? `<details class="previous" ${applicant ? 'open' : ''}><summary>${early.length === 1 ? '1 earlier message' : early.length + ' earlier messages'}</summary>${early.map(entry).join('')}</details>`
+            : '') + a.messages.slice(-2).map(entry).join('')
+        );
+      }
+
+      const threadRank = (a) => (!openThread(a) ? 3 : a.reply ? 0 : a.wait ? 1 : 2);
+      const threadState = (a) =>
+        ['Needs reply', 'Awaiting applicant', 'Replied', 'Closed'][threadRank(a)];
+      function messageCentre() {
+        if (!canMessage()) return '';
+        const threads = apps
+          .filter((a) => a.messages.length)
+          .sort((a, b) => threadRank(a) - threadRank(b) || b.updated - a.updated);
+        if (!threads.length) return quiet('No application messages yet.');
+        const selected = threads.find((a) => a.id === item) || threads[0];
+        const rows = threads
+          .map((a) => {
+            const m = a.messages.at(-1);
+            return btn(
+              '',
+              () => go('Correspondence', 'Messages', a.id),
+              'threadPick',
+              '',
+              'aria-current="' +
+                (selected === a) +
+                '" aria-label="' +
+                esc(a.id + ' · ' + threadState(a)) +
+                '"',
+            ).replace(
+              '</button>',
+              `<span class="spread"><strong>${esc(a.id)}</strong>${small(m.sent)}</span>
+            <span class="snippet">${esc(m.body)}</span>
+            <span class="threadState ${threadRank(a) === 0 ? 'red' : ''}">${esc(threadState(a))}</span></button>`,
+            );
+          })
+          .join('');
+        return `<div class="messageCentre ${item ? 'selected' : ''}">
+          <section class="threadList">${spread(h('Applications.'), small(threads.filter((a) => threadRank(a) === 0).length + ' to answer'))}<div>${rows}</div></section>
+          <div class="threadDetail"><div class="threadBack">${link('All messages', () => go('Correspondence', 'Messages'), 'back')}</div>
+          <div id="appMessages">${applicationMessages(selected, true)}</div></div></div>`;
+      }
+      function applicationMessages(a, centre = false) {
+        if (!canMessage()) return '';
+        const active = openThread(a);
+        return `<section class="thread">
+          ${spread(h(centre ? a.id : 'Messages.'), centre ? openTo('View application', 'Applications', '', a.id) : link('View as applicant', () => applicantPage(a)))}
+          ${quiet('Private status page · Messages expire ' + a.purge)}
+          ${transcript(a)}
+          ${active ? messageForm(a) : quiet('This conversation is closed.')}
+        </section>`;
+      }
+      function messageForm(a) {
+        const hint = a.reply ? 'Write a reply…' : 'Write a message…';
+        return `<form class="compose" data-app="${esc(a.id)}" data-version="${a.messages.length}" onsubmit="event.preventDefault();sendMessage(this)">
+        <div class="paper">
+          <textarea placeholder="${hint}" aria-label="Message to ${esc(a.id)}" maxlength="900" autocomplete="off" required rows="3" oninput="resizeMessage(this)"></textarea>
+          <div class="spread sendBar">
+          ${!a.state ? check('Wait for reply', a.wait) : ''}
+          <button class="primary" disabled>${icon('send')}${a.reply ? 'Send reply' : 'Send message'}</button>
+          </div>
+        </div>
+        <div class="spread messageMeta"><small>From ${esc(actor())}</small>
+        ${hasNotice(a) ? link('Preview email notice', previewNoticeEmail) : small('No email notice')}</div>
+        <div role="status" class="postResult" tabindex="-1"></div></form>`;
+      }
+      function resizeMessage(box) {
+        if (box.form.querySelector('.postResult'))
+          box.form.querySelector('.postResult').textContent = '';
+        box.form.querySelector('button.primary').disabled = !box.value.trim();
+        box.style.height = 'auto';
+        box.style.height = Math.min(265, box.scrollHeight + 2) + 'px';
+      }
+      function sendMessage(form) {
+        const a = apps.find((x) => x.id === form.dataset.app);
+        const box = form.querySelector('textarea'),
+          body = box.value.trim();
+        if (!body || !form.isConnected) return;
+        if (
+          !a ||
+          !canMessage() ||
+          !openThread(a) ||
+          +form.dataset.version !== a.messages.length ||
+          !['Normal', 'Monitoring offline'].includes(scenario)
+        ) {
+          form.querySelector('.postResult').classList.add('warn');
+          form.querySelector('.postResult').textContent =
+            'Check the application before trying again. Your message was not sent.';
+          return;
+        }
+        appendMessage(a, actor(), body);
+        a.wait = !!form.querySelector('input:checked');
+        box.value = '';
+        if (page === 'Correspondence') item = a.id;
+        refreshConversation();
+        const status = $('.postResult');
+        status.textContent =
+          'Sent to the private page.' + (hasNotice(a) ? ' Email notice simulated.' : '');
+        status.focus({ preventScroll: true });
+        status.scrollIntoView({ block: 'nearest' });
+      }
+      function previewNoticeEmail() {
+        dlg.innerHTML = `<h2 id="dialogTitle">Email notification.</h2><p><strong>Kyriakon · An update for you</strong></p><p>${esc(emailSample)}</p>${quiet('Example only. No message text, application details or private link.')}${btn('Close', () => dlg.close())}`;
+        dlg.showModal();
+      }
+      // Preserve unfinished contribution choices when posting without pausing review.
+      function refreshConversation() {
+        const draft = $('.compose textarea')?.value;
+        const waiting = $('.compose input')?.checked;
+        const old = $('#approval');
+        const y = window.scrollY;
+        render();
+        const newBox = $('.compose textarea');
+        if (draft && newBox) {
+          newBox.value = draft;
+          resizeMessage(newBox);
+          if ($('.compose input')) $('.compose input').checked = waiting;
+        }
+        const fresh = $('#approval');
+        if (old && fresh) {
+          const inputs = 'input,textarea,select,details';
+          const before = old.querySelectorAll(inputs);
+          fresh.querySelectorAll(inputs).forEach((control, i) => {
+            if (control.tagName === 'DETAILS') control.open = before[i].open;
+            else if (['radio', 'checkbox'].includes(control.type)) control.checked = before[i].checked;
+            else control.value = before[i].value;
+          });
+          rateChange(fresh);
+          fresh.querySelectorAll('input[name^=score]:checked').forEach((c) => c.onchange());
+        }
+        window.scrollTo(0, y);
+      }
+      function applicantPage(a, posted = false) {
+        if (!canMessage() || !apps.includes(a)) return;
+        const active = openThread(a);
+        const version = a.messages.length;
+        dlg.innerHTML = `<div class="thread applicantView">
+        <div class="spread"><span class="eyebrow">Applicant preview</span>${link('Back to review', () => dlg.close(), 'back')}</div>
+        <h2 id="dialogTitle">Your application.</h2>
+        <p>${esc(a.state === 'Awaiting agreement' ? 'Please review your membership offer.' : a.state ? 'Your conversation is closed.' : a.wait ? 'We’re waiting for your reply.' : 'Your application is open.')}</p>
+        <h3>Messages</h3>
+        ${transcript(a, true)}
+        ${posted ? '<p role="status" class="ok">Message sent.</p>' : ''}
+        ${
+          active
+            ? `<form class="applicantCompose"><div class="paper"><textarea aria-label="Message the team" name="Message the team" placeholder="Write a message…" rows="3" maxlength="900" required autocomplete="off" oninput="resizeMessage(this)"></textarea>
+        <div class="spread sendBar"><button class="primary" disabled>${icon('send')}Send message</button></div></div>
+        ${quiet('Please leave out passwords, recovery codes and private keys.')}</form>`
+            : ''
+        }
+        <div class="footnote">${quiet('Keep your private link safe. Anyone with it can read this conversation.' + (active ? ' They can also write here.' : ' '))}
+        ${quiet('We delete these messages with your application on ' + a.purge + '.' + (active ? (hasNotice(a) ? ' We’ll email you when we reply. The message stays here.' : ' Please check this page for replies.') : ''))}</div></div>`;
+        if (active) {
+          dlg.querySelector('form').onsubmit = (e) => {
+            e.preventDefault();
+            const text = new FormData(e.target).get('Message the team').trim();
+            if (!text || !openThread(a) || version !== a.messages.length || !apps.includes(a)) return;
+            appendMessage(a, null, text);
+            dlg.close();
+            refreshConversation();
+            applicantPage(a, true);
+          };
+        }
+        dlg.showModal();
+        if (posted) dlg.querySelector('[role=status]').scrollIntoView({ block: 'center' });
+      }
+      function expireApplication(a) {
+        confirmIt(
+          'Simulate application expiry?',
+          'Remove the fictional application, conversation and application notes on ' +
+            a.purge +
+            '. An approved account keeps its own notes and approval record. Reload to restore the examples.',
+          'Simulate deletion',
+          () => {
+            a.messages.length = 0;
+            a.notes.length = 0;
+            apps = apps.filter((x) => x !== a);
+            flash = 'Application, messages and application notes removed from this demonstration.';
+            go('Applications');
+          },
+        );
+      }
+      function review(a) {
+        let max = price(a.t),
+          opts = !a.state && !a.wait;
+        return (
+          openTo('Applications', 'Applications', '', '', 'link', 'back') +
+          head(a.id, small('Received ' + a.date + ' 2026')) +
+          `<div id="review" class="review${variant}${variant === 'A' ? ' narrow' : ''}"><aside id="side" ${variant === 'C' ? '' : 'hidden'}><div id="mobileInbox">${field('Inbox', select('Change application', [...new Set([a.id, ...inbox().map((x) => x.id)])], a.id, "go('Applications','',this.value)"))}</div>${sec(
+            'Inbox.',
+            inbox()
+              .map((x) =>
+                task('', x.id, x.date + (x.reply ? ' · Message' : ''), '', page, '', x.id).replace(
+                  '<button',
+                  x.id === a.id ? '<button aria-current="true"' : '<button',
+                ),
+              )
+              .join(''),
+          )}</aside><div>
+ ${sec(
+   'Application.',
+   stats([
+     ['Account type', types[a.t]],
+     ...(types[a.t] === tier(a.t) ? [] : [['Membership', tier(a.t)]]),
+     [
+       'Requested contribution',
+       (a.n ? fee(a.n) + ' per year' : 'Free') +
+         (opts
+           ? ' ' +
+             link('Adjust contribution', () => {
+               let form = $('#approval');
+               form.querySelector('input[name=rate]:checked').focus({ preventScroll: true });
+               form.scrollIntoView({ block: 'start' });
+             })
+           : ''),
+     ],
+     ['Email notices', a.contact === 'Email permitted' ? 'Enabled' : 'No outside email'],
+     ['Website', a.id + '.kyriakon.example'],
+     ...(a.t ? [['Administrator', a.id + '.lead']] : []),
+   ]) +
+     '<h3>Why would you like to join?</h3><p>' +
+     esc(a.about) +
+     '</p>',
+ )}
+ <div id="appMessages">${applicationMessages(a)}</div>
+ <div id="notes">${noteEditor(a, true)}</div></div><div class="tint">${
+   a.state
+     ? h(a.state + '.') + quiet(a.detail || 'No further decision available.')
+     : a.wait
+       ? h('Awaiting applicant.') +
+         quiet('A reply will return this application to the inbox.') +
+         (canMessage()
+           ? btn('Resume review', () => {
+               a.wait = false;
+               render();
+             })
+           : '')
+       : `<form id="approval" oninput="showOffer(this)" data-max="${max}" onsubmit="event.preventDefault();decide('approve')">
+ ${h('Membership and contribution.')}${quiet(tier(a.t) + ' · ' + (a.t ? 'Up to 10 accounts' : 'One account'))}
+ ${a.n === max ? quiet('The applicant offered ' + gbp(a.n) + ' a year. You may reduce or waive it.') : ''}
+ ${awardFields(a, a.n, true)}
+
+ <details><summary>Account notes (optional)</summary>${area('Permanent account note', '', '')}${small('Survives removal of the application. No application notes are copied.')}</details>
+ <button class="primary">Approve application</button></form>
+ <div class="block" style="margin-top:19px">${link('Decline application', () => decide('decline'))}</div>`
+ }
+ ${
+   a.unconfirmed
+     ? btn('Simulate reconciliation', () => {
+         a.unconfirmed = false;
+         a.state = '';
+         scenario = 'Normal';
+         flash = 'The simulated server found no applied decision. Review this application again.';
+         render();
+       })
+     : a.state === 'Declined' && !a.appealed && canMessage()
+       ? btn('Simulate reconsideration request', () => {
+           a.appealed = true;
+           appendMessage(a, null, 'Please reconsider the proposed use.');
+           a.state = '';
+           go('Applications', canMessage() ? 'Messages' : '');
+         })
+       : ''
+ }
+ ${a.state === 'Awaiting agreement' ? btn('Simulate applicant acceptance', () => complete(a, a.offer, a.savedNote, a.approver)) : ''}
+ </div></div>`
+        );
+      }
+      function finish(a, title, msg) {
+        a.state = title;
+        a.detail = msg;
+        log(title, a.id);
+        result = [title + '.', msg];
+        render();
+      }
+      function complete(a, d, noteText, by) {
+        let m = newMember(a.id, a.t, d.n, by);
+        m.joined = '21 Dec 2026';
+        m.others = [];
+        m.group = a.group;
+        applyAward(m, d);
+        if (noteText) m.notes.push(by + ' · ' + noteText);
+        members.push(m);
+        finish(
+          a,
+          'Approved',
+          a.id +
+            ' · ' +
+            fee(d.n) +
+            ' annually. ' +
+            (d.n ? 'Payment instructions available.' : 'No payment required.') +
+            ' Account setup is available on the private status page.',
+        );
+      }
+      function decide(action) {
+        let a = apps.find((x) => x.id === item),
+          d,
+          fields;
+        function commit(cb) {
+          if (a.state || scenario === 'Stale decision') {
+            a.state = 'Already decided';
+            a.detail = 'Another reviewer completed this application. Your changes were discarded.';
+            result = [a.state + '.', a.detail];
+            render();
+            return;
+          }
+          if (scenario === 'Pending decision' || scenario === 'Unknown outcome') {
+            a.unconfirmed = true;
+            return finish(
+              a,
+              scenario === 'Pending decision' ? 'Submitted' : 'Outcome unknown',
+              'No final result is available. Check the authoritative record before trying again. No account has been added to this demonstration.',
+            );
+          }
+          cb();
+        }
+        if (action === 'approve') {
+          fields = Object.fromEntries(new FormData($('#approval')));
+          d = readAward(fields, a);
+          if (!d) return;
+          let increase = d.n > a.n;
+          confirmIt(
+            increase ? 'Offer a different contribution?' : 'Approve this application?',
+            a.id +
+              ' · ' +
+              tier(a.t) +
+              ' · ' +
+              offerText(price(a.t), d.n) +
+              '. ' +
+              (increase
+                ? 'The applicant must accept before approval.'
+                : 'The applicant will receive the decision and setup instructions.') +
+              (d.record
+                ? '\n' + d.record[1] + ' · Mission ' + d.record[3] + ' · Hardship ' + d.record[4]
+                : '') +
+              (fields['Permanent account note']
+                ? '\nThe account note will survive application deletion.'
+                : ''),
+            increase ? 'Send offer' : 'Confirm approval',
+            () =>
+              commit(() => {
+                if (increase) {
+                  a.offer = d;
+                  a.savedNote = fields['Permanent account note'];
+                  a.approver = actor();
+                  finish(
+                    a,
+                    'Awaiting agreement',
+                    'The offer is available on the private status page. No charge has been made.',
+                  );
+                } else complete(a, d, fields['Permanent account note'], actor());
+              }),
+          );
+          return;
+        }
+        popup(
+          'Decline application',
+          quiet('For ' + a.id + ' on the private application page. ' + noticePolicy(a)) +
+            area('Message'),
+          'Review message',
+          (f) =>
+            confirmIt(
+              'Decline this application?',
+              a.id +
+                '\n' +
+                f.Message +
+                '\nThe applicant can request reconsideration once while the record remains.',
+              'Confirm decline',
+              () => commit(() => finish(a, 'Declined', f.Message)),
+            ),
+        );
+      }
+      function directory() {
+        if (item) return account(members.find((m) => m.id === item));
+        return (
+          head('Members.', small(members.length + ' memberships')) +
+          filterBox(
+            'Search account, address or domain',
+            [
+              ['Any type', ...types],
+              ['Any status', 'Active', 'Suspended', 'Closure scheduled', 'Overdue'],
+              ['Any contribution', 'Full', 'Reduced', 'Free'],
+              sub ? ['Follow up', 'All flags', 'Watch'] : ['All flags', 'Watch', 'Follow up'],
+            ],
+            (q, t, s, c, f) =>
+              table(
+                ['Member', 'Type', 'Contribution', 'Status', 'Flags'],
+                members
+                  .filter(
+                    (m) =>
+                      [
+                        m.id,
+                        ...(m.t ? [m.admin] : []),
+                        ...m.others,
+                        m.domain,
+                        'info@' + m.domain,
+                        m.id + '@kyriakon.example',
+                      ]
+                        .join(' ')
+                        .includes(q) &&
+                      (t === 'Any type' || t === types[m.t]) &&
+                      (s === 'Any status' || m.state === s || m.paid === s) &&
+                      (c === 'Any contribution' ||
+                        (m.n === 0 ? 'Free' : m.n === price(m.t) ? 'Full' : 'Reduced') === c) &&
+                      (f === 'All flags' || m.flags.includes(f)),
+                  )
+                  .map((m) => [
+                    openTo(m.id, 'Members', '', m.id) + small(m.domain),
+                    types[m.t],
+                    fee(m.n),
+                    esc(m.state) + small(m.paid),
+                    esc(m.flags.join(', ') || '—'),
+                  ]),
+              ),
+          )
+        );
+      }
+      function pinnedNotes(m) {
+        let title = 'Account notes';
+        const entries = m.notes
+          .map(
+            (x, i) =>
+              `<article><p class="text">${esc(x)}</p>${row(
+                link('Edit', () => editNote(m, i, title)),
+                link('Delete', () =>
+                  confirmIt('Delete this note?', x, 'Delete note', () => {
+                    m.notes.splice(i, 1);
+                    refreshNotes(m, title);
+                  }),
+                ),
+              )}</article>`,
+          )
+          .reverse();
+        return (
+          spread(
+            h('Account notes.'),
+            btn('Add note', () => editNote(m, -1, title), 'link', 'plus'),
+          ) +
+          (entries.length
+            ? '<div class="entries">' + entries.join('') + '</div>'
+            : quiet('No notes yet.'))
+        );
+      }
+      function account(m) {
+        let s = sub || 'Overview',
+          opts = ['Overview', ...(m.t ? ['Accounts'] : []), 'Services', 'Payments', 'Actions'];
+        let action = (name, info, fn, why = true) =>
+          btn(name, () =>
+            popup(
+              name,
+              note(m.id + ' · ' + info) + (why ? area('Reason') : ' '),
+              'Confirm',
+              (f) => {
+                fn(f);
+                done(name + ' · ' + m.id, m.id);
+              },
+              true,
+            ),
+          );
+        let body = '';
+        if (s === 'Overview')
+          body = `<div class="grid"><div>${sec(
+            'Membership.',
+            stats([
+              ['Status', m.state],
+              ['Member since', m.joined],
+              ['Approved by', m.by],
+              ['Annual contribution', fee(m.n)],
+              ...(m.n ? [['Payment', m.paid + ' · ' + rail(m)]] : []),
+              ['Website', m.domain],
+              ['Managed address', m.id + '@kyriakon.example'],
+              ['Alias', 'info@' + m.domain],
+              ['Storage', '1.2 GB of 5 GB'],
+              ['Authentication', 'Hardware key · TOTP'],
+              ['Public key fingerprint', 'Demo · A9C4 20FF 49D2'],
+            ]),
+          )}</div><div class="tint">${h('Flags.')}${quiet('Flags stay until removed. They do not change access.')}${row(
+            ...['Follow up', 'Watch'].map((n) => {
+              let on = m.flags.includes(n);
+              return btn(
+                (on ? 'Remove ' : 'Add ') + n,
+                () => {
+                  if (on) {
+                    m.flags = m.flags.filter((x) => x !== n);
+                    done(n + ' removed', m.id);
+                  } else
+                    popup(
+                      'Add ' + n,
+                      area('Reason') + quiet('Saved in account notes. Record only what is necessary.'),
+                      'Add flag',
+                      (f) => {
+                        m.flags.push(n);
+                        m.notes.push(actor() + ' · ' + n + ' · ' + f.Reason);
+                        done(n + ' added', m.id);
+                      },
+                    );
+                },
+                '',
+                'flag',
+              );
+            }),
+          )}
+ ${h3('Notices')}${quiet(m.notices.at(-1) || 'No outstanding notices.')}</div></div>`;
+        if (s === 'Accounts')
+          body = sec(
+            'Organisation accounts.',
+            table(
+              ['Account', 'Role'],
+              [m.admin, ...m.others].map((u, i) => [esc(u), i ? 'Member' : 'Primary administrator']),
+            ) +
+              quiet('Individual credentials and private mail stay with their owners.') +
+              (can(6) && m.others.length
+                ? btn('Replace administrator', () =>
+                    popup(
+                      'Exceptional handover',
+                      note(
+                        'Transfer responsibility for ' +
+                          m.id +
+                          '. Both parties receive a safe notice. No mailbox or credentials transfer.',
+                      ) +
+                        field('Successor', select('Successor', m.others)) +
+                        area('Justification') +
+                        check('Authority and recipient independently verified').replace(
+                          'type="checkbox"',
+                          'type="checkbox" required',
+                        ),
+                      'Confirm transfer',
+                      (f) => {
+                        let old = m.admin;
+                        m.admin = f.Successor;
+                        m.others = m.others.map((u) => (u === m.admin ? old : u));
+                        m.notices.push(
+                          'Administrator handover confirmed with ' + old + ' and ' + m.admin,
+                        );
+                        done('Transferred responsibility to ' + m.admin, m.id);
+                      },
+                      true,
+                    ),
+                  )
+                : ''),
+          );
+        if (s === 'Services')
+          body =
+            stats([
+              ...Object.entries(m.services),
+              ['Git', 'Available'],
+              ['Gemini', m.services.Publishing],
+              ['Website', m.pending ? 'Setup failed' : m.services.Publishing],
+            ]) + dns(m);
+        if (s === 'Payments')
+          body =
+            stats([
+              ['Contribution', fee(m.n)],
+              ...(m.n
+                ? [
+                    ['Payment rail', rail(m)],
+                    ['Status', m.paid],
+                  ]
+                : []),
+              ['Review', m.review || 'None scheduled'],
+              ['Next renewal', m.next ? fee(m.next.n) : 'Unchanged'],
+              ['Offer awaiting agreement', m.offer ? fee(m.offer.n) : 'None'],
+            ]) +
+            row(
+              btn('Adjust contribution', () => adjust(m)),
+              can(2) ? openTo('Payment details', 'Payments', '', m.id) : '',
+            ) +
+            (m.offer
+              ? btn('Simulate member agreement', () => {
+                  renewal(m, m.offer);
+                  done('Contribution accepted', m.id);
+                })
+              : '');
+
+        if (s === 'Actions')
+          body =
+            sec(
+              'Contact and access.',
+              row(
+                btn('Send notice', () =>
+                  popup('Notice to ' + m.id, area('Message'), 'Preview', (f) =>
+                    confirmIt('Send notice?', f.Message, 'Send', () => {
+                      m.notices.push(f.Message);
+                      done('Notice queued', m.id);
+                    }),
+                  ),
+                ),
+                action(
+                  'Start recovery',
+                  'Send recovery instructions through the verified member channel. Private keys remain inaccessible.',
+                  () => m.notices.push('Recovery initiated'),
+                  false,
+                ),
+              ),
+            ) +
+            sec(
+              'Service restrictions.',
+              row(
+                ...['Mail', 'Publishing'].map((k) => {
+                  let off = m.services[k] !== 'Active';
+                  return action(
+                    off
+                      ? 'Restore ' + k.toLowerCase()
+                      : k === 'Mail'
+                        ? 'Restrict outgoing mail'
+                        : 'Suspend publishing',
+                    k === 'Mail'
+                      ? 'Change outgoing delivery only.'
+                      : 'Change public website and Gemini access.',
+                    () => {
+                      m.services[k] = off ? 'Active' : 'Restricted';
+                      if (off && k === 'Mail' && m.id === 'iona')
+                        alerts = alerts.filter((x) => x[0] !== 'Mail');
+                    },
+                  );
+                }),
+              ),
+            ) +
+            sec(
+              'Membership actions.',
+              row(
+                ...(m.t && !can(9)
+                  ? []
+                  : [
+                      m.state === 'Suspended'
+                        ? action(
+                            'Lift suspension',
+                            'Payment must be in order for full access.',
+                            () => (m.state = m.paid === 'Overdue' ? 'Lapsed' : 'Active'),
+                          )
+                        : action(
+                            'Suspend ' + (m.t ? 'organisation' : 'account'),
+                            'Access stops. The reason will be sent to the member.',
+                            (f) => {
+                              m.state = 'Suspended';
+                              m.notices.push(f.Reason);
+                            },
+                          ),
+                    ]),
+                m.t && !can(9)
+                  ? ''
+                  : action(
+                      'Schedule closure',
+                      'Begin the closure notice period for this membership. Immediate erasure is unavailable.',
+                      () => (m.state = 'Closure scheduled'),
+                    ),
+              ),
+            );
+        return (
+          openTo('Members', 'Members', '', '', 'link', 'back') +
+          head(m.id, small(m.flags.join(' · ')), [...new Set([types[m.t], tier(m.t)])].join(' · ')) +
+          tabs(opts, s, (x) => go(page, x, item)) +
+          `<div class="memberGrid"><aside class="accountNotes" aria-label="Account notes">${pinnedNotes(m)}</aside><div class="memberBody">${body}</div></div>`
+        );
+      }
+      function h3(s) {
+        return '<h3>' + esc(s) + '.</h3>';
+      }
+      function dns(m) {
+        return sec(
+          'Domain checks.',
+          quiet(m.domain) +
+            table(
+              ['Record', 'Result', 'Expected'],
+              [
+                ['Ownership', 'Verified', '—'],
+                ['Website', 'Correct', '192.0.2.6'],
+                ['MX', 'Correct', 'mail.kyriakon.example'],
+                ['SPF', m.t ? 'Incorrect' : 'Correct', 'v=spf1 mx -all'],
+                ['DKIM', 'Correct', '—'],
+                ['DMARC', m.t ? 'Missing' : 'Correct', 'v=DMARC1\u003b p=none'],
+                ['TLS and Gemini', 'Valid', '—'],
+              ],
+            ),
+          btn('Recheck', () => {
+            flash = 'Demo check complete. DNS unchanged.';
+            render();
+          }),
+        );
+      }
+      function adjust(m) {
+        popup(
+          'Adjust contribution',
+          quiet(m.id + ' · Currently ' + fee(m.n) + ' a year. Increases need agreement.') +
+            awardFields(m, m.n),
+          'Review change',
+          (f) => {
+            let d = readAward(f, m);
+            if (!d) {
+              adjust(m);
+              return;
+            }
+            let up = d.n > m.n;
+            confirmIt(
+              up ? 'Request agreement?' : 'Change contribution?',
+              m.id +
+                ' · ' +
+                fee(d.n) +
+                ' per year. Applies to future contributions. No refund is issued.',
+              up ? 'Send offer' : 'Confirm change',
+              () => {
+                if (up) m.offer = d;
+                else {
+                  renewal(m, d);
+                }
+                done(up ? 'Agreement requested' : 'Contribution scheduled for renewal', m.id);
+              },
+              true,
+            );
+          },
+        );
+      }
+      const ledgerHead = ['Account', 'Payment rail', 'Amount', 'Date', 'Entry'];
+      function ledgerTable(rows) {
+        return table(
+          ledgerHead,
+          rows.map(([id, method, n, d, state]) => [
+            openTo(id, 'Payments', '', id),
+            method,
+            gbp(n),
+            d,
+            state,
+          ]),
+        );
+      }
+      function chooseMember() {
+        return field(
+          'Membership',
+          select(
+            'Membership',
+            members
+              .filter((m) => m.n)
+              .sort((a, b) => (a.paid === 'Paid') - (b.paid === 'Paid'))
+              .map((m) => m.id),
+            '',
+            'suggestAmount(this.form)',
+          ),
+        );
+      }
+      function suggestAmount(form) {
+        let member = members.find((m) => m.id === form.elements.Membership.value);
+        let amount = form.elements['Amount (£)'];
+        if (member && amount) amount.value = outstanding(member) || member.n;
+      }
+      function receive(m, un) {
+        let suggested = m || members.find((x) => x.n && x.paid !== 'Paid') || members.find((x) => x.n);
+        popup(
+          un ? 'Allocate receipt' : 'Record payment',
+          (m ? h(m.id) : chooseMember()) +
+            (un
+              ? note(gbp(un.amount) + ' · ' + un.method)
+              : field(
+                  'Payment rail',
+                  select('Payment rail', ['Cash', 'Card', 'Monero'], m ? rail(m) : 'Cash'),
+                ) +
+                txt(
+                  'Amount (£)',
+                  suggested ? outstanding(suggested) || suggested.n : 20,
+                  'type="number" min="0.01" step="0.01" required',
+                ) +
+                txt('Date', '2026-12-21', 'type="date" max="2026-12-21" required') +
+                txt('Reference', '', 'maxlength="80"')),
+          'Review payment',
+          (f) => {
+            let a = m || members.find((x) => x.id === f.Membership),
+              n = un?.amount || +f['Amount (£)'],
+              method = un?.method || f['Payment rail'],
+              d = un?.date || f.Date,
+              total =
+                sum(
+                  ledger.filter((x) => x[0] === a.id),
+                  (x) => x[2],
+                ) + n;
+            confirmIt(
+              'Confirm payment?',
+              gbp(n) +
+                ' · ' +
+                method +
+                ' · ' +
+                d +
+                '\n' +
+                a.id +
+                ' · ' +
+                (total >= a.n ? 'Annual contribution covered' : 'Remaining ' + gbp(a.n - total)) +
+                (total > a.n ? ' · Excess ' + gbp(total - a.n) : '') +
+                '\nThis records money already received.',
+              'Record receipt',
+              () => {
+                ledger.push([a.id, method, n, d, 'Received', f.Reference || '']);
+                a.paid = total >= a.n ? 'Paid' : 'Partial';
+                if (a.paid === 'Paid') a.monero = false;
+                held = held.filter((x) => x !== un);
+                log('Payment recorded', a.id);
+                flash = 'Receipt recorded.';
+                go('Payments', '', a.id);
+              },
+              true,
+            );
+          },
+        );
+      }
+      function payments() {
+        if (item) {
+          let m = members.find((x) => x.id === item),
+            entries = ledger.filter((x) => x[0] === item);
+          return (
+            openTo('Payments', 'Payments', '', '', 'link', 'back') +
+            head(m.id, can(1) ? openTo('Member account', 'Members', '', m.id) : '', 'Payments') +
+            stats([
+              ['Annual contribution', fee(m.n)],
+              ['Payment rail', rail(m)],
+              ['Payment status', m.paid],
+              ['Outstanding', gbp(outstanding(m))],
+              ['Window extension', esc(m.until || 'None')],
+            ]) +
+            row(
+              ...(m.n
+                ? [
+                    btn('Record payment', () => receive(m), 'primary'),
+                    btn('Resend instructions', () =>
+                      confirmIt(
+                        'Resend instructions?',
+                        m.id + ' will receive existing payment details.',
+                        'Resend',
+                        () => done('Instructions queued', item),
+                      ),
+                    ),
+                    btn('Extend window', () =>
+                      popup(
+                        'Extend payment window',
+                        txt('New deadline', '2027-01-04', 'type="date" min="2026-12-22" required') +
+                          row(
+                            ...[7, 14, 30].map((v, i) =>
+                              btn(
+                                v + ' days',
+                                (b) =>
+                                  (b.form.elements['New deadline'].value = [
+                                    '2026-12-28',
+                                    '2027-01-04',
+                                    '2027-01-20',
+                                  ][i]),
+                              ),
+                            ),
+                          ),
+                        'Extend',
+                        (f) => {
+                          m.until = f['New deadline'];
+                          done('Window extended', item);
+                        },
+                      ),
+                    ),
+                  ]
+                : []),
+              m.monero
+                ? btn('Assign Monero subaddress', () =>
+                    popup(
+                      'Assign Monero subaddress',
+                      note('Only a fictional address can be assigned here.') +
+                        field('Sample address', select('Sample', ['Demo subaddress 042'])),
+                      'Assign permanently',
+                      () => {
+                        m.monero = false;
+                        done('Sample address assigned', item);
+                      },
+                      true,
+                    ),
+                  )
+                : '',
+              entries.length
+                ? btn('Record refund', () =>
+                    popup(
+                      'Record refund',
+                      quiet('No money will move. Record settlement separately.') +
+                        field(
+                          'Payment rail',
+                          select(
+                            'Payment rail',
+                            [...new Set(entries.filter((x) => x[2] > 0).map((x) => x[1]))],
+                            rail(m),
+                          ),
+                        ) +
+                        txt(
+                          'Amount',
+                          '',
+                          'type="number" required min="0.01" step="0.01" max="' +
+                            Math.max(
+                              0,
+                              sum(entries, (x) => x[2]) -
+                                sum(
+                                  refunds.filter((x) => x.id === item),
+                                  (x) => x.amount,
+                                ),
+                            ) +
+                            '"',
+                        ) +
+                        area('Reason'),
+                      'Record refund',
+                      (f) => {
+                        refunds.push({
+                          id: item,
+                          rail: f['Payment rail'],
+                          amount: +f.Amount,
+                          why: f.Reason,
+                        });
+                        log('Refund recorded', item);
+                        go('Payments', 'Refunds');
+                      },
+                      true,
+                    ),
+                  )
+                : '',
+            ) +
+            h3('Ledger') +
+            ledgerTable(entries)
+          );
+        }
+        let s = sub || 'Exceptions',
+          pending = members.filter((m) => !['Paid', 'No charge'].includes(m.paid));
+        return (
+          head(
+            'Payments.',
+            primary('Record payment', () => receive(), 'plus'),
+          ) +
+          tabs(['Exceptions', 'Unidentified', 'Refunds', 'Ledger'], s, (v) => go(page, v)) +
+          {
+            Exceptions:
+              sec(
+                'Memberships.',
+                table(
+                  ['Account', 'Payment rail', 'Outstanding', 'Status', 'Next action'],
+                  pending.map((m) => [
+                    openTo(m.id, page, '', m.id),
+                    rail(m),
+                    gbp(outstanding(m)),
+                    m.paid,
+                    openTo(m.monero ? 'Assign subaddress' : 'Check payment', 'Payments', '', m.id),
+                  ]),
+                ),
+              ) +
+              task(
+                'Payments',
+                'Unidentified payments',
+                'Match to memberships',
+                held.length,
+                page,
+                'Unidentified',
+              ) +
+              task('Payments', 'Refunds', 'Awaiting settlement', refunds.length, page, 'Refunds'),
+            Unidentified: table(
+              ['Received', 'Payment rail', 'Amount', 'Action'],
+              held.map((x) => [
+                x.date,
+                x.method,
+                gbp(x.amount),
+                btn('Allocate', () => receive(null, x)),
+              ]),
+            ),
+            Refunds: table(
+              ['Member', 'Payment rail', 'Amount', 'Reason', 'Settlement'],
+              refunds.map((x) => [
+                esc(x.id),
+                esc(x.rail),
+                gbp(x.amount),
+                esc(x.why),
+                btn('Record settlement', () =>
+                  popup(
+                    'Record external settlement',
+                    note(
+                      gbp(x.amount) + ' for ' + x.id + '. Confirm the refund has already been paid.',
+                    ) + txt('Settled on', '2026-12-21', 'type="date" required max="2026-12-21"'),
+                    'Confirm settlement',
+                    (f) => {
+                      ledger.push([x.id, x.rail, -x.amount, f['Settled on'], 'Refund settled']);
+                      refunds = refunds.filter((r) => r !== x);
+                      done('Settlement recorded', x.id);
+                    },
+                    true,
+                  ),
+                ),
+              ]),
+            ),
+            Ledger: sec(
+              'Ledger · ' + year,
+              ledgerTable(ledger),
+              can(7)
+                ? btn(
+                    'Export CSV',
+                    () =>
+                      popup(
+                        'Accounting export',
+                        quiet(
+                          'Includes synthetic account references and receipt dates for ' + year + '.',
+                        ),
+                        'Download CSV',
+                        () => {
+                          csv('ledger-2026', [
+                            ledgerHead.concat('Reference'),
+                            ...ledger.map((x) => (x.length === 5 ? x.concat('') : x)),
+                          ]);
+                          done('CSV exported', year);
+                        },
+                        true,
+                      ),
+                    '',
+                    'download',
+                  )
+                : '',
+            ),
+          }[s]
+        );
+      }
+      // Operator reports share receipt and award totals with the separate trustee view.
+      let budget = '';
+      const annualValue = () => sum(members, (m) => m.n);
+      const renewalValue = () => sum(members, (m) => m.next?.n ?? m.n);
+      function budgetEstimate() {
+        const el = $('#costEstimate'),
+          out = $('#balance');
+        budget = el.value;
+        if (!budget || !el.validity.valid) {
+          out.textContent = 'Enter an annual cost to compare with projected contributions.';
+          return;
+        }
+        const delta = Math.round((renewalValue() - Number(budget)) * 100) / 100;
+        out.textContent =
+          delta < 0
+            ? gbp(-delta) +
+              ' shortfall · ' +
+              Math.ceil(-delta / 20) +
+              ' additional full-price Standard memberships would cover it.'
+            : delta === 0
+              ? 'Projected contributions cover the costs exactly.'
+              : gbp(delta) + ' remaining after estimated annual costs.';
+      }
+      function economics() {
+        const cash = finance().slice(0, 4);
+        const rates = ['Cash', 'Card', 'Monero'].map((name) => {
+          const entries = ledger.filter((x) => x[1] === name);
+          const gross = sum(entries, (x) => Math.max(x[2], 0)),
+            returned = sum(entries, (x) => Math.max(-x[2], 0));
+          return [name, gbp(gross), gbp(returned), gbp(gross - returned)];
+        });
+        function band(title, list) {
+          return [
+            title,
+            list.length,
+            count(list, (m) => m.n === price(m.t)),
+            count(list, (m) => m.n > 0 && m.n < price(m.t)),
+            count(list, (m) => !m.n),
+            gbp(sum(list, (m) => m.n)),
+          ];
+        }
+        const bands = [
+          band(
+            'Standard',
+            members.filter((m) => !m.t),
+          ),
+          band(
+            'Organisation',
+            members.filter((m) => m.t),
+          ),
+          band('All memberships', members),
+        ];
+        const booked = gbp(sum(awards, (a) => a[6])),
+          unmatched = gbp(sum(held, (r) => r.amount)),
+          pending = gbp(sum(refunds, (r) => r.amount));
+        const revenue = [
+          ['Full annual price', gbp(sum(members, (m) => price(m.t)))],
+          ['Annual fees waived', booked],
+          ['Current annual contributions', gbp(annualValue())],
+          ['At next renewal', gbp(renewalValue())],
+        ];
+        const railHead = ['Payment rail', 'Received', 'Refunded', 'Net receipts'],
+          tierHead = ['Membership', 'Total', 'Full price', 'Reduced', 'Free', 'Annual value'];
+        const extras = [
+          ['Unallocated payments', unmatched],
+          ['Refunds awaiting settlement', pending],
+        ];
+        const rows = [
+          ['Financial year', year],
+          ['As of', '2026-12-21'],
+          ...cash,
+          ...extras,
+          ...revenue,
+          [],
+          railHead,
+          ...rates,
+          [],
+          tierHead,
+          ...bands,
+        ];
+        return (
+          head(
+            'Reports.',
+            row(
+              btn('Print', () => print()),
+              can(7)
+                ? btn('Export CSV', () => csv('membership-economics-2026-27', rows), '', 'download')
+                : '',
+            ),
+            'Membership economics · ' + year,
+          ) +
+          `<div class="economics">
+        <div class="figures">${rowStats([
+          ['Net receipts to date', cash[2][1]],
+          ['Outstanding', cash[3][1]],
+          ['Annual contributions', gbp(annualValue())],
+          ['Waived this year', booked],
+        ])}</div>
+        <div class="pair">${sec('Payments to date.', stats(cash.slice(0, 3)) + stats(extras) + quiet('Net receipts exclude unmatched payments. Refunds reduce receipts once settled.'), openTo('Ledger', 'Payments', 'Ledger'))}
+        ${sec('Annual outlook.', stats(revenue) + quiet('Assumes all memberships renew. Only agreed contribution changes affect the next renewal. Waivers reduce contributions and are separate from spending.'))}</div>
+        ${sec('Memberships.', table(tierHead, bands))}
+        ${sec('Payment rails.', table(railHead, rates))}
+        <details class="tint noprint"><summary>Would contributions cover our costs?</summary>
+        ${quiet('Use a hypothetical annual budget including hosting, fees and other operating costs. This estimate assumes all renewal contributions are collected.')}
+        ${field('Estimated annual costs (£)', `<input id="costEstimate" type="number" min="0" step="0.01" value="${esc(budget)}" oninput="budgetEstimate()">`)}
+        <output id="balance" aria-live="polite"></output></details></div>`
+        );
+      }
+      function finance() {
+        return [
+          ['Receipts', gbp(sum(ledger, (x) => Math.max(0, x[2])))],
+          ['Refunds settled', gbp(-sum(ledger, (x) => Math.min(0, x[2])))],
+          ['Net receipts', gbp(sum(ledger, (x) => x[2]))],
+          [
+            'Outstanding contributions',
+            gbp(
+              sum(members, (m) =>
+                Math.max(
+                  0,
+                  m.n -
+                    sum(
+                      ledger.filter((l) => l[0] === m.id),
+                      (l) => l[2],
+                    ),
+                ),
+              ),
+            ),
+          ],
+          ['Annualised contributions', gbp(sum(members, (m) => m.n))],
+          ['Waived this year', gbp(sum(awards, (x) => x[6]))],
+        ];
+      }
+      function operations() {
+        let s = sub || 'Alerts',
+          offline = scenario === 'Monitoring offline';
+        let body = '',
+          m = members.find((x) => x.id === 'newmill');
+        if (s === 'Alerts')
+          body =
+            alerts
+              .map((a) =>
+                sec(
+                  a[0] + '.',
+                  '<p>' +
+                    esc(a[1]) +
+                    '</p>' +
+                    quiet(a[3] || 'New') +
+                    row(
+                      openTo('Inspect', page, a[2]),
+                      !a[3]
+                        ? btn('Acknowledge', () =>
+                            popup('Acknowledge alert', area('Action taken'), 'Acknowledge', (f) => {
+                              a[3] = 'Acknowledged by ' + actor() + ' · ' + f['Action taken'];
+                              done('Alert acknowledged', a[0]);
+                            }),
+                          )
+                        : small('Remains visible until recovery.'),
+                    ),
+                ),
+              )
+              .join('') +
+            sec(
+              'Public access.',
+              quiet('New applications are ' + (pause ? 'paused.' : 'open.')) +
+                btn(pause ? 'Resume applications' : 'Pause applications', () =>
+                  confirmIt(
+                    'Change application availability?',
+                    'Existing applications remain available.',
+                    pause ? 'Resume' : 'Pause',
+                    () => {
+                      pause = !pause;
+                      done(pause ? 'Applications paused' : 'Applications reopened');
+                    },
+                    true,
+                  ),
+                ),
+            );
+        if (s === 'Health')
+          body = sec(
+            'Service checks.',
+            stats(checks.map(([l, v]) => [l, status(offline ? 'Unknown' : v)])) +
+              quiet('Independent alerts remain separate. Private logs are unavailable here.'),
+          );
+        if (s === 'Capacity')
+          body = sec(
+            'Capacity reminders.',
+            [
+              ['Data volume', 72, 70, 85],
+              ['System filesystem', 54, 80, 90],
+              ['Backup space', 45, 75, 90],
+              ['Sustained CPU', 29, 75, 90],
+            ]
+              .map(
+                ([n, v, w, c]) =>
+                  spread(n, offline ? 'Unknown' : (v >= w ? 'Review · ' : '') + v + '%') +
+                  (offline ? '' : `<div class="bar"><i style="width:${v}%"></i></div>`) +
+                  small('Warning ' + w + '% · Critical ' + c + '%') +
+                  '<br><br>',
+              )
+              .join('') +
+              (offline
+                ? ''
+                : stats([
+                    ['Estimated runway', '53 days'],
+                    ['Memory', 'No sustained paging'],
+                    ['Mailbox allowances', sum(members, (m) => 1 + m.others.length) * 5 + ' GB'],
+                    ['Data used', '144 of 200 GB'],
+                  ])) +
+              '<details><summary>Upgrade path</summary>Verify actual usage, quota commitments and reserve. If storage is constrained, plan encrypted expansion. For sustained pressure, check workers and queues before selecting more CPU or RAM. Arrange a maintenance window and verify restore, console access and rollback before resizing. Check all services after unlock. See the infrastructure runbook.</details>',
+          );
+        if (s === 'Provisioning')
+          body = sec(
+            'newmill.',
+            stats(
+              [
+                'Account',
+                'Payment',
+                'Mail encryption',
+                'Mailbox',
+                'Website',
+                'TLS certificate',
+                'Welcome notice',
+              ].map((x, i) => [
+                x,
+                status(
+                  offline
+                    ? 'Unknown'
+                    : i === 4 && m.pending
+                      ? 'Failed'
+                      : i === 5
+                        ? 'Pending'
+                        : 'Complete',
+                ),
+              ]),
+            ) +
+              (m.pending && !offline
+                ? btn('Retry website setup', () =>
+                    confirmIt(
+                      'Retry website setup?',
+                      'Only the failed website task for newmill will be resubmitted.',
+                      'Retry',
+                      () => {
+                        m.pending = false;
+                        checks[4][1] = 'Available';
+                        alerts = alerts.filter((x) => x[0] !== 'Provisioning');
+                        done('Website ready. Certificate still pending.', m.id);
+                      },
+                      true,
+                    ),
+                  )
+                : '') +
+              quiet('Two certificates awaiting issue. Oldest request 38 minutes.'),
+            can(1) ? openTo('View account', 'Members', '', m.id) : '',
+          );
+        if (s === 'Abuse')
+          body =
+            sec(
+              'Restrictions and watch flags.',
+              table(
+                ['Account', 'Outgoing mail', 'Watch'],
+                members
+                  .filter((m) => m.flags.includes('Watch') || m.services.Mail !== 'Active')
+                  .map((m) => [
+                    can(1) ? openTo(m.id, 'Members', 'Actions', m.id) : m.id,
+                    m.services.Mail,
+                    m.flags.includes('Watch') ? 'Yes' : 'No',
+                  ]),
+              ),
+            ) + quiet('No new abuse reports. No message content or recipient lists are displayed.');
+        if (s === 'Domains')
+          body =
+            field(
+              'Domain',
+              select(
+                'Domain',
+                members.map((m) => m.domain),
+                item || members[0].domain,
+                "go('Operations','Domains',this.value)",
+              ),
+            ) + dns(members.find((x) => x.domain === item) || members[0]);
+        return (
+          head('Operations.', small(offline ? 'Last checked yesterday' : 'Checked at 14:15 GMT')) +
+          tabs(['Alerts', 'Health', 'Capacity', 'Provisioning', 'Abuse', 'Domains'], s, (x) =>
+            go(page, x),
+          ) +
+          (offline
+            ? note('Monitoring offline. Last known issues remain visible. Live values are unknown.')
+            : '') +
+          body
+        );
+      }
+      let draft = {};
+      const audiences = ['All members', 'Standard members', 'Organisation administrators'],
+        kinds = [
+          'Scheduled maintenance',
+          'Service disruption',
+          'Security advisory',
+          'Service change',
+          'New feature',
+          'General news',
+        ];
+      function audience(f) {
+        let list = members.filter(
+          (m) =>
+            !f.Audience || f.Audience === audiences[0] || (f.Audience === audiences[1] ? !m.t : m.t),
+        );
+        return sum(list, (m) =>
+          kinds.indexOf(f.Type) > 3 && ['iona', 'gregory'].includes(m.id)
+            ? 0
+            : f.Audience === audiences[2]
+              ? 1
+              : 1 + m.others.length,
+        );
+      }
+      function prepNotice(form) {
+        let f = Object.fromEntries(new FormData(form));
+        $('#count').textContent =
+          audience(f) +
+          ' eligible accounts · ' +
+          (kinds.indexOf(f.Type) > 3 ? 'Optional updates enabled' : 'Service notice');
+      }
+
+      // Sample guide identifiers for the proposed Git catalogue.
+      const replies = [
+        [
+          'Set up Thunderbird',
+          'imap smtp desktop email',
+          'mail/thunderbird',
+          'Thank you for writing. Our Thunderbird guide takes you through adding your mailbox and sending a test message.',
+          'If a step fails, please tell me which one and what Thunderbird says. Leave out your password and any private mail.',
+        ],
+        [
+          'Mail on iPhone or iPad',
+          'ios apple mobile email',
+          'mail/apple',
+          'Here’s how to add your Kyriakon address in Apple Mail.',
+          'If you can receive mail but can’t send it, the section on outgoing mail is a good place to start.',
+        ],
+        [
+          'Mail on Android',
+          'mobile phone email k-9 imap',
+          'mail/android',
+          'This guide walks you through setting up your mailbox on Android.',
+          'If you get stuck, could you let me know which mail app you use and where it went wrong? Please leave out passwords and private mail.',
+        ],
+        [
+          'Mail hasn’t arrived',
+          'delivery missing bounced spam email',
+          'mail/delivery',
+          'I’m sorry the message hasn’t arrived. Our guide lists a few quick checks.',
+          'If it’s still missing, please tell me roughly when it was sent, your time zone and any delivery error code. There’s no need to forward the message.',
+        ],
+        [
+          'Sign-in trouble',
+          'recovery lost password locked out access keys',
+          'account/recovery',
+          'I’m sorry you’re having trouble signing in. Please follow the recovery steps here.',
+          'Only enter your recovery code on the account recovery page. Please never send it to us. If the page fails, tell me which step you reached.',
+        ],
+        [
+          'Payment missing',
+          'billing cash transfer membership renewal receipt',
+          '',
+          'Thank you for letting me know. Please tell me the approximate date, amount and how you paid. I’ll check our records before you try paying again.',
+          'Please leave out bank details, card numbers and copies of statements.',
+        ],
+        [
+          'Publish a page',
+          'website files editor gemtext live',
+          'publishing/first-page',
+          'Here’s how to take a page from your first draft to a live website.',
+          'If the live page looks different from the preview, please send the public page address and a short description of what changed.',
+        ],
+        [
+          'Connect a domain',
+          'website dns registrar records verification',
+          'domains/connect',
+          'This guide explains which records to set at your domain registrar and how to check them in Kyriakon.',
+          'If verification still fails, please tell me the error shown in Kyriakon. Please keep your registrar login details private.',
+        ],
+        [
+          'Certificate warning',
+          'website tls ssl browser security https',
+          '',
+          'Thank you for telling us. Please stop at the warning and avoid entering any account details.',
+          'Could you send me the public site address, the time and time zone, and the warning code? I’ll look into it.',
+        ],
+        [
+          'Git access',
+          'ssh repository clone key',
+          'git/access',
+          'Our Git guide explains how to add a public key and test access.',
+          'If it still fails, please send the error with any private details removed. Never send your private key or an access token.',
+        ],
+        [
+          'Custom website work',
+          'design development coding mcp third party help',
+          'publishing/tools',
+          'Thank you for telling me about your project. We’re a small team and can’t take on individual website design or development. This guide introduces the tools available if you’d like to build it yourself.',
+        ],
+        [
+          'Report a service fault',
+          'bug broken outage unavailable error issue',
+          '',
+          'Thank you for flagging this. Could you tell me which service was affected, roughly when it happened with your time zone, and what you expected to happen?',
+          'A short description of the error is enough. Please leave out private messages, passwords and keys.',
+        ],
+        [
+          'Change a parish administrator',
+          'organisation transfer replacement account verification',
+          'organisation/change-admin',
+          'I understand you need to change who looks after the parish account. We need to verify the request before changing anyone’s access. Please follow these steps.',
+          'You don’t need to send anyone’s password or personal documents by email.',
+        ],
+        [
+          'Redirect a personal enquiry',
+          'direct contact private address shared support',
+          '',
+          'Thank you for getting in touch. Could you send a short description of the problem to support@kyriakon.example? That way a colleague can help if I’m away.',
+          'I’ve kept your message here private. Please send only the details you’re happy for our support team to see.',
+          true,
+        ],
+      ];
+
+      function correspondence() {
+        const choices = [
+          ...(canMessage() ? ['Messages'] : []),
+          ...(supportAccess() ? ['Templates'] : []),
+          ...(can(4) ? ['Announcements'] : []),
+        ];
+        const active = choices.includes(sub) ? sub : choices[0];
+        const top =
+          head('Correspondence.') +
+          (choices.length > 1 ? tabs(choices, active, (t) => go(page, t)) : '');
+        if (active === 'Messages') return top + messageCentre();
+        if (active === 'Announcements') return top + announcements();
+        if (!supportAccess()) return '';
+        const picker = replies
+          .map(([title], i) => btn(title, () => chooseReply(i), 'task', '', `aria-pressed="${i === 0}"`))
+          .join('');
+        return (
+          top +
+          `<div class="replies"><section aria-label="Reply templates">
+        ${spread(h('Templates.'), small(replies.length + ' replies'))}
+        <input type="search" aria-label="Search templates" placeholder="Search by problem or product" oninput="filterReplies(this.value)" />
+        <div id="replyPicker">${picker}</div>
+        <p id="noReply" class="sub" hidden>No matching templates. Try a service name or a shorter phrase.</p>
+        </section><section aria-label="Personalise a reply">
+        <div class="spread"><h2 id="replyTitle" tabindex="-1">${esc(replies[0][0])}.</h2>${link('Reset text', () => chooseReply(replyIndex))}</div>
+        <p id="replyIdentity" class="sub">${esc(replyIdentity(0))}</p>
+        <textarea id="reply" aria-label="Reply text" aria-describedby="sampleOnly" autocomplete="off" oninput="replyChanged()" rows="8">${esc(replyText(0, true))}</textarea>
+        <div class="spread" id="replyTools">${primary('Copy reply', copyReply, 'copy')}
+        <label class="choice"><input id="withSignature" type="checkbox" checked onchange="changeSignature(this)"> Include ${esc(actor())}’s signature</label></div>
+        <div id="copyResult" role="status"></div>
+        <p class="sub" id="sampleOnly">Example addresses and guides only. Edit here, then paste into a reply in your mail client. Changes last until you leave this page.</p>
+        <details><summary>Shared mailbox guide</summary>
+        <p>Use your own login. Check Sent before replying, then send from the shared address with your name. Keep personal mail separate.</p>
+        ${stats([
+          ['Inbox', 'We owe a reply, even if the message has been read.'],
+          ['Awaiting reply', 'The sender has the next step.'],
+          ['Flagged', 'A reminder across folders.'],
+          ['Sent', 'Check the last reply and who sent it.'],
+          ['Archive', 'No further action needed.'],
+        ])}
+        <p>Each shared support email is due for deletion 90 days after receipt or sending. Replies, moves and flags never extend that period. Avoid quoting earlier mail or copying it into account notes.</p>
+        </details></section></div>`
+        );
+      }
+      let replyIndex = 0,
+        cleanReply = '';
+      function replyIdentity(i) {
+        return replies[i][5]
+          ? 'Reply from your personal address · Do not forward the original'
+          : actor() + ' · support@kyriakon.example';
+      }
+      const signature = () => '\n\nIn Christ,\n' + actor() + '\nKyriakon';
+      function replyText(i, sign) {
+        const [, , guide, first, last] = replies[i];
+        const url = guide ? 'https://kyriakon.example/help/' + guide : '';
+        return ['Hello,', first, url, last].filter(Boolean).join('\n\n') + (sign ? signature() : '');
+      }
+      function filterReplies(q) {
+        let matches = 0;
+        document.querySelectorAll('#replyPicker button').forEach((el, i) => {
+          const text = replies[i].slice(0, 5).join(' ').toLowerCase();
+          el.hidden = !q
+            .toLowerCase()
+            .trim()
+            .split(/\s+/)
+            .every((w) => text.includes(w));
+          if (!el.hidden) matches++;
+        });
+        $('#noReply').hidden = matches > 0;
+      }
+      function fitReply() {
+        const el = $('#reply');
+        if (!el) return;
+        el.style.height = 'auto';
+        el.style.height = Math.min(el.scrollHeight + 3, 720) + 'px';
+      }
+      window.addEventListener('resize', fitReply);
+      function replyChanged() {
+        fitReply();
+        $('#copyResult').textContent = '';
+        $('#replyTools button').disabled = !$('#reply').value.trim();
+      }
+      function chooseReply(i) {
+        const change = () => {
+          replyIndex = i;
+          $('#replyTitle').textContent = replies[i][0] + '.';
+          $('#replyIdentity').textContent = replyIdentity(i);
+          $('#reply').value = cleanReply = replyText(i, $('#withSignature').checked);
+          document
+            .querySelectorAll('#replyPicker button')
+            .forEach((el, j) => el.setAttribute('aria-pressed', j === i));
+          replyChanged();
+          $('#replyTitle').focus({ preventScroll: true });
+          if (matchMedia('(max-width:760px)').matches)
+            $('#replyTitle').scrollIntoView({ block: 'start' });
+        };
+        if ($('#reply').value !== cleanReply)
+          confirmIt(
+            'Discard your edits?',
+            'Your changes to this reply will be lost.',
+            'Discard edits',
+            change,
+          );
+        else change();
+      }
+      function changeSignature(box) {
+        const el = $('#reply'),
+          suffix = signature(),
+          pristine = el.value === cleanReply;
+        if (box.checked && !el.value.endsWith(suffix)) el.value = el.value.trimEnd() + suffix;
+        else if (!box.checked && el.value.endsWith(suffix)) el.value = el.value.slice(0, -suffix.length);
+        else if (!box.checked) {
+          box.checked = true;
+          $('#copyResult').textContent = 'The signature has changed. Edit it directly in the reply.';
+          return;
+        }
+        if (pristine) cleanReply = el.value;
+        replyChanged();
+      }
+      async function copyReply() {
+        const el = $('#reply'),
+          status = $('#copyResult'),
+          text = el.value;
+        if (!supportAccess() || !text.trim()) return;
+        try {
+          await navigator.clipboard.writeText(text);
+          if (el.isConnected && el.value === text) {
+            cleanReply = text;
+            status.textContent = 'Copied. Check the address, signature and links before sending.';
+          }
+        } catch {
+          if (!el.isConnected) return;
+          el.focus();
+          el.select();
+          status.textContent = 'Text selected. Use your device’s Copy command.';
+        }
+      }
+      function announcements() {
+        return `<div class="grid"><section><form oninput="prepNotice(this)" onsubmit="event.preventDefault();previewNotice(this,event.submitter.value)">
+ ${h('Write an announcement.')}<div class="pair">${field('Type', select('Type', kinds, draft.Type))}${field('Audience', select('Audience', audiences, draft.Audience))}</div>
+ <p class="sub" id="count">${audience(draft)} eligible accounts</p>
+ ${txt('Subject', draft.Subject || 'Scheduled maintenance')}${area('Message', draft.Message || 'We will carry out maintenance on 23 December from 06:00 to 06:30 GMT. Email delivery may be delayed.')}
+ ${txt('Schedule (GMT, optional)', draft.Schedule || '', 'type="datetime-local" min="2026-12-21T14:16"')}
+ ${check('Show subject as a public banner', draft.banner)}
+ <div class="actions"><button class="primary" value="preview">Preview</button><button value="test">Send test to myself</button></div></form></section>
+ <div>${sec('Delivery.', quiet('Individual plain-text messages. No tracking. Only synthetic deliveries are simulated.') + (notices.length ? notices.map((n) => '<h3>' + esc(n.Subject) + '</h3>' + quiet(n.detail)).join('') : quiet('No announcements sent.')))}
+ ${
+   banner
+     ? sec(
+         'Public banner.',
+         note(banner) +
+           btn('Remove banner', () => {
+             banner = '';
+             done('Banner removed');
+           }),
+       )
+     : ''
+ }</div></div>`;
+      }
+      function previewNotice(form, mode) {
+        let f = Object.fromEntries(new FormData(form)),
+          when = f['Schedule (GMT, optional)'],
+          show = f['Show subject as a public banner'],
+          n = audience(f);
+        if (mode === 'test') {
+          popup(
+            'Test delivered to ' + actor(),
+            quiet('Simulated delivery only.') +
+              h(f.Subject) +
+              '<p class="text">' +
+              esc(f.Message) +
+              '</p>',
+            'Return to draft',
+            () => {},
+          );
+          return;
+        }
+        if (show && f.Audience !== audiences[0]) {
+          alert(
+            'Public banners are visible to everyone. Clear the banner option for a targeted notice.',
+          );
+          return;
+        }
+        confirmIt(
+          when ? 'Schedule announcement?' : 'Send announcement?',
+          f.Type +
+            ' · ' +
+            f.Audience +
+            ' · ' +
+            n +
+            ' accounts\n' +
+            (when ? when.replace('T', ' ') + ' GMT' : 'Send now') +
+            (show ? ' · Public banner' : '') +
+            '\n\n' +
+            f.Subject +
+            '\n\n' +
+            f.Message,
+          when ? 'Schedule' : 'Confirm send',
+          () => {
+            if (show && !when) banner = f.Subject;
+            notices.unshift({
+              ...f,
+              detail: when
+                ? 'Scheduled for ' + when.replace('T', ' ') + ' GMT · ' + n + ' recipients'
+                : n + ' delivered · 0 failed',
+            });
+            done(when ? 'Announcement scheduled' : 'Announcement sent', f.Type);
+          },
+          true,
+        );
+      }
+      function administrators() {
+        let s = sub || 'Access';
+        return (
+          head('Administrators.') +
+          tabs(['Access', ...(can(8) ? ['Activity'] : []), 'Session'], s, (v) => go(page, v)) +
+          (s === 'Access'
+            ? sec(
+                'Appointments.',
+                table(
+                  ['Administrator', 'Preset', 'Access', 'Expires', ''],
+                  staff.map((a, i) => [
+                    esc(a.name),
+                    esc(a.role),
+                    a.grants.length + ' permissions',
+                    esc(a.until || 'No expiry'),
+                    i === who || i === 0
+                      ? small('Protected')
+                      : row(
+                          btn('Edit', () => grant(i)),
+                          a.until
+                            ? link('Simulate expiry', () => {
+                                staff[i] = a.base || { ...a, grants: [], until: '' };
+                                done('Temporary permissions expired', a.name);
+                              })
+                            : '',
+                          a.grants.length
+                            ? link('Revoke', () =>
+                                confirmIt(
+                                  'Revoke access?',
+                                  a.name +
+                                    ' will lose all administrative permissions and privileged sessions.',
+                                  'Revoke',
+                                  () => {
+                                    a.grants = [];
+                                    delete a.base;
+                                    done('Access revoked', a.name);
+                                  },
+                                  true,
+                                ),
+                              )
+                            : '',
+                        ),
+                  ]),
+                ),
+                btn('Appoint', () => grant(), '', 'plus'),
+              ) +
+              quiet(
+                'An existing member signs in separately with a second factor. No infrastructure access is granted.',
+              )
+            : s === 'Activity'
+              ? table(
+                  ['Administrator', 'Action', 'Subject'],
+                  logs.map((r) => r.map(esc)),
+                )
+              : stats([
+                  ['Session limit', '8 hours'],
+                  ['Inactivity timeout', '30 minutes'],
+                  ['Second factor', 'Hardware key'],
+                  ['Privileged access', 'Separate from ordinary account'],
+                ]) +
+                btn('Sign out all sessions', () =>
+                  confirmIt(
+                    'Sign out all administrative sessions?',
+                    'The prototype role picker will remain available.',
+                    'Sign out',
+                    () => {
+                      $('header').after($('#dock'));
+                      $('header').innerHTML = '';
+                      main.innerHTML =
+                        head('Signed out.') + btn('Simulate sign-in', () => switchRole(who));
+                    },
+                  ),
+                ))
+        );
+      }
+      function grant(i) {
+        let a = staff[i] || { name: '', role: 'Application reviewer', grants: [0] },
+          g = rights
+            .map((n, j) => {
+              const c = check(n, a.grants.includes(j));
+              return j === 11 && a.role !== roles[1] ? c.replace('<input', '<input disabled') : c;
+            })
+            .join('');
+        popup(
+          a.name ? 'Edit ' + a.name : 'Appoint administrator',
+          (a.name
+            ? ''
+            : field(
+                'Existing member',
+                select(
+                  'Member',
+                  members.map((m) => m.id).filter((x) => !staff.some((a) => a.name === x)),
+                ),
+              )) +
+            field(
+              'Preset',
+              select('Preset', roles.slice(1), a.role, 'fillGrants(this.selectedIndex+1)'),
+            ) +
+            txt('Expiry (optional)', a.until || '', 'type="date" min="2026-12-22"') +
+            '<fieldset id="rights"><legend>Permissions</legend>' +
+            g +
+            '</fieldset>' +
+            quiet(
+              'Only full administrators and the principal operator can use shared support email. Trustee access is independent. A temporary change restores the previous standing appointment at expiry.',
+            ),
+          'Review',
+          (f) => {
+            let grants = rights.flatMap((n, i) => (f[n] ? [i] : [])),
+              name = a.name || f.Member;
+            if (f.Preset !== roles[1]) grants = grants.filter((k) => k !== 11);
+            if (grants.some((k) => !can(k) && k !== 10)) {
+              alert('You cannot delegate permissions you do not hold.');
+              return;
+            }
+            confirmIt(
+              'Confirm permissions?',
+              name +
+                ' · ' +
+                (f['Expiry (optional)'] || 'No expiry') +
+                '\n' +
+                grants.map((i) => rights[i]).join('\n'),
+              'Save permissions',
+              () => {
+                let until = f['Expiry (optional)'],
+                  base = until && a.name ? a.base || (!a.until ? a : null) : null;
+                staff[i ?? staff.length] = { name, role: f.Preset, until, grants, base };
+                done('Appointment updated', name);
+              },
+              true,
+            );
+          },
+        );
+      }
+      function fillGrants(i) {
+        document.querySelectorAll('#rights input').forEach((el, j) => {
+          el.checked = presets[i].includes(j);
+          if (j === 11) el.disabled = i !== 1;
+        });
+      }
+      const headings = [
+        'Beneficiary',
+        'Provision',
+        'Hardship category',
+        'Mission benefit',
+        'Financial hardship',
+        'Award',
+        'Waived GBP',
+        'Authorised by',
+        'Origin',
+      ];
+      function reports() {
+        let s = sub || 'Summary',
+          now = yearView === year,
+          rows = now ? awards : past;
+        let filtered = rows.filter((r) => byFilter === 'All administrators' || byFilter === r[7]);
+        let out = filtered.map((r) => [
+          ...r.slice(0, 5),
+          r[5] === r[6] ? 'Free' : 'Reduced',
+          r[6],
+          r[7],
+          r[8],
+        ]);
+        let people = [...new Set(rows.map((r) => r[7]))];
+        let metrics = [
+          ['Memberships', now ? members.length : 9],
+          ['Full-price memberships', now ? count(members, (m) => m.n === price(m.t)) : 7],
+          ['Supported memberships', rows.length],
+          ['Supported share', Math.round((100 * rows.length) / (now ? members.length : 9)) + '%'],
+          ['Full waivers', count(rows, (r) => r[5] === r[6])],
+          ['Reductions', count(rows, (r) => r[5] !== r[6])],
+          ['Value waived', gbp(sum(rows, (x) => x[6]))],
+        ];
+        let financial = now
+          ? finance().slice(0, 4)
+          : [
+              ['Receipts', '£160'],
+              ['Refunds settled', '£0'],
+              ['Net receipts', '£160'],
+              ['Outstanding contributions', '£0'],
+            ];
+        function distribution(i) {
+          let items = rows.flatMap((r) => r[i].split(' / '));
+          return [...new Set(items)].map((v) => [v, count(items, (x) => x === v)]);
+        }
+        let scores = levels.map((l) => [l, ...[3, 4].map((i) => count(rows, (r) => r[i] === l))]);
+        let body = '';
+        if (s === 'Summary')
+          body = `<div class="pair">${sec('Charitable provision.', stats(metrics))}${sec('Membership income.', stats(financial))}</div>${quiet('Waived contributions represent the annual value of support. Actual expenditure is accounted for separately. The 2025–26 award register records £60 in waived contributions.')}<div class="pair">${sec('Beneficiaries.', stats(distribution(0)))}${sec('Provision.', stats(distribution(1)) + quiet('An award can have several reasons.'))}</div>${sec(
+            'Assessments.',
+            table(['Score', ...scoreNames], scores) +
+              table(
+                ['Score', ...scoreNames],
+                rubric[0].map((x, i) => [i + 1, x, rubric[1][i]]),
+              ),
+          )}`;
+        if (!people.includes(byFilter)) byFilter = 'All administrators';
+        if (s === 'Award register')
+          body =
+            note(
+              'Confidential trustee use. Unusual combinations may identify a beneficiary. No applicant details or links are included.',
+            ) +
+            spread(
+              h('Award register.'),
+              '<div class="compact noprint">' +
+                select(
+                  'Filter by authorising administrator',
+                  ['All administrators', ...people],
+                  byFilter,
+                  'byFilter=this.value;render()',
+                ) +
+                '</div>',
+            ) +
+            quiet(
+              filtered.length +
+                ' records · Continuing awards show the original authorising administrator.',
+            ) +
+            table(
+              ['Beneficiary', 'Provision', 'Mission', 'Hardship', 'Waived', 'Authorised by'],
+              out.map((r) => [
+                esc(r[0]),
+                esc(r[1]) + small(r[5]),
+                r[3],
+                r[4] + small(r[2]),
+                gbp(r[6]),
+                esc(r[7]) + small(r[8]),
+              ]),
+            );
+        if (s === 'Governance')
+          body =
+            sec(
+              'Current administrator appointments.',
+              table(
+                ['Name', 'Permissions', 'Expiry'],
+                staff
+                  .filter((a) => a.grants.length)
+                  .map((a) => [
+                    esc(a.name),
+                    a.grants.map((j) => rights[j]).join(', '),
+                    esc(a.until || 'No expiry'),
+                  ]),
+              ),
+            ) +
+            sec(
+              'Decisions · ' + yearView,
+              stats([
+                ['Approved', now ? members.length : 9],
+                ['Declined', now ? count(apps, (a) => a.state === 'Declined') : 1],
+                ['Awards', rows.length],
+                ['Suspensions', now ? count(logs, (l) => l[1].startsWith('Suspend ')) : 0],
+                [
+                  'Closures scheduled',
+                  now ? count(logs, (l) => l[1].startsWith('Schedule closure')) : 0,
+                ],
+                ['Exceptional handovers', now ? count(logs, (l) => l[1].startsWith('Transferred')) : 0],
+              ]),
+            ) +
+            sec(
+              'Operational oversight.',
+              stats([
+                ['Availability', now ? 'One website setup incident' : 'No significant incidents'],
+                ['Backup', now ? '6 hours ago' : 'Verified at year end'],
+                ['Restore test', 'Passed'],
+                ['Data volume', now ? '72% used' : '49% used'],
+                ['Security incidents', 'No confirmed incidents'],
+              ]),
+            );
+        let exportRows =
+          s === 'Award register'
+            ? [['Financial year', ...headings], ...out.map((r) => [yearView, ...r])]
+            : [
+                ['Financial year', yearView],
+                ...metrics,
+                ...financial,
+                ['Beneficiary', 'Awards'],
+                ...distribution(0),
+                ['Provision', 'Awards'],
+                ...distribution(1),
+                ['Score', ...scoreNames],
+                ...scores,
+              ];
+        return (
+          head(
+            'Trustee reports.',
+            row(
+              '<div class="compact">' +
+                select(
+                  'Financial year',
+                  [year, previous],
+                  yearView,
+                  "yearView=this.value;byFilter='All administrators';render()",
+                ) +
+                '</div>',
+              btn('Print', () => print()),
+              s === 'Governance'
+                ? ''
+                : btn(
+                    'Export CSV',
+                    () => csv('trustee-' + s + '-' + yearView, exportRows),
+                    '',
+                    'download',
+                  ),
+            ),
+            yearView + ' · ' + (now ? 'Year to date' : 'Approved at year end'),
+          ) +
+          tabs(['Summary', 'Award register', 'Governance'], s, (x) => go(page, x)) +
+          body
+        );
+      }
+      render();
+    </script>
+  </body>
+</html>
